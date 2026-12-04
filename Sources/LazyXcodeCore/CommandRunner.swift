@@ -73,6 +73,18 @@ private final class ProcessHandle: Sendable {
 public struct CommandRunner: CommandRunning {
     public init() {}
 
+    public static func childEnvironment(from base: [String: String] = ProcessInfo.processInfo.environment)
+        -> [String: String]
+    {
+        var environment = base
+        environment.removeValue(forKey: ProgramResume.tokenEnvironmentKey)
+        environment.merge([
+            "NSUnbufferedIO": "YES", "SIMCTL_CHILD_NSUnbufferedIO": "YES",
+            "DEVICECTL_CHILD_NSUnbufferedIO": "YES",
+        ]) { _, value in value }
+        return environment
+    }
+
     public func run(
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
@@ -87,10 +99,7 @@ public struct CommandRunner: CommandRunning {
                     process.executableURL = URL(
                         fileURLWithPath: executable.hasPrefix("/") ? executable : "/usr/bin/\(executable)")
                     process.arguments = arguments
-                    process.environment = ProcessInfo.processInfo.environment.merging([
-                        "NSUnbufferedIO": "YES", "SIMCTL_CHILD_NSUnbufferedIO": "YES",
-                        "DEVICECTL_CHILD_NSUnbufferedIO": "YES",
-                    ]) { _, value in value }
+                    process.environment = Self.childEnvironment()
                     process.standardInput = FileHandle.nullDevice
                     let pipe = Pipe()
                     process.standardOutput = pipe

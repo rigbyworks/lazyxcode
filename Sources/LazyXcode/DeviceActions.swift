@@ -182,8 +182,12 @@ extension WorkspaceModel {
         }
         simulatorDraft?.error = nil
         deviceStatus = "Creating \(name)..."
+        trackedSimulatorCreationName = name
         simulatorCreation = Task {
-            defer { simulatorCreation = nil }
+            defer {
+                simulatorCreation = nil
+                syncTerminalStatus()
+            }
             do {
                 let id = try await client.createSimulator(
                     name: name, deviceType: draft.deviceType, runtime: draft.runtime)
@@ -211,6 +215,7 @@ extension WorkspaceModel {
                 refreshDevices(force: true, note: "Cancelled creating \(name)")
             }
         }
+        syncTerminalStatus()
     }
 
     func cancelSimulatorCreation() {

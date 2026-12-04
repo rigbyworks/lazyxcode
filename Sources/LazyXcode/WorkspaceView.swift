@@ -65,9 +65,19 @@ struct WorkspaceView: View {
     }
 
     func handle(_ press: KeyPress) -> KeyPressResult {
+        let result = handleKey(press)
+        if result == .handled { model.acknowledgeTerminalStatus() }
+        return result
+    }
+
+    private func handleKey(_ press: KeyPress) -> KeyPressResult {
         if press.modifiers.contains(.ctrl) {
-            if press.key == .character("c") { return model.requestQuit() ? .ignored : .handled }
-            if press.key == .character("u"), model.simulatorDraft != nil, model.simulatorCreation == nil {
+            if press.modifiers == .ctrl && press.key == .character("c") {
+                return model.requestQuit() ? .ignored : .handled
+            }
+            if press.modifiers == .ctrl && press.key == .character("u"), model.simulatorDraft != nil,
+                model.simulatorCreation == nil
+            {
                 model.simulatorDraft?.name = ""
                 return .handled
             }
@@ -101,6 +111,7 @@ struct WorkspaceView: View {
             case .pageUp: model.menu!.index = max(0, model.menu!.index - 10)
             case .pageDown: model.menu!.index = min(max(0, model.menu!.filtered.count - 1), model.menu!.index + 10)
             case .return:
+                if !press.modifiers.isEmpty { return .handled }
                 if !model.loading { model.activateMenu() }
                 if model.quitRequested { return .ignored }
             case .backspace:
@@ -156,7 +167,7 @@ struct WorkspaceView: View {
             case .character("p"): if let device = model.selectedDevice { model.toggleDevicePin(device) }
             case .character("R"): model.refreshDevices(force: true)
             case .character("i"): model.information()
-            case .character("q"): return model.requestQuit() ? .ignored : .handled
+            case .character("q") where press.modifiers.isEmpty: return model.requestQuit() ? .ignored : .handled
             default: break
             }
             return .handled
@@ -191,7 +202,7 @@ struct WorkspaceView: View {
         case .character("]"): model.logPage(older: false)
         case .character("i"): model.information()
         case .character("?"): model.showDetail(Self.help)
-        case .character("q"):
+        case .character("q") where press.modifiers.isEmpty:
             if model.detailText == Self.help {
                 model.back()
                 return .handled
