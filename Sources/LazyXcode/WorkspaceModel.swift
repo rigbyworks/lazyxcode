@@ -24,6 +24,8 @@ struct MenuState {
     var query = ""
     var searchable = true
     var index = 0
+    var promptKind: ProgramStatus.BlockedKind? = nil
+    var promptMessage: String? = nil
     var filtered: [MenuItem] { items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
 }
 
@@ -134,16 +136,22 @@ final class WorkspaceModel {
     @ObservationIgnored var lastDestinationRefresh = Date.distantPast
     @ObservationIgnored var recentDestinations: [String: (destinations: [Destination], refreshedAt: Date)] = [:]
     @ObservationIgnored var discoveryRecordID: String?
+    @ObservationIgnored var terminalSession: TerminalSession?
+    @ObservationIgnored var trackedActiveActivityIDs: Set<String> = []
+    @ObservationIgnored var trackedSimulatorCreationName: String?
+    @ObservationIgnored var unseenTerminalOutcome: ProgramStatus.Report?
+    @ObservationIgnored var loadingMessage: String?
 
     init(
         containers: [Container], preferences: Preferences = Preferences(), client: XcodeClient = XcodeClient(),
-        buildCache: BuildCache? = nil, devicePins: DevicePins? = nil
+        buildCache: BuildCache? = nil, devicePins: DevicePins? = nil, terminalSession: TerminalSession? = nil
     ) {
         self.containers = containers
         self.preferences = preferences
         self.client = client
         self.buildCache = buildCache
         self.devicePins = devicePins
+        self.terminalSession = terminalSession
         pinnedDeviceIDs = (try? devicePins?.load()) ?? []
         let directory = URL(fileURLWithPath: containers[0].path).deletingLastPathComponent().path
         container = containers.first { $0.path == preferences.containers[directory] } ?? containers[0]
@@ -176,8 +184,9 @@ final class WorkspaceModel {
         let directory = URL(fileURLWithPath: container.path).deletingLastPathComponent().path
         let needsPicker = containers.count > 1 && preferences.containers[directory] == nil
         chooseContainer(container)
-        if needsPicker { openContainers() }
+        if needsPicker { openContainers(prompting: true) }
         startCachePruning()
+        syncTerminalStatus()
     }
     /// Prunes managed DerivedData at launch and every few hours, at background priority.
     func startCachePruning() {
@@ -450,11 +459,13 @@ final class WorkspaceModel {
                 pane = 2
                 if operation == .discoverTests { discoveryRecordID = id }
                 status = "Started \(operation.rawValue)"
+                syncTerminalStatus()
             } catch { if !Task.isCancelled && token == generation { status = error.localizedDescription } }
         }
     }
     func tick() {
         guard !shuttingDown else { return }
+        defer { syncTerminalStatus() }
         let now = Date()
         if Int(now.timeIntervalSince1970) != Int(clock.timeIntervalSince1970) { clock = now }
         let active = hasActiveActivities
@@ -473,7 +484,7 @@ final class WorkspaceModel {
         if let manager, !manager.lastError.isEmpty { status = manager.lastError }
         if let id = discoveryRecordID, let record = records.first(where: { $0.id == id }), !record.phase.active {
             discoveryRecordID = nil
-            if record.phase == .succeeded && selectedRecord?.id == id { openDiscoveredTests(record) }
+            if record.phase == .succeeded && selectedRecord?.id == id { openDiscoveredTests(record, prompting: true) }
         }
         guard detailText == nil, pageEnd == nil, let record = selectedRecord else { return }
         if outputRecordID != record.id {
@@ -673,10 +684,13 @@ final class WorkspaceModel {
         follow = false
         pane = 2
     }
-    func showMenu(_ title: String, _ items: [MenuItem], nested: Bool = false, selectedID: String? = nil) {
+    func showMenu(
+        _ title: String, _ items: [MenuItem], nested: Bool = false, selectedID: String? = nil,
+        promptKind: ProgramStatus.BlockedKind? = nil, promptMessage: String? = nil
+    ) {
         cancelPending()
         if nested, let menu { menuParents.append(menu) } else { menuParents = [] }
-        var next = MenuState(title: title, items: items)
+        var next = MenuState(title: title, items: items, promptKind: promptKind, promptMessage: promptMessage)
         next.index = items.firstIndex { $0.id == selectedID } ?? 0
         menu = next
     }
@@ -714,7 +728,7 @@ final class WorkspaceModel {
         let action = menu.filtered[menu.index].action
         action()
     }
-    func openContainers() {
+    func openContainers(prompting: Bool = false) {
         showMenu(
             "Project or workspace",
             containers.map { value in
@@ -722,7 +736,9 @@ final class WorkspaceModel {
                     self.closeMenu()
                     self.chooseContainer(value)
                 }
-            })
+            },
+            promptKind: prompting ? .question : nil,
+            promptMessage: prompting ? "Choose a project or workspace" : nil)
     }
     func destinationItems() -> [MenuItem] {
         destinations.map { value in
@@ -782,17 +798,22 @@ final class WorkspaceModel {
         pending = nil
         pendingID = UUID()
         loading = false
+        loadingMessage = nil
     }
     func load(_ title: String, work: @escaping @MainActor () async throws -> Void) {
         cancelPending()
         let token = pendingID
         loading = true
+        loadingMessage = title
         status = title
+        syncTerminalStatus()
         pending = Task {
             defer {
                 if token == pendingID {
                     loading = false
+                    loadingMessage = nil
                     pending = nil
+                    syncTerminalStatus()
                 }
             }
             do { try await work() } catch {

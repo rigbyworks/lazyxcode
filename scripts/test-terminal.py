@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Exercise the real Swift-TUI runtime with isolated state in a disposable PTY."""
+import base64
 import codecs
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
 import pty
+import re
 import select
 import signal
 import struct
@@ -98,6 +101,7 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
     original = termios.tcgetattr(slave)
+    resume_token = "test-resume-token-0123456789abcdef"
     environment = dict(
         os.environ,
         TERM="xterm-256color",
@@ -106,6 +110,7 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         LANG="en_US.UTF-8",
         XDG_STATE_HOME=directory + "/state",
         XDG_CACHE_HOME=directory + "/cache",
+        OSC7577_TOKEN=resume_token,
     )
     for key in list(environment):
         if key.startswith("LAZYXCODE_ASC_"):
@@ -254,14 +259,38 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         send(b"m", b"Cloud")
         # Let the missing-credentials message render before quitting.
         wait_for(b"LAZYXCODE_ASC_")
+        # SIGCONT must re-report OSC 7577 and OSC 7501 with fresh timestamps.
+        sigcont_offset = len(transcript)
+        os.kill(process.pid, signal.SIGCONT)
+        wait_until(
+            lambda: b"\x1b]7577;" in transcript[sigcont_offset:] and b"\x1b]7501;" in transcript[sigcont_offset:],
+            "OSC 7577 and OSC 7501 re-report on SIGCONT",
+            sigcont_offset,
+            timeout=5,
+        )
         os.write(master, b"q")
         # Keep draining while it restores the screen; a full PTY blocks writes.
         deadline = time.monotonic() + 10
         while process.poll() is None and time.monotonic() < deadline:
             ready, _, _ = select.select([master], [], [], 0.1)
             if ready:
-                transcript.extend(os.read(master, 65536))
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                transcript.extend(chunk)
         process.wait(timeout=1)
+        # Drain any trailing bytes (such as OSC 7577 clear=1 / OSC 7501 state=clear) buffered before exit.
+        while select.select([master], [], [], 0.05)[0]:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            transcript.extend(chunk)
         assert process.returncode == 0, f"Exit status {process.returncode}"
         assert termios.tcgetattr(slave) == original, "Terminal settings were not restored"
         session_end = transcript[transcript.rfind(b"\x1b[?2031h"):]
@@ -269,7 +298,39 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
             "Colour-scheme reports were not disabled before leaving the alternate screen"
         # Startup asks once and the single report once; nothing else may query the terminal.
         assert transcript.count(b"\x1b]11;?\x07") == 2, "Unexpected colour queries"
-        print("PASS: startup focus, colour-scheme report redraw, scheme/target selection and focus redraws, cache confirmation, action search, help, compact resize and navigation, Cloud mode, quit, terminal restoration")
+
+        # Verify OSC 7501 (Program Status) and OSC 7577 (Program Resume) reports.
+        osc7501 = [m.group(1).decode() for m in re.finditer(rb"\x1b\]7501;([^\x07\x1b]+)\x1b\\", bytes(transcript))]
+        assert any("state=idle:app=lazyxcode" in body for body in osc7501), f"Missing OSC 7501 idle: {osc7501}"
+        blocked_reports = [body for body in osc7501 if "state=blocked:kind=permission:app=lazyxcode" in body]
+        assert blocked_reports, f"Missing OSC 7501 blocked prompt: {osc7501}"
+        blocked_fields = dict(pair.split("=", 1) for pair in blocked_reports[0].split(":"))
+        assert base64.b64decode(blocked_fields["msg"]).decode() == "Clear build cache?"
+        assert osc7501[-1] == "state=clear", f"Expected OSC 7501 clear on quit, got {osc7501[-1]!r}"
+
+        osc7577 = [m.group(1).decode() for m in re.finditer(rb"\x1b\]7577;([^\x07\x1b]+)\x1b\\", bytes(transcript))]
+        assert len(osc7577) >= 3, f"Expected OSC 7577 startup, SIGCONT, and clear reports, got {osc7577}"
+        last_time = 0
+        now_epoch = int(time.time())
+        for body in osc7577:
+            prefix, sep, mac = body.rpartition(":mac=")
+            assert sep == ":mac=", f"Missing trailing mac in OSC 7577: {body}"
+            expected = hashlib.sha256(f"{prefix}:{resume_token}".encode()).hexdigest()
+            assert mac == expected, f"Invalid OSC 7577 mac for {body}"
+            fields = dict(pair.split("=", 1) for pair in body.split(":"))
+            assert fields["pid"] == str(process.pid)
+            ts = int(fields["time"])
+            assert ts >= last_time and abs(now_epoch - ts) <= 60, f"Invalid OSC 7577 time {ts}"
+            last_time = ts
+            assert ("argv" in fields) ^ ("clear" in fields), f"Report must have exactly one of argv/clear: {body}"
+        start_fields = dict(pair.split("=", 1) for pair in osc7577[0].split(":"))
+        assert [base64.b64decode(a).decode() for a in start_fields["argv"].split(",")] == [str(executable)]
+        decoded_cwd = base64.b64decode(start_fields["cwd"]).decode()
+        assert decoded_cwd.startswith("/") and os.path.realpath(decoded_cwd) == str(pathlib.Path(directory).resolve())
+        clear_fields = dict(pair.split("=", 1) for pair in osc7577[-1].split(":"))
+        assert clear_fields.get("clear") == "1"
+
+        print("PASS: startup focus, colour-scheme report redraw, scheme/target selection and focus redraws, cache confirmation, action search, help, compact resize and navigation, Cloud mode, SIGCONT, quit, terminal restoration, OSC 7501/7577")
     finally:
         if process.poll() is None:
             process.terminate()
@@ -287,3 +348,56 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
                     if device["name"] == simulator_name:
                         subprocess.run(["xcrun", "simctl", "delete", device["udid"]], check=True)
             print("PASS: disposable manager simulator cleaned up")
+
+    # Verify SIGTERM preserves the OSC 7577 resume record (MUST NOT send clear=1).
+    sig_master, sig_slave = pty.openpty()
+    fcntl.ioctl(sig_slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+    sig_process = subprocess.Popen(
+        [str(executable)], cwd=directory, stdin=sig_slave, stdout=sig_slave,
+        stderr=sig_slave, env=environment, start_new_session=True,
+    )
+    sig_transcript = bytearray()
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([sig_master], [], [], 0.1)
+            if ready:
+                try:
+                    sig_transcript.extend(os.read(sig_master, 65536))
+                except OSError:
+                    break
+            if b"\x1b]7577;" in sig_transcript and b"[1] Build" in sig_transcript:
+                break
+        assert b"\x1b]7577;" in sig_transcript, "Missing OSC 7577 report before SIGTERM"
+        sig_process.terminate()
+        deadline = time.monotonic() + 10
+        while sig_process.poll() is None and time.monotonic() < deadline:
+            ready, _, _ = select.select([sig_master], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(sig_master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                sig_transcript.extend(chunk)
+        sig_process.wait(timeout=1)
+        # Drain any trailing bytes written right before exit so a regressed clear=1 cannot be missed.
+        while select.select([sig_master], [], [], 0.05)[0]:
+            try:
+                chunk = os.read(sig_master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            sig_transcript.extend(chunk)
+        sig_7577 = [m.group(1).decode() for m in re.finditer(rb"\x1b\]7577;([^\x07\x1b]+)\x1b\\", bytes(sig_transcript))]
+        assert len(sig_7577) == 1 and "clear=1" not in sig_7577[0], \
+            f"SIGTERM must not clear OSC 7577 resume record: {sig_7577}"
+        print("PASS: SIGTERM preserves OSC 7577 resume record without clear=1")
+    finally:
+        if sig_process.poll() is None:
+            sig_process.kill()
+            sig_process.wait()
+        os.close(sig_master)
+        os.close(sig_slave)

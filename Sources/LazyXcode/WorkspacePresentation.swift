@@ -82,13 +82,18 @@ extension WorkspaceModel {
         managers.values.contains(where: \.active) || manager?.active == true || !queuedRequests.isEmpty
     }
     func requestQuit() -> Bool {
-        guard hasActiveActivities || simulatorCreation != nil else { return true }
+        guard hasActiveActivities || simulatorCreation != nil else {
+            quitRequested = true
+            return true
+        }
         showMenu(
             "Active Activities",
             [
                 MenuItem("Keep working") { self.closeMenu() },
                 MenuItem("Cancel activities and quit") { self.quitRequested = true },
-            ])
+            ],
+            promptKind: .permission,
+            promptMessage: "Cancel active activities and quit?")
         menu?.searchable = false
         return false
     }
@@ -114,7 +119,7 @@ extension WorkspaceModel {
             status = "Stop active activities before clearing DerivedData"
             return
         }
-        showMenu("Clear build cache?", items)
+        showMenu("Clear build cache?", items, promptKind: .permission)
         menu?.searchable = false
     }
     /// DerivedData of projects other than this one, when there is any.
@@ -139,7 +144,7 @@ extension WorkspaceModel {
                 start()
             })
         items.append(MenuItem("Cancel") { self.closeMenu() })
-        showMenu("Only \(Self.bytes(free)) of disk space left", items)
+        showMenu("Only \(Self.bytes(free)) of disk space left", items, promptKind: .permission)
         menu?.searchable = false
     }
     /// Measures this project's DerivedData and, outside tests, every project's and the free disk space.
