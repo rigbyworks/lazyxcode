@@ -259,12 +259,29 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         send(b"m", b"Cloud")
         # Let the missing-credentials message render before quitting.
         wait_for(b"LAZYXCODE_ASC_")
-        # SIGCONT must re-report OSC 7577 and OSC 7501 with fresh timestamps.
+        # SIGCONT must re-report OSC 7577 and force the current OSC 7501 status out again. Let the status settle
+        # first, so a report after the signal can only come from the forced re-report.
+        osc7501_pattern = re.compile(rb"\x1b\]7501;([^\x07\x1b]+)\x1b\\")
+        settle_deadline = time.monotonic() + 5
+        previous_count = -1
+        while time.monotonic() < settle_deadline:
+            count = len(osc7501_pattern.findall(bytes(transcript)))
+            if count == previous_count:
+                break
+            previous_count = count
+            quiet_until = time.monotonic() + 0.5
+            while time.monotonic() < quiet_until:
+                if select.select([master], [], [], 0.05)[0]:
+                    chunk = os.read(master, 65536)
+                    transcript.extend(chunk)
+                    screen.feed(chunk)
+        settled_status = osc7501_pattern.findall(bytes(transcript))[-1]
         sigcont_offset = len(transcript)
         os.kill(process.pid, signal.SIGCONT)
         wait_until(
-            lambda: b"\x1b]7577;" in transcript[sigcont_offset:] and b"\x1b]7501;" in transcript[sigcont_offset:],
-            "OSC 7577 and OSC 7501 re-report on SIGCONT",
+            lambda: b"\x1b]7577;" in transcript[sigcont_offset:]
+            and settled_status in osc7501_pattern.findall(bytes(transcript[sigcont_offset:])),
+            "OSC 7577 and the current OSC 7501 status re-reported on SIGCONT",
             sigcont_offset,
             timeout=5,
         )
@@ -282,7 +299,7 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
                     break
                 transcript.extend(chunk)
         process.wait(timeout=1)
-        # Drain any trailing bytes (such as OSC 7577 clear=1 / OSC 7501 state=clear) buffered before exit.
+        # Drain any trailing bytes (such as OSC 7577 clear=1 and the quit status) buffered before exit.
         while select.select([master], [], [], 0.05)[0]:
             try:
                 chunk = os.read(master, 65536)
@@ -306,7 +323,12 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         assert blocked_reports, f"Missing OSC 7501 blocked prompt: {osc7501}"
         blocked_fields = dict(pair.split("=", 1) for pair in blocked_reports[0].split(":"))
         assert base64.b64decode(blocked_fields["msg"]).decode() == "Clear build cache?"
-        assert osc7501[-1] == "state=clear", f"Expected OSC 7501 clear on quit, got {osc7501[-1]!r}"
+        # Quit reports idle; state=clear would erase every record on the terminal, not just ours.
+        assert osc7501[-1] == "state=idle:app=lazyxcode", f"Expected OSC 7501 idle on quit, got {osc7501[-1]!r}"
+        assert "state=clear" not in osc7501, f"Unexpected OSC 7501 clear: {osc7501}"
+        # Reports go out between frames, never inside one of the frame's escape sequences.
+        assert not re.search(rb"\x1b\[[0-?]*[ -/]*\x1b\]75(01|77);", bytes(transcript)), \
+            "OSC report interrupted a CSI sequence"
 
         osc7577 = [m.group(1).decode() for m in re.finditer(rb"\x1b\]7577;([^\x07\x1b]+)\x1b\\", bytes(transcript))]
         assert len(osc7577) >= 3, f"Expected OSC 7577 startup, SIGCONT, and clear reports, got {osc7577}"

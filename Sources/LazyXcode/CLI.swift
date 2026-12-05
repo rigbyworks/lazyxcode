@@ -76,13 +76,16 @@ enum EntryPoint {
                 devicePins: DevicePins(), terminalSession: terminalSession)
             terminalSession.reportResume()
             terminalSession.startObservingContinueSignal { [weak model] in model?.syncTerminalStatus(force: true) }
+            terminalSession.beginPresenting()
             do { try await SwiftTUILauncher.run(TerminalApplication(model: model)) } catch {
                 terminalSession.stopObservingContinueSignal()
+                terminalSession.endPresenting()
                 await model.shutdown()
                 terminalSession.finish(userInitiatedQuit: false)
                 throw error
             }
             terminalSession.stopObservingContinueSignal()
+            terminalSession.endPresenting()
             await model.shutdown()
             terminalSession.finish(userInitiatedQuit: model.quitRequested)
         } catch {

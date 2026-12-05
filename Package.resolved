@@ -1,5 +1,5 @@
 {
-  "originHash" : "cf28884c91d18467a2f8547ecef08056fd5bbed7cd6cc3ea536909b18fa1eb94",
+  "originHash" : "114942ee1a7d6b96212789109ee3bd73aeea1b15b618100cff5b79ffa4caa679",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/rigbyworks/swift-tui",
       "state" : {
-        "revision" : "993cd82a3d776d18aeb0de22fe37fba072c6ac93",
-        "version" : "0.13.5-rigbyworks.2"
+        "revision" : "f195d7243b5204c8f4a2c974d08b9580e8863f6f",
+        "version" : "0.13.5-rigbyworks.3"
       }
     },
     {

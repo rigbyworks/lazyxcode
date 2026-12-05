@@ -1,45 +1,34 @@
 import Darwin
 import Foundation
 import LazyXcodeCore
+import SwiftTUI
 
 /// Manages OSC 7501 (Program Status) and OSC 7577 (Program Resume) emissions for an interactive session.
+///
+/// While the TUI presents, reports go through ``TerminalOutOfBandOutput`` so they are written after a frame,
+/// never inside one. Before and after the TUI runs, nothing else writes to the terminal, and reports go straight
+/// to the terminal device.
 @MainActor
 final class TerminalSession {
-    private enum Writer {
-        case sync(@Sendable (String) -> Bool)
-        case async(
-            write: @Sendable (String, @escaping @Sendable (Bool) -> Void) -> Void,
-            flush: () -> Void
-        )
-    }
+    typealias Write = @Sendable (String) -> Bool
 
     private let resumeToken: String?
     private let pid: Int32
     private let argv: [String]
     private let cwd: String
-    private let writer: Writer
     private let now: () -> Int64
+    private let writeDirect: Write
+    private let writeThroughHost: Write
+    private let closeOutput: () -> Void
+    private var presentsThroughHost = false
     private var lastResumeTimestamp: Int64 = 0
     private var lastStatus: ProgramStatus.Report?
-    private var hasReportedStatus = false
-    private var statusGeneration: UInt64 = 0
+    private var resumeReportPending = false
     private var continueSource: DispatchSourceSignal?
 
-    init(
-        resumeToken: String?,
-        pid: Int32 = getpid(),
-        argv: [String],
-        cwd: String,
-        now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-        write: @escaping @Sendable (String) -> Bool
-    ) {
-        self.resumeToken = resumeToken.flatMap { $0.isEmpty ? nil : $0 }
-        self.pid = pid
-        self.argv = argv
-        self.cwd = cwd
-        self.now = now
-        self.writer = .sync(write)
-    }
+    /// The idle report sent when the user quits. The terminal may drop it once the process exits; unlike
+    /// `state=clear` it leaves other programs' records alone.
+    static let quitStatus = ProgramStatus.Report(state: .idle)
 
     init(
         resumeToken: String?,
@@ -47,15 +36,18 @@ final class TerminalSession {
         argv: [String],
         cwd: String,
         now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-        flush: @escaping () -> Void = {},
-        writeAsync: @escaping @Sendable (String, @escaping @Sendable (Bool) -> Void) -> Void
+        writeThroughHost: @escaping Write = { TerminalOutOfBandOutput.submit($0) },
+        closeOutput: @escaping () -> Void = {},
+        write: @escaping Write
     ) {
         self.resumeToken = resumeToken.flatMap { $0.isEmpty ? nil : $0 }
         self.pid = pid
         self.argv = argv
         self.cwd = cwd
         self.now = now
-        self.writer = .async(write: writeAsync, flush: flush)
+        self.writeDirect = write
+        self.writeThroughHost = writeThroughHost
+        self.closeOutput = closeOutput
     }
 
     convenience init(
@@ -72,6 +64,10 @@ final class TerminalSession {
             argv: argv,
             cwd: cwd,
             now: now,
+            writeThroughHost: { sequence in
+                write(sequence)
+                return true
+            },
             write: { sequence in
                 write(sequence)
                 return true
@@ -79,43 +75,26 @@ final class TerminalSession {
     }
 
     static func live(resumeToken: String?, argv: [String], cwd: String) -> TerminalSession {
-        let isTTY = isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
-        return asyncFileDescriptor(
-            resumeToken: resumeToken,
-            argv: argv,
-            cwd: cwd,
-            fd: STDOUT_FILENO,
-            enabled: isTTY)
-    }
-
-    static func asyncFileDescriptor(
-        resumeToken: String?,
-        pid: Int32 = getpid(),
-        argv: [String],
-        cwd: String,
-        fd: Int32,
-        enabled: Bool = true,
-        timeoutMilliseconds: Int32 = 200,
-        now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) }
-    ) -> TerminalSession {
-        guard enabled else {
-            return TerminalSession(resumeToken: nil, pid: pid, argv: argv, cwd: cwd, now: now, write: { _ in true })
+        guard isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0 else {
+            return TerminalSession(
+                resumeToken: nil, argv: argv, cwd: cwd, writeThroughHost: { _ in true }, write: { _ in true })
         }
-        let queue = DispatchQueue(label: "lazyxcode.terminal-protocols")
+        // A descriptor of our own keeps O_NONBLOCK, and with it the write timeout, whatever the TUI does to the
+        // file status flags of stdin and stdout.
+        let reportFD = openTerminalDevice(of: STDOUT_FILENO)
+        let fd = reportFD >= 0 ? reportFD : STDOUT_FILENO
         return TerminalSession(
             resumeToken: resumeToken,
-            pid: pid,
             argv: argv,
             cwd: cwd,
-            now: now,
-            flush: { queue.sync {} },
-            writeAsync: { sequence, completion in
-                queue.async {
-                    let delivered = Self.writeToFileDescriptor(
-                        sequence, fd: fd, timeoutMilliseconds: timeoutMilliseconds)
-                    completion(delivered)
-                }
-            })
+            closeOutput: { if reportFD >= 0 { close(reportFD) } },
+            write: { writeToFileDescriptor($0, fd: fd) })
+    }
+
+    /// Opens the terminal device behind `fd` for non-blocking writes, or returns -1.
+    nonisolated static func openTerminalDevice(of fd: Int32) -> Int32 {
+        guard let name = ttyname(fd) else { return -1 }
+        return open(name, O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
     }
 
     /// Reads `OSC7577_TOKEN` and removes it from the process environment so child processes
@@ -126,6 +105,16 @@ final class TerminalSession {
         return token.flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Routes reports through the TUI's terminal writer until ``endPresenting()``. Call just before the TUI starts.
+    func beginPresenting() {
+        presentsThroughHost = true
+    }
+
+    /// Writes reports straight to the terminal again. Call once the TUI has restored the terminal.
+    func endPresenting() {
+        presentsThroughHost = false
+    }
+
     func reportResume() {
         guard let resumeToken else { return }
         let timestamp = nextTimestamp()
@@ -133,26 +122,31 @@ final class TerminalSession {
             let sequence = ProgramResume.report(
                 pid: pid, timestamp: timestamp, argv: argv, cwd: cwd, token: resumeToken)
         else { return }
-        sendRaw(sequence)
+        resumeReportPending = !send(sequence)
     }
 
-    func clearResume() {
-        guard let resumeToken else { return }
+    /// Re-sends a resume report that failed to reach the terminal.
+    func retryPendingReports() {
+        if resumeReportPending { reportResume() }
+    }
+
+    @discardableResult
+    func clearResume() -> Bool {
+        guard let resumeToken else { return true }
+        resumeReportPending = false
         let timestamp = nextTimestamp()
-        guard let sequence = ProgramResume.clear(pid: pid, timestamp: timestamp, token: resumeToken) else { return }
-        sendRaw(sequence)
+        guard let sequence = ProgramResume.clear(pid: pid, timestamp: timestamp, token: resumeToken) else {
+            return true
+        }
+        return send(sequence)
     }
 
+    /// Sends `report` unless it matches the last delivered one. A report that fails to reach the terminal is
+    /// not recorded, so the next call with the same report sends it again.
     func updateStatus(_ report: ProgramStatus.Report, force: Bool = false) {
         guard force || report != lastStatus else { return }
         guard let encoded = report.encode() else { return }
-        sendStatus(report, encoded: encoded)
-    }
-
-    func clearStatus() {
-        guard hasReportedStatus, lastStatus?.state != .clear else { return }
-        guard let encoded = ProgramStatus.Report.clear.encode() else { return }
-        sendStatus(.clear, encoded: encoded)
+        if send(encoded) { lastStatus = report }
     }
 
     /// Re-reports resume and current status when the process is continued after suspension (SIGCONT).
@@ -174,50 +168,20 @@ final class TerminalSession {
         continueSource = nil
     }
 
-    /// Ends the session. Sends OSC 7577 `clear=1` and OSC 7501 `state=clear` only on user-initiated quit,
-    /// preserving resume records when the terminal exits via SIGTERM, SIGHUP, or terminal loss.
+    /// Ends the session. On user-initiated quit, sends OSC 7577 `clear=1` and an idle OSC 7501 report. Resume
+    /// records survive SIGTERM, SIGHUP, and terminal loss.
     func finish(userInitiatedQuit: Bool) {
         stopObservingContinueSignal()
+        endPresenting()
         if userInitiatedQuit {
-            clearResume()
-            clearStatus()
+            if !clearResume() { clearResume() }
+            if lastStatus != nil { updateStatus(Self.quitStatus) }
         }
-        if case .async(_, let flush) = writer {
-            flush()
-        }
+        closeOutput()
     }
 
-    private func sendRaw(_ sequence: String) {
-        switch writer {
-        case .sync(let write):
-            _ = write(sequence)
-        case .async(let write, _):
-            write(sequence) { _ in }
-        }
-    }
-
-    private func sendStatus(_ report: ProgramStatus.Report, encoded: String) {
-        statusGeneration &+= 1
-        let generation = statusGeneration
-        switch writer {
-        case .sync(let write):
-            if write(encoded) {
-                hasReportedStatus = true
-                lastStatus = report
-            }
-        case .async(let write, _):
-            hasReportedStatus = true
-            lastStatus = report
-            write(encoded) { [weak self] delivered in
-                guard !delivered else { return }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, self.statusGeneration == generation else { return }
-                        self.lastStatus = nil
-                    }
-                }
-            }
-        }
+    private func send(_ sequence: String) -> Bool {
+        presentsThroughHost ? writeThroughHost(sequence) : writeDirect(sequence)
     }
 
     private func nextTimestamp() -> Int64 {
@@ -227,20 +191,29 @@ final class TerminalSession {
         return timestamp
     }
 
+    /// Writes `sequence` to a possibly non-blocking `fd`. It waits up to `timeoutMilliseconds` for the
+    /// terminal to accept the first byte. Once any byte is written, it allows `completionTimeoutMilliseconds`
+    /// to finish, so a slow terminal is not left inside an unterminated escape sequence.
     nonisolated static func writeToFileDescriptor(
         _ sequence: String,
         fd: Int32,
-        timeoutMilliseconds: Int32 = 200
+        timeoutMilliseconds: Int32 = 200,
+        completionTimeoutMilliseconds: Int32 = 1000
     ) -> Bool {
         let bytes = Array(sequence.utf8)
         guard !bytes.isEmpty else { return true }
-        let deadline = ContinuousClock.now + .milliseconds(Int(max(1, timeoutMilliseconds)))
+        var deadline = ContinuousClock.now + .milliseconds(Int(max(1, timeoutMilliseconds)))
         return bytes.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return true }
             var written = 0
             while written < bytes.count {
                 let result = Darwin.write(fd, base.advanced(by: written), bytes.count - written)
                 if result > 0 {
+                    if written == 0 && result < bytes.count {
+                        deadline = max(
+                            deadline,
+                            ContinuousClock.now + .milliseconds(Int(max(1, completionTimeoutMilliseconds))))
+                    }
                     written += result
                     continue
                 }
@@ -320,6 +293,7 @@ extension WorkspaceModel {
         }
 
         guard let terminalSession else { return }
+        terminalSession.retryPendingReports()
         terminalSession.updateStatus(currentTerminalStatus(activeRecords: activeRecords), force: force)
     }
 
@@ -347,7 +321,9 @@ extension WorkspaceModel {
         if loading {
             return ProgramStatus.Report(state: .working, msg: loadingMessage ?? "Working...")
         }
-        if (discovery != nil && schemes.isEmpty) || (destinationRefresh != nil && destinations.isEmpty) {
+        // Only a cold load counts as work. Periodic destination refreshes stay silent, even for a scheme
+        // that has no destinations.
+        if (discovery != nil && schemes.isEmpty) || (destinationRefresh != nil && awaitingFirstDestinations) {
             return ProgramStatus.Report(state: .working, msg: discoveryStatus ?? "Loading project...")
         }
         if let outcome = unseenTerminalOutcome {

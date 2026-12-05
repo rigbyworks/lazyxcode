@@ -97,6 +97,17 @@ import Testing
         lazygit
             == "\u{1B}]7577;pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1\u{1B}\\"
     )
+
+    let resumeWrap = ProgramResume.report(
+        pid: 90412,
+        timestamp: 1_795_543_200,
+        argv: ["resume-wrap", "ssh", "devbox"],
+        token: token
+    )
+    #expect(
+        resumeWrap
+            == "\u{1B}]7577;pid=90412:time=1795543200:argv=cmVzdW1lLXdyYXA=,c3No,ZGV2Ym94:mac=e76149d0ba54a83570ffab0583867dacdfa23928ba9d18604f0badea88b62b65\u{1B}\\"
+    )
 }
 
 @Test func programResumeRejectsInvalidInputsAndResolvesExecutable() throws {

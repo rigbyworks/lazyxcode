@@ -141,6 +141,8 @@ final class WorkspaceModel {
     @ObservationIgnored var trackedSimulatorCreationName: String?
     @ObservationIgnored var unseenTerminalOutcome: ProgramStatus.Report?
     @ObservationIgnored var loadingMessage: String?
+    /// Set while the first destination query for a newly chosen scheme runs with nothing to show yet.
+    @ObservationIgnored var awaitingFirstDestinations = false
 
     init(
         containers: [Container], preferences: Preferences = Preferences(), client: XcodeClient = XcodeClient(),
@@ -233,6 +235,7 @@ final class WorkspaceModel {
         schemes = []
         scheme = ""
         destinations = []
+        awaitingFirstDestinations = false
         recentDestinations = [:]
         destinationID = ""
         selectedRecordID = nil
@@ -340,6 +343,7 @@ final class WorkspaceModel {
         scheme = value
         let recent = recentDestinations[value]
         destinations = value.isEmpty ? [] : recent?.destinations ?? discoveryCache?.destinations(scheme: value) ?? []
+        awaitingFirstDestinations = !value.isEmpty && destinations.isEmpty
         destinationID = preferences.simulators[container.path + "\0" + scheme] ?? ""
         if !destinations.isEmpty, !destinations.contains(where: { $0.id == destinationID }) {
             destinationID = destinations[0].id
@@ -368,6 +372,7 @@ final class WorkspaceModel {
                 if requestID == destinationRefreshID {
                     lastDestinationRefresh = Date()
                     destinationRefresh = nil
+                    awaitingFirstDestinations = false
                     updateDestinationStatus(recovering: false)
                 }
             }

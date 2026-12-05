@@ -30,7 +30,9 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     return pairs
 }
 
-@Test @MainActor func terminalSessionClearsOnlyOnUserInitiatedQuit() {
+private let quitStatusSequence = "\u{1B}]7501;state=idle:app=lazyxcode\u{1B}\\"
+
+@Test @MainActor func terminalSessionClearsResumeOnlyOnUserInitiatedQuit() {
     let userQuitRecorder = SequenceRecorder()
     var clock: Int64 = 1_795_543_200
     let userQuitSession = TerminalSession(
@@ -55,17 +57,9 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     #expect(decodeStatus(userQuitRecorder.sequences[1])?["state"] == "idle")
     #expect(decodeStatus(userQuitRecorder.sequences[2])?["state"] == "idle")
     #expect(userQuitRecorder.sequences[3].hasPrefix("\u{1B}]7577;pid=74877:time=1795543200:clear=1:mac="))
-    #expect(userQuitRecorder.sequences[4] == "\u{1B}]7501;state=clear\u{1B}\\")
-
-    // clearStatus deduplicates even after updateStatus(Report(state: .clear)) where app != nil.
-    let clearDedupRecorder = SequenceRecorder()
-    let clearDedupSession = TerminalSession(
-        resumeToken: nil, pid: 74877, argv: ["lazyxcode"], cwd: "/Users/me/App",
-        write: { clearDedupRecorder.append($0) })
-    clearDedupSession.updateStatus(ProgramStatus.Report(state: .idle, msg: "App"))
-    clearDedupSession.updateStatus(ProgramStatus.Report(state: .clear))
-    clearDedupSession.clearStatus()
-    #expect(clearDedupRecorder.sequences.count == 2)
+    // Quit reports idle instead of state=clear, which would erase every record on the terminal.
+    #expect(userQuitRecorder.sequences[4] == quitStatusSequence)
+    #expect(!userQuitRecorder.sequences.contains { $0.contains("state=clear") })
 
     // Failed write does not advance lastStatus, so a subsequent call retries.
     let shouldSucceed = Mutex(false)
@@ -83,7 +77,7 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     retrySession.updateStatus(ProgramStatus.Report(state: .working, msg: "Building"))
     #expect(retryRecorder.sequences.count == 1)
 
-    // Signal / terminal shutdown MUST NOT send OSC 7577 clear=1.
+    // Signal / terminal shutdown MUST NOT send OSC 7577 clear=1 or a quit status.
     let signalRecorder = SequenceRecorder()
     let signalSession = TerminalSession(
         resumeToken: "dummy-token-replace-me",
@@ -98,7 +92,7 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     signalSession.finish(userInitiatedQuit: false)
     #expect(signalRecorder.sequences.count == 2)
     #expect(!signalRecorder.sequences.contains { $0.contains("clear=1") })
-    #expect(!signalRecorder.sequences.contains { $0.contains("state=clear") })
+    #expect(!signalRecorder.sequences.contains { $0 == quitStatusSequence })
 
     // Without a token, resume reports are skipped while status reports still work.
     let noTokenRecorder = SequenceRecorder()
@@ -114,33 +108,149 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     noTokenSession.finish(userInitiatedQuit: true)
     #expect(noTokenRecorder.sequences.count == 2)
     #expect(!noTokenRecorder.sequences.contains { $0.contains("7577;") })
-    #expect(noTokenRecorder.sequences.last == "\u{1B}]7501;state=clear\u{1B}\\")
+    #expect(noTokenRecorder.sequences.last == quitStatusSequence)
+
+    // A session that never reported status sends no quit status.
+    let silentRecorder = SequenceRecorder()
+    let silentSession = TerminalSession(
+        resumeToken: nil, argv: ["lazyxcode"], cwd: "/Users/me/App", write: { silentRecorder.append($0) })
+    silentSession.finish(userInitiatedQuit: true)
+    #expect(silentRecorder.sequences.isEmpty)
 }
 
-@Test func nonBlockingFileDescriptorWriteCompletesAcrossEAGAIN() async throws {
+@Test @MainActor func terminalSessionRoutesThroughTerminalHostOnlyWhilePresenting() {
+    let direct = SequenceRecorder()
+    let host = SequenceRecorder()
+    let hostAccepts = Mutex(true)
+    let session = TerminalSession(
+        resumeToken: "dummy-token-replace-me",
+        pid: 74877,
+        argv: ["lazyxcode"],
+        cwd: "/Users/me/App",
+        now: { 1_795_543_200 },
+        writeThroughHost: { sequence in
+            guard hostAccepts.withLock({ $0 }) else { return false }
+            host.append(sequence)
+            return true
+        },
+        write: { sequence in
+            direct.append(sequence)
+            return true
+        })
+
+    // Before the TUI starts, reports go straight to the terminal.
+    session.reportResume()
+    #expect(direct.sequences.count == 1)
+    #expect(host.sequences.isEmpty)
+
+    // While the TUI presents, every report goes through the host's writer, never directly.
+    session.beginPresenting()
+    session.updateStatus(ProgramStatus.Report(state: .working, msg: "Building"))
+    session.reportResume()
+    #expect(host.sequences.count == 2)
+    #expect(direct.sequences.count == 1)
+
+    // A report the host refuses (raw mode not up yet, or a pending write failure) is retried, not written
+    // directly, so it can never interleave with a frame.
+    hostAccepts.withLock { $0 = false }
+    session.updateStatus(ProgramStatus.Report(state: .done, msg: "Built"))
+    session.reportResume()
+    #expect(host.sequences.count == 2)
+    #expect(direct.sequences.count == 1)
+    hostAccepts.withLock { $0 = true }
+    session.retryPendingReports()
+    session.updateStatus(ProgramStatus.Report(state: .done, msg: "Built"))
+    #expect(host.sequences.count == 4)
+    #expect(host.sequences[2].hasPrefix("\u{1B}]7577;"))
+    #expect(decodeStatus(host.sequences[3])?["state"] == "done")
+    // Once delivered, the resume report is not re-sent.
+    session.retryPendingReports()
+    #expect(host.sequences.count == 4)
+
+    // After the TUI restores the terminal, quit reports go straight to the terminal again.
+    session.finish(userInitiatedQuit: true)
+    #expect(host.sequences.count == 4)
+    #expect(direct.sequences.count == 3)
+    #expect(direct.sequences[1].contains(":clear=1:mac="))
+    #expect(direct.sequences[2] == quitStatusSequence)
+}
+
+@Test @MainActor func terminalSessionRetriesResumeClearOnceOnQuit() {
+    let attempts = Mutex(0)
+    let recorder = SequenceRecorder()
+    let session = TerminalSession(
+        resumeToken: "dummy-token-replace-me",
+        pid: 74877,
+        argv: ["lazyxcode"],
+        cwd: "/Users/me/App",
+        now: { 1_795_543_200 },
+        write: { sequence in
+            guard sequence.contains("clear=1") else { return true }
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt > 1 else { return false }
+            recorder.append(sequence)
+            return true
+        })
+    session.finish(userInitiatedQuit: true)
+    #expect(attempts.withLock { $0 } == 2)
+    #expect(recorder.sequences.count == 1)
+}
+
+@Test @MainActor func resumeTokenIsRemovedFromProcessAndChildEnvironments() {
+    setenv(ProgramResume.tokenEnvironmentKey, "dummy-token-replace-me", 1)
+    #expect(TerminalSession.consumeResumeToken() == "dummy-token-replace-me")
+    #expect(getenv(ProgramResume.tokenEnvironmentKey) == nil)
+    #expect(CommandRunner.childEnvironment()[ProgramResume.tokenEnvironmentKey] == nil)
+    #expect(TerminalSession.consumeResumeToken() == nil)
+}
+
+/// Reads up to `count` bytes from a non-blocking `fd`, giving up after `timeout`.
+private func readBytes(from fd: Int32, count: Int, timeout: Duration = .seconds(2)) async -> Data {
+    let deadline = ContinuousClock.now + timeout
+    var received = Data()
+    var buffer = [UInt8](repeating: 0, count: 8192)
+    while received.count < count && ContinuousClock.now < deadline {
+        let length = buffer.withUnsafeMutableBytes {
+            Darwin.read(fd, $0.baseAddress, min($0.count, count - received.count))
+        }
+        if length > 0 {
+            received.append(contentsOf: buffer.prefix(length))
+        } else {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+    return received
+}
+
+/// Opens a pipe with both ends non-blocking and fills it until the write end returns EAGAIN.
+private func filledNonBlockingPipe() -> (read: Int32, write: Int32, filled: Int) {
     var fds: [Int32] = [0, 0]
     #expect(pipe(&fds) == 0)
-    let readFD = fds[0]
-    let writeFD = fds[1]
-    defer {
-        close(readFD)
-        close(writeFD)
+    for fd in fds {
+        let flags = fcntl(fd, F_GETFL, 0)
+        #expect(fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
     }
-    let flags = fcntl(writeFD, F_GETFL, 0)
-    #expect(flags >= 0)
-    #expect(fcntl(writeFD, F_SETFL, flags | O_NONBLOCK) == 0)
-
-    // Fill the pipe until EAGAIN so the OSC sequence must wait via poll(POLLOUT).
     let filler = [UInt8](repeating: 0x20, count: 4096)
     var filled = 0
     while true {
-        let written = filler.withUnsafeBytes { Darwin.write(writeFD, $0.baseAddress, filler.count) }
-        if written > 0 {
-            filled += written
-        } else {
+        let written = filler.withUnsafeBytes { Darwin.write(fds[1], $0.baseAddress, filler.count) }
+        guard written > 0 else {
             #expect(errno == EAGAIN || errno == EWOULDBLOCK)
             break
         }
+        filled += written
+    }
+    return (fds[0], fds[1], filled)
+}
+
+@Test func nonBlockingFileDescriptorWriteCompletesAcrossEAGAIN() async throws {
+    let (readFD, writeFD, filled) = filledNonBlockingPipe()
+    defer {
+        close(readFD)
+        close(writeFD)
     }
 
     let sequence = try #require(ProgramStatus.Report(state: .working, msg: "Building App").encode())
@@ -149,118 +259,53 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     }
 
     // Drain the filler and then read the written sequence.
-    try await Task.sleep(for: .milliseconds(20))
-    var buffer = [UInt8](repeating: 0, count: 8192)
-    var total = Data()
-    let expectedTotal = filled + sequence.utf8.count
-    while total.count < expectedTotal {
-        let readCount = buffer.withUnsafeMutableBytes { Darwin.read(readFD, $0.baseAddress, $0.count) }
-        if readCount > 0 {
-            total.append(contentsOf: buffer.prefix(readCount))
-        } else {
-            break
-        }
-    }
+    let received = await readBytes(from: readFD, count: filled + sequence.utf8.count)
 
     #expect(await writer.value == true)
-    let tail = String(decoding: total.dropFirst(filled), as: UTF8.self)
-    #expect(tail == sequence)
+    #expect(String(decoding: received.dropFirst(filled), as: UTF8.self) == sequence)
 }
 
-@Test @MainActor func asyncFileDescriptorRetriesTimedOutStatusOnceWritable() async throws {
-    var fds: [Int32] = [0, 0]
-    #expect(pipe(&fds) == 0)
-    let readFD = fds[0]
-    let writeFD = fds[1]
+@Test func nonBlockingFileDescriptorWriteTimesOutWithoutWritingWhenNeverWritable() async throws {
+    let (readFD, writeFD, filled) = filledNonBlockingPipe()
     defer {
         close(readFD)
         close(writeFD)
     }
-    let flags = fcntl(writeFD, F_GETFL, 0)
-    #expect(flags >= 0)
-    #expect(fcntl(writeFD, F_SETFL, flags | O_NONBLOCK) == 0)
 
-    // Fill the pipe so the first async status write times out on EAGAIN.
-    let filler = [UInt8](repeating: 0x20, count: 4096)
-    var filled = 0
-    while true {
-        let written = filler.withUnsafeBytes { Darwin.write(writeFD, $0.baseAddress, filler.count) }
-        if written > 0 {
-            filled += written
-        } else {
-            #expect(errno == EAGAIN || errno == EWOULDBLOCK)
-            break
-        }
-    }
-
-    let session = TerminalSession.asyncFileDescriptor(
-        resumeToken: nil,
-        argv: ["lazyxcode"],
-        cwd: "/Users/me/App",
-        fd: writeFD,
-        timeoutMilliseconds: 20)
-    let done = ProgramStatus.Report(state: .done, msg: "Built App")
-    session.updateStatus(done)
-
-    // Wait for the 20ms timeout to propagate back to @MainActor, then drain the pipe.
-    try await Task.sleep(for: .milliseconds(80))
-    var drained = 0
-    var buffer = [UInt8](repeating: 0, count: 8192)
-    while drained < filled {
-        let count = buffer.withUnsafeMutableBytes { Darwin.read(readFD, $0.baseAddress, $0.count) }
-        if count > 0 { drained += count } else { break }
-    }
-
-    // Re-reporting the identical status (as tick() does) must now retry and deliver it.
-    session.updateStatus(done)
-    session.finish(userInitiatedQuit: true)
-
-    let expected = try #require(done.encode()) + (try #require(ProgramStatus.Report.clear.encode()))
-    var received = Data()
-    while received.count < expected.utf8.count {
-        let count = buffer.withUnsafeMutableBytes { Darwin.read(readFD, $0.baseAddress, $0.count) }
-        if count > 0 { received.append(contentsOf: buffer.prefix(count)) } else { break }
-    }
-    #expect(String(decoding: received, as: UTF8.self) == expected)
+    let sequence = try #require(ProgramStatus.Report(state: .working, msg: "Building App").encode())
+    #expect(!TerminalSession.writeToFileDescriptor(sequence, fd: writeFD, timeoutMilliseconds: 20))
+    let received = await readBytes(from: readFD, count: filled + 1, timeout: .milliseconds(200))
+    #expect(received.count == filled)
 }
 
-@Test @MainActor func asyncStatusFailureDoesNotInvalidateSupersedingStatusAndStillClearsOnQuit() async throws {
-    let completions = Mutex<[@Sendable (Bool) -> Void]>([])
-    let recorder = SequenceRecorder()
-    let session = TerminalSession(
-        resumeToken: nil,
-        argv: ["lazyxcode"],
-        cwd: "/Users/me/App",
-        writeAsync: { sequence, completion in
-            recorder.append(sequence)
-            completions.withLock { $0.append(completion) }
-        })
+@Test func nonBlockingFileDescriptorWriteFinishesASequenceItStarted() async throws {
+    let (readFD, writeFD, filled) = filledNonBlockingPipe()
+    defer {
+        close(readFD)
+        close(writeFD)
+    }
 
-    let working = ProgramStatus.Report(state: .working, msg: "Building")
-    let done = ProgramStatus.Report(state: .done, msg: "Built")
-    session.updateStatus(working)
-    session.updateStatus(done)
+    // Free less room than the sequence needs, so the first write is partial.
+    let sequence = String(repeating: "x", count: 1024)
+    let partialRoom = 512
+    var drain = [UInt8](repeating: 0, count: partialRoom)
+    var freed = 0
+    while freed < partialRoom {
+        let count = drain.withUnsafeMutableBytes { Darwin.read(readFD, $0.baseAddress, partialRoom - freed) }
+        if count > 0 { freed += count }
+    }
+    let writer = Task.detached {
+        TerminalSession.writeToFileDescriptor(
+            sequence, fd: writeFD, timeoutMilliseconds: 10, completionTimeoutMilliseconds: 2000)
+    }
 
-    // Older `working` fails after newer `done` was already sent and succeeded.
-    let first = completions.withLock { $0[0] }
-    let second = completions.withLock { $0[1] }
-    second(true)
-    first(false)
-    try await Task.sleep(for: .milliseconds(20))
+    // The initial timeout passes before the reader frees more room; the started sequence must still finish.
+    try await Task.sleep(for: .milliseconds(100))
+    let received = await readBytes(from: readFD, count: filled - partialRoom + sequence.utf8.count)
 
-    // `done` must stay deduplicated rather than re-emitting because of the stale failure.
-    session.updateStatus(done)
-    #expect(recorder.sequences.count == 2)
-
-    // If the latest status fails, user-initiated quit must still emit state=clear.
-    let err = ProgramStatus.Report(state: .error, msg: "Failed")
-    session.updateStatus(err)
-    let third = completions.withLock { $0[2] }
-    third(false)
-    try await Task.sleep(for: .milliseconds(20))
-
-    session.finish(userInitiatedQuit: true)
-    #expect(recorder.sequences.last == "\u{1B}]7501;state=clear\u{1B}\\")
+    #expect(await writer.value == true)
+    #expect(received.count == filled - partialRoom + sequence.utf8.count)
+    #expect(String(decoding: received.suffix(sequence.utf8.count), as: UTF8.self) == sequence)
 }
 
 @Test @MainActor func workspaceStatusTracksBuildLifecycleAndUserAcknowledgement() async throws {
@@ -488,6 +533,21 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     model.openContainers()
     model.syncTerminalStatus()
     #expect(decodeStatus(recorder.sequences.last)?["state"] == "idle")
+    model.closeMenu()
+
+    // The first destination query for a newly chosen scheme is a cold load and reports working.
+    model.scheme = "App"
+    model.destinations = []
+    model.awaitingFirstDestinations = true
+    model.destinationRefresh = Task {}
+    model.syncTerminalStatus()
+    #expect(decodeStatus(recorder.sequences.last)?["state"] == "working")
+    // Periodic refreshes stay silent, even for a scheme that has no destinations.
+    model.awaitingFirstDestinations = false
+    model.syncTerminalStatus()
+    #expect(decodeStatus(recorder.sequences.last)?["state"] == "idle")
+    model.destinationRefresh = nil
+    model.scheme = ""
 
     // Low disk space prompt emits blocked/permission.
     model.warnLowSpace(5 * 1024 * 1024 * 1024) {}
