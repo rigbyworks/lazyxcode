@@ -167,6 +167,102 @@ private func decodeStatus(_ sequence: String?) -> [String: String]? {
     #expect(tail == sequence)
 }
 
+@Test @MainActor func asyncFileDescriptorRetriesTimedOutStatusOnceWritable() async throws {
+    var fds: [Int32] = [0, 0]
+    #expect(pipe(&fds) == 0)
+    let readFD = fds[0]
+    let writeFD = fds[1]
+    defer {
+        close(readFD)
+        close(writeFD)
+    }
+    let flags = fcntl(writeFD, F_GETFL, 0)
+    #expect(flags >= 0)
+    #expect(fcntl(writeFD, F_SETFL, flags | O_NONBLOCK) == 0)
+
+    // Fill the pipe so the first async status write times out on EAGAIN.
+    let filler = [UInt8](repeating: 0x20, count: 4096)
+    var filled = 0
+    while true {
+        let written = filler.withUnsafeBytes { Darwin.write(writeFD, $0.baseAddress, filler.count) }
+        if written > 0 {
+            filled += written
+        } else {
+            #expect(errno == EAGAIN || errno == EWOULDBLOCK)
+            break
+        }
+    }
+
+    let session = TerminalSession.asyncFileDescriptor(
+        resumeToken: nil,
+        argv: ["lazyxcode"],
+        cwd: "/Users/me/App",
+        fd: writeFD,
+        timeoutMilliseconds: 20)
+    let done = ProgramStatus.Report(state: .done, msg: "Built App")
+    session.updateStatus(done)
+
+    // Wait for the 20ms timeout to propagate back to @MainActor, then drain the pipe.
+    try await Task.sleep(for: .milliseconds(80))
+    var drained = 0
+    var buffer = [UInt8](repeating: 0, count: 8192)
+    while drained < filled {
+        let count = buffer.withUnsafeMutableBytes { Darwin.read(readFD, $0.baseAddress, $0.count) }
+        if count > 0 { drained += count } else { break }
+    }
+
+    // Re-reporting the identical status (as tick() does) must now retry and deliver it.
+    session.updateStatus(done)
+    session.finish(userInitiatedQuit: true)
+
+    let expected = try #require(done.encode()) + (try #require(ProgramStatus.Report.clear.encode()))
+    var received = Data()
+    while received.count < expected.utf8.count {
+        let count = buffer.withUnsafeMutableBytes { Darwin.read(readFD, $0.baseAddress, $0.count) }
+        if count > 0 { received.append(contentsOf: buffer.prefix(count)) } else { break }
+    }
+    #expect(String(decoding: received, as: UTF8.self) == expected)
+}
+
+@Test @MainActor func asyncStatusFailureDoesNotInvalidateSupersedingStatusAndStillClearsOnQuit() async throws {
+    let completions = Mutex<[@Sendable (Bool) -> Void]>([])
+    let recorder = SequenceRecorder()
+    let session = TerminalSession(
+        resumeToken: nil,
+        argv: ["lazyxcode"],
+        cwd: "/Users/me/App",
+        writeAsync: { sequence, completion in
+            recorder.append(sequence)
+            completions.withLock { $0.append(completion) }
+        })
+
+    let working = ProgramStatus.Report(state: .working, msg: "Building")
+    let done = ProgramStatus.Report(state: .done, msg: "Built")
+    session.updateStatus(working)
+    session.updateStatus(done)
+
+    // Older `working` fails after newer `done` was already sent and succeeded.
+    let first = completions.withLock { $0[0] }
+    let second = completions.withLock { $0[1] }
+    second(true)
+    first(false)
+    try await Task.sleep(for: .milliseconds(20))
+
+    // `done` must stay deduplicated rather than re-emitting because of the stale failure.
+    session.updateStatus(done)
+    #expect(recorder.sequences.count == 2)
+
+    // If the latest status fails, user-initiated quit must still emit state=clear.
+    let err = ProgramStatus.Report(state: .error, msg: "Failed")
+    session.updateStatus(err)
+    let third = completions.withLock { $0[2] }
+    third(false)
+    try await Task.sleep(for: .milliseconds(20))
+
+    session.finish(userInitiatedQuit: true)
+    #expect(recorder.sequences.last == "\u{1B}]7501;state=clear\u{1B}\\")
+}
+
 @Test @MainActor func workspaceStatusTracksBuildLifecycleAndUserAcknowledgement() async throws {
     struct BuildRunner: CommandRunning {
         let shouldFail: Bool

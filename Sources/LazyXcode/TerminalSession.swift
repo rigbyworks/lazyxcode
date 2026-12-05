@@ -5,15 +5,24 @@ import LazyXcodeCore
 /// Manages OSC 7501 (Program Status) and OSC 7577 (Program Resume) emissions for an interactive session.
 @MainActor
 final class TerminalSession {
+    private enum Writer {
+        case sync(@Sendable (String) -> Bool)
+        case async(
+            write: @Sendable (String, @escaping @Sendable (Bool) -> Void) -> Void,
+            flush: () -> Void
+        )
+    }
+
     private let resumeToken: String?
     private let pid: Int32
     private let argv: [String]
     private let cwd: String
-    private let write: @Sendable (String) -> Bool
-    private let flush: () -> Void
+    private let writer: Writer
     private let now: () -> Int64
     private var lastResumeTimestamp: Int64 = 0
     private var lastStatus: ProgramStatus.Report?
+    private var hasReportedStatus = false
+    private var statusGeneration: UInt64 = 0
     private var continueSource: DispatchSourceSignal?
 
     init(
@@ -22,7 +31,6 @@ final class TerminalSession {
         argv: [String],
         cwd: String,
         now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-        flush: @escaping () -> Void = {},
         write: @escaping @Sendable (String) -> Bool
     ) {
         self.resumeToken = resumeToken.flatMap { $0.isEmpty ? nil : $0 }
@@ -30,8 +38,24 @@ final class TerminalSession {
         self.argv = argv
         self.cwd = cwd
         self.now = now
-        self.flush = flush
-        self.write = write
+        self.writer = .sync(write)
+    }
+
+    init(
+        resumeToken: String?,
+        pid: Int32 = getpid(),
+        argv: [String],
+        cwd: String,
+        now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) },
+        flush: @escaping () -> Void = {},
+        writeAsync: @escaping @Sendable (String, @escaping @Sendable (Bool) -> Void) -> Void
+    ) {
+        self.resumeToken = resumeToken.flatMap { $0.isEmpty ? nil : $0 }
+        self.pid = pid
+        self.argv = argv
+        self.cwd = cwd
+        self.now = now
+        self.writer = .async(write: writeAsync, flush: flush)
     }
 
     convenience init(
@@ -56,21 +80,41 @@ final class TerminalSession {
 
     static func live(resumeToken: String?, argv: [String], cwd: String) -> TerminalSession {
         let isTTY = isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
-        let queue = DispatchQueue(label: "lazyxcode.terminal-protocols")
-        return TerminalSession(
+        return asyncFileDescriptor(
             resumeToken: resumeToken,
             argv: argv,
             cwd: cwd,
-            flush: {
-                guard isTTY else { return }
-                queue.sync {}
-            },
-            write: { sequence in
-                guard isTTY else { return false }
+            fd: STDOUT_FILENO,
+            enabled: isTTY)
+    }
+
+    static func asyncFileDescriptor(
+        resumeToken: String?,
+        pid: Int32 = getpid(),
+        argv: [String],
+        cwd: String,
+        fd: Int32,
+        enabled: Bool = true,
+        timeoutMilliseconds: Int32 = 200,
+        now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+    ) -> TerminalSession {
+        guard enabled else {
+            return TerminalSession(resumeToken: nil, pid: pid, argv: argv, cwd: cwd, now: now, write: { _ in true })
+        }
+        let queue = DispatchQueue(label: "lazyxcode.terminal-protocols")
+        return TerminalSession(
+            resumeToken: resumeToken,
+            pid: pid,
+            argv: argv,
+            cwd: cwd,
+            now: now,
+            flush: { queue.sync {} },
+            writeAsync: { sequence, completion in
                 queue.async {
-                    _ = Self.writeToFileDescriptor(sequence, fd: STDOUT_FILENO)
+                    let delivered = Self.writeToFileDescriptor(
+                        sequence, fd: fd, timeoutMilliseconds: timeoutMilliseconds)
+                    completion(delivered)
                 }
-                return true
             })
     }
 
@@ -89,30 +133,26 @@ final class TerminalSession {
             let sequence = ProgramResume.report(
                 pid: pid, timestamp: timestamp, argv: argv, cwd: cwd, token: resumeToken)
         else { return }
-        _ = write(sequence)
+        sendRaw(sequence)
     }
 
     func clearResume() {
         guard let resumeToken else { return }
         let timestamp = nextTimestamp()
         guard let sequence = ProgramResume.clear(pid: pid, timestamp: timestamp, token: resumeToken) else { return }
-        _ = write(sequence)
+        sendRaw(sequence)
     }
 
     func updateStatus(_ report: ProgramStatus.Report, force: Bool = false) {
         guard force || report != lastStatus else { return }
         guard let encoded = report.encode() else { return }
-        if write(encoded) {
-            lastStatus = report
-        }
+        sendStatus(report, encoded: encoded)
     }
 
     func clearStatus() {
-        guard lastStatus != nil, lastStatus?.state != .clear else { return }
+        guard hasReportedStatus, lastStatus?.state != .clear else { return }
         guard let encoded = ProgramStatus.Report.clear.encode() else { return }
-        if write(encoded) {
-            lastStatus = .clear
-        }
+        sendStatus(.clear, encoded: encoded)
     }
 
     /// Re-reports resume and current status when the process is continued after suspension (SIGCONT).
@@ -142,7 +182,42 @@ final class TerminalSession {
             clearResume()
             clearStatus()
         }
-        flush()
+        if case .async(_, let flush) = writer {
+            flush()
+        }
+    }
+
+    private func sendRaw(_ sequence: String) {
+        switch writer {
+        case .sync(let write):
+            _ = write(sequence)
+        case .async(let write, _):
+            write(sequence) { _ in }
+        }
+    }
+
+    private func sendStatus(_ report: ProgramStatus.Report, encoded: String) {
+        statusGeneration &+= 1
+        let generation = statusGeneration
+        switch writer {
+        case .sync(let write):
+            if write(encoded) {
+                hasReportedStatus = true
+                lastStatus = report
+            }
+        case .async(let write, _):
+            hasReportedStatus = true
+            lastStatus = report
+            write(encoded) { [weak self] delivered in
+                guard !delivered else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.statusGeneration == generation else { return }
+                        self.lastStatus = nil
+                    }
+                }
+            }
+        }
     }
 
     private func nextTimestamp() -> Int64 {
