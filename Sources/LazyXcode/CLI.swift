@@ -58,20 +58,36 @@ enum EntryPoint {
             RenderOnce.print(WorkspaceView(model: model, live: false).frame(width: 110, height: 28), width: 110)
             return
         }
+        let resumeToken = TerminalSession.consumeResumeToken()
         do {
-            let containers = try Container.discover(in: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            let currentDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+                .path
+            let containers = try Container.discover(in: URL(fileURLWithPath: currentDirectory))
             guard !containers.isEmpty else {
                 throw AppError("no .xcworkspace or .xcodeproj found in the current directory")
             }
             try await XcodeClient().checkEnvironment()
+            let executable = ProgramResume.resolvedExecutable(
+                CommandLine.arguments.first, currentDirectory: currentDirectory)
+            let terminalSession = TerminalSession.live(
+                resumeToken: resumeToken, argv: [executable], cwd: currentDirectory)
             let model = WorkspaceModel(
                 containers: containers, preferences: try Preferences.load(), buildCache: BuildCache(),
-                devicePins: DevicePins())
+                devicePins: DevicePins(), terminalSession: terminalSession)
+            terminalSession.reportResume()
+            terminalSession.startObservingContinueSignal { [weak model] in model?.syncTerminalStatus(force: true) }
+            terminalSession.beginPresenting()
             do { try await SwiftTUILauncher.run(TerminalApplication(model: model)) } catch {
+                terminalSession.stopObservingContinueSignal()
+                terminalSession.endPresenting()
                 await model.shutdown()
+                terminalSession.finish(userInitiatedQuit: false)
                 throw error
             }
+            terminalSession.stopObservingContinueSignal()
+            terminalSession.endPresenting()
             await model.shutdown()
+            terminalSession.finish(userInitiatedQuit: model.quitRequested)
         } catch {
             FileHandle.standardError.write(Data("lazyxcode: \(error.localizedDescription)\n".utf8))
             exit(1)

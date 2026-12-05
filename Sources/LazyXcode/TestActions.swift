@@ -49,7 +49,7 @@ extension WorkspaceModel {
             self.queue(.test, targets: targets, scope: ui ? "UI tests" : "Unit tests")
         }
     }
-    func openDiscoveredTests(_ record: BuildRecord) {
+    func openDiscoveredTests(_ record: BuildRecord, prompting: Bool = false) {
         do {
             guard let path = record.enumerationPath else { throw AppError("No retained test enumeration") }
             let tests = try XcodeClient.enumeratedTests(Data(contentsOf: URL(fileURLWithPath: path)))
@@ -61,7 +61,9 @@ extension WorkspaceModel {
                         self.closeMenu()
                         self.queue(.test, targets: [identifier], scope: identifier, original: record)
                     }
-                })
+                },
+                promptKind: prompting ? .question : nil,
+                promptMessage: prompting ? "Choose a test to run" : nil)
         } catch { status = error.localizedDescription }
     }
     func openTestActivity(_ record: BuildRecord) {

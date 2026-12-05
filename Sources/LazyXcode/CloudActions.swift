@@ -52,7 +52,7 @@ extension WorkspaceModel {
                 guard !cloudProduct.isEmpty else {
                     cloudStatus =
                         cloudProducts.isEmpty ? "No Xcode Cloud products visible to this key" : "Choose a product"
-                    if cloudMode && menu == nil { openCloudProducts() }
+                    if cloudMode && menu == nil { openCloudProducts(prompting: !cloudProducts.isEmpty) }
                     return
                 }
                 let workflows = try await cloud.workflows(cloudProduct)
@@ -121,7 +121,8 @@ extension WorkspaceModel {
         default: showDetail(cloudInformation)
         }
     }
-    func openCloudProducts() {
+    func openCloudProducts(prompting: Bool = false) {
+        let shouldPrompt = prompting && !cloudProducts.isEmpty
         showMenu(
             "Cloud product",
             cloudProducts.map { product in
@@ -132,7 +133,9 @@ extension WorkspaceModel {
                     self.resetCloudSelection()
                     self.refreshCloud()
                 }
-            })
+            },
+            promptKind: shouldPrompt ? .question : nil,
+            promptMessage: shouldPrompt ? "Choose an Xcode Cloud product" : nil)
     }
     func chooseCloudWorkflow(_ id: String) {
         closeMenu()

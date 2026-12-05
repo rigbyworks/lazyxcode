@@ -123,6 +123,8 @@ The terminal must be at least 44×10. Below 80 columns, the panes become tabs.
 
 Colours come from the terminal's theme. In terminals that report light/dark changes, such as Ghostty, lazyxcode follows a switch without a restart.
 
+In terminals that support the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501) and [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume) (OSC 7577), such as Rex, lazyxcode reports build, test, and prompt state and registers how to resume the current project directory.
+
 ## Troubleshooting
 
 - **The package won't compile.** Check `swift --version`. Building lazyxcode requires Swift 6.4.
