@@ -37,7 +37,8 @@ private actor DiscoveryRunner: CommandRunning {
     }
 }
 
-@Test @MainActor func cachedDiscoveryAppearsImmediatelyThenRefreshesAndPickerReusesResults() async throws {
+@Test(arguments: [0, 3]) @MainActor
+func cachedDiscoveryAppearsImmediatelyThenRefreshesAndPickerReusesResults(daysOld: Int) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
@@ -45,6 +46,14 @@ private actor DiscoveryRunner: CommandRunning {
     let cache = DiscoveryCache(store: store)
     cache.saveSchemes(["App"])
     cache.saveDestinations([Destination(id: "cached", name: "Cached Mac", platform: "macOS")], scheme: "App")
+    if daysOld > 0 {
+        let directory = store.cache.appendingPathComponent("discovery")
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            json["savedAt"] = Date().addingTimeInterval(-Double(daysOld) * 86_400).ISO8601Format()
+            try JSONSerialization.data(withJSONObject: json).write(to: file)
+        }
+    }
     let runner = DiscoveryRunner()
     let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: runner))
     model.manager = try BuildManager(store: store)
@@ -53,6 +62,9 @@ private actor DiscoveryRunner: CommandRunning {
     #expect(model.schemes == ["App"])
     #expect(model.scheme == "App")
     #expect(model.destination?.id == "cached")
+    model.testMenu()
+    #expect(model.menu?.title == "Run tests")
+    model.closeMenu()
     model.activate()
     #expect(model.menu?.filtered.map(\.id) == ["App"])
     await model.discovery?.value
@@ -121,6 +133,35 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
     #expect(model.schemes == ["App", "New"])
     #expect(model.scheme == "App")
     #expect(await runner.destinationCalls == (local == "App" ? 1 : 2))
+    await model.shutdown()
+}
+
+@Test @MainActor func automaticAppSchemeStartsDestinationsBeforeXcodeListsSchemes() async throws {
+    let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".xcodeproj")
+    defer { try? FileManager.default.removeItem(at: project) }
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    try Data(
+        """
+        { objects = {
+            A = { isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; };
+            B = { isa = PBXNativeTarget; name = ATests; productType = "com.apple.product-type.bundle.unit-test"; };
+        }; }
+        """.utf8
+    ).write(to: project.appendingPathComponent("project.pbxproj"))
+    let runner = DiscoveryRunner(holdSchemes: true)
+    let model = WorkspaceModel(
+        containers: [Container(kind: .project, name: "Example", path: project.path)],
+        client: XcodeClient(runner: runner))
+    model.reload(useCache: true)
+    #expect(model.schemes == ["App"])
+    #expect(model.destinationRefresh != nil)
+    await model.destinationRefresh?.value
+    #expect(model.destination?.id == "live")
+    await runner.releaseSchemes()
+    await model.discovery?.value
+    await model.destinationRefresh?.value
+    #expect(model.schemes == ["App", "New"])
+    #expect(await runner.destinationCalls == 1)
     await model.shutdown()
 }
 
@@ -304,4 +345,53 @@ func switchingBackToSchemeReusesItsRecentDestinationsUntilExpiredOrReloaded(expi
     #expect(model.destinationRefresh != nil)
     await model.shutdown()
     #expect(model.discoveryStatus == nil)
+}
+
+@Test(arguments: [false, true], [false, true]) @MainActor
+func emptyOrFailedStartupRetriesAutomaticallyOrWhenOpeningTarget(failure: Bool, openPicker: Bool) async throws {
+    actor Runner: CommandRunning {
+        let failure: Bool
+        var calls = 0
+        init(failure: Bool) { self.failure = failure }
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if executable == "xcrun" { return Data(#"{"devices":{}}"#.utf8) }
+            if arguments.contains("-list") { return Data(#"{"project":{"schemes":["App"]}}"#.utf8) }
+            calls += 1
+            if calls == 1 {
+                if failure { throw AppError("Still starting") }
+                return Data("Available destinations for the scheme:".utf8)
+            }
+            return Data("Available destinations for the scheme:\n  { platform:macOS, id:live, name:My Mac }".utf8)
+        }
+    }
+    for cached in [false, true] {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
+        let runner = Runner(failure: failure)
+        let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: runner))
+        if cached {
+            let store = ProjectStore(container: container, stateRoot: root, cacheRoot: root)
+            model.manager = try BuildManager(store: store)
+            let cache = DiscoveryCache(store: store)
+            cache.saveSchemes(["App"])
+            cache.saveDestinations([Destination(id: "cached", name: "Cached Mac", platform: "macOS")], scheme: "App")
+        }
+        model.reload(useCache: true)
+        await model.discovery?.value
+        await model.destinationRefresh?.value
+        #expect(model.destination?.id == (cached ? "cached" : nil))
+        if openPicker {
+            model.openBuildSetting(1)
+        } else {
+            model.lastDestinationRefresh = Date().addingTimeInterval(-3)
+            model.tick()
+        }
+        await model.destinationRefresh?.value
+        if openPicker { #expect(model.menu?.filtered.map(\.id) == ["live"]) }
+        #expect(model.destination?.id == "live")
+        #expect(model.status == "Ready")
+        await model.shutdown()
+    }
 }

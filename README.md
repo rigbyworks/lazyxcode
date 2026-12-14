@@ -50,7 +50,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
 - **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators is an incremental build. A second copy is made only while two builds run at once.
 - **Xcode Cloud** (optional, read-only): browse runs, logs, test results, and artifacts.
-- **Fast startup**: schemes appear from cache or project files, destinations appear from cache, and Xcode refreshes both in the background. Recent destinations are reused when switching schemes.
+- **Fast startup** shows saved schemes and destinations for up to 60 days while Xcode refreshes both in the background. On a first visit, lazyxcode reads shared schemes or uses a project's single app target to start loading destinations early.
 
 ## Usage
 
@@ -130,7 +130,7 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 - **The package won't compile.** Check `swift --version`. Building lazyxcode requires Swift 6.4.
 - **Discovery or builds fail.** Check `xcode-select -p` and `xcodebuild -version`. Select a full Xcode install rather than the Command Line Tools, make sure the scheme is shared, and install a compatible simulator runtime. Then press `R`.
 - **Xcode could not resolve the project's Swift packages.** lazyxcode lists schemes and destinations from the local package cache. When the cache lacks a pinned revision, it asks Xcode to fetch it. If that also fails, open the project in Xcode, choose File > Packages > Reset Package Caches, and press `R`. For private packages, check that this Mac can sign in to the repository.
-- **A scheme or device is missing.** Press `R` to skip the cache and query Xcode again.
+- **A scheme or device is missing.** If the first lookup fails or returns no destinations, lazyxcode keeps your saved choices and retries after two seconds. Opening **Target** during that wait retries immediately. Press `R` to refresh both schemes and destinations.
 - **Results or coverage are missing.** Press `i` for the full log path, or `v` to read the raw output.
 
 ### Where lazyxcode stores data

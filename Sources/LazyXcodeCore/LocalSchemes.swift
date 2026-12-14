@@ -1,7 +1,7 @@
 import Foundation
 
 extension XcodeClient {
-    /// Shared schemes for immediate display while Xcode loads its complete list, including automatic schemes.
+    /// Best-effort starting choices while Xcode loads its complete list.
     public func localSchemes(_ container: Container) -> [String] {
         var names = Set<String>()
         var visited = Set<String>()
@@ -45,7 +45,21 @@ extension XcodeClient {
             }
             walk(root, relativeTo: containerRoot)
         }
-        read(URL(fileURLWithPath: container.path))
+        let bundle = URL(fileURLWithPath: container.path)
+        read(bundle)
+        // New projects often have no shared scheme files. A single app target gives us a likely
+        // automatic scheme to validate in parallel with -list. Avoid parsing every project in a workspace.
+        if names.isEmpty, container.kind == .project,
+            let data = try? Data(contentsOf: bundle.appendingPathComponent("project.pbxproj")),
+            let project = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let objects = project["objects"] as? [String: [String: Any]]
+        {
+            let apps = objects.values.filter {
+                $0["isa"] as? String == "PBXNativeTarget"
+                    && $0["productType"] as? String == "com.apple.product-type.application"
+            }
+            if apps.count == 1, let name = apps.first?["name"] as? String, !name.isEmpty { names.insert(name) }
+        }
         return names.sorted()
     }
 }

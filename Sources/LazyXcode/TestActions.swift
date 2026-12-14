@@ -4,7 +4,7 @@ import LazyXcodeCore
 extension WorkspaceModel {
     func testMenu() {
         guard !cloudMode else { return }
-        guard discovery == nil else {
+        guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return
         }

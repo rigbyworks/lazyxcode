@@ -18,7 +18,17 @@ public struct XcodeClient: Sendable {
         guard directory.hasPrefix("/"), FileManager.default.fileExists(atPath: directory + "/usr/bin/xcodebuild") else {
             throw AppError("Full Xcode is required. Select it with xcode-select or DEVELOPER_DIR.")
         }
-        let version = String(decoding: try await runner.run("xcodebuild", ["-version"]), as: UTF8.self)
+        // Avoid starting xcodebuild just for its version before we can draw the first frame.
+        let info = URL(fileURLWithPath: directory).deletingLastPathComponent().appendingPathComponent("Info.plist")
+        let version: String
+        if let data = try? Data(contentsOf: info),
+            let bundle = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let number = bundle["CFBundleShortVersionString"] as? String, !number.isEmpty
+        {
+            version = "Xcode " + number
+        } else {
+            version = String(decoding: try await runner.run("xcodebuild", ["-version"]), as: UTF8.self)
+        }
         let numbers = version.components(separatedBy: .newlines)[0].replacingOccurrences(of: "Xcode ", with: "").split(
             separator: "."
         ).compactMap { Int($0) }
@@ -33,21 +43,55 @@ public struct XcodeClient: Sendable {
     }
     public func destinations(_ container: Container, scheme: String) async throws -> [Destination] {
         let arguments = container.arguments + ["-scheme", scheme, "-showdestinations"]
-        async let first = metadata(arguments)
-        let devices = try await runner.run("xcrun", ["simctl", "list", "devices", "available", "--json"])
-        var text = String(decoding: try await first, as: UTF8.self)
-        // Retry when Xcode advertises a simulator platform but CoreSimulator has not loaded its devices yet.
-        // Installed simulators alone say nothing about whether this scheme supports them.
-        if text.contains(" Simulator,"), try Self.hasAvailableSimulators(devices) {
-            var attempts = 1
-            while !Self.listsSimulators(text) {
-                guard attempts < 3 else { throw AppError("Xcode listed no simulators. Press R to try again.") }
-                attempts += 1
-                text = String(decoding: try await metadata(arguments), as: UTF8.self)
+        async let inventory = simulatorStates()
+        var listing = try DestinationListing(String(decoding: await metadata(arguments), as: UTF8.self))
+        guard listing.supportsSimulators else { return listing.destinations }
+        var states = try await inventory
+        var refreshedInventory = false
+        for attempt in 1...3 {
+            var result = listing.available(in: states)
+            // simctl can finish before CoreSimulator is ready. Recheck the cheaper inventory once
+            // when it is empty or disagrees with every eligible simulator in Xcode's list.
+            if !refreshedInventory
+                && (states.isEmpty || listing.hasSimulators && !result.contains(where: \.isSimulator))
+            {
+                states = try await simulatorStates()
+                refreshedInventory = true
+                result = listing.available(in: states)
             }
+            if result.contains(where: \.isSimulator) { return result }
+            if listing.hasSimulators {
+                // Don't silently switch the selected simulator to a physical phone.
+                throw AppError("Simulator inventory is still loading. Press R to try again.")
+            }
+            if states.isEmpty { return result }
+            // Xcode returned only a simulator placeholder despite installed devices.
+            guard attempt < 3 else { break }
+            listing = try DestinationListing(String(decoding: await metadata(arguments), as: UTF8.self))
         }
-        return try Self.parseDestinations(text, devices: devices)
+        throw AppError("Xcode listed no simulators. Press R to try again.")
     }
+
+    private func simulatorStates() async throws -> [String: String] {
+        try await Self.simulatorStates(runner.run("xcrun", ["simctl", "list", "devices", "available", "--json"]))
+    }
+
+    private static func simulatorStates(_ data: Data) throws -> [String: String] {
+        struct Inventory: Decodable {
+            struct Device: Decodable {
+                let udid: String
+                let isAvailable: Bool
+                let state: String?
+            }
+            let devices: [String: [Device]]
+        }
+        var states: [String: String] = [:]
+        for group in try JSONDecoder().decode(Inventory.self, from: data).devices.values {
+            for device in group where device.isAvailable { states[device.udid] = device.state ?? "" }
+        }
+        return states
+    }
+
     /// Asks Xcode from the local package cache without fetching or rewriting Package.resolved. When the cache lacks
     /// a pinned revision, falls back to resolving packages the way Xcode does on open: it fetches what is missing, and
     /// like Xcode it may write Package.resolved when the file is missing or out of date.
@@ -80,53 +124,64 @@ public struct XcodeClient: Sendable {
             check that this Mac can sign in to each package repository and that the pinned revisions still exist.
             """ + reasons.prefix(8).map { "\n" + $0 }.joined())
     }
-    static func hasAvailableSimulators(_ devices: Data) throws -> Bool {
-        try JSONValue.decode(devices)["devices"].object.values.flatMap(\.array).contains { $0["isAvailable"].bool }
-    }
-    static func listsSimulators(_ text: String) -> Bool {
-        text.components(separatedBy: .newlines).contains {
-            $0.contains("platform:") && $0.contains(" Simulator,") && !$0.contains(":placeholder")
-        }
-    }
     public static func parseDestinations(_ text: String, devices: Data) throws -> [Destination] {
-        let groups = try JSONValue.decode(devices)["devices"].object.values
-        var available: [String: JSONValue] = [:]
-        for device in groups.flatMap(\.array) where device["isAvailable"].bool {
-            available[device["udid"].string] = device
+        try DestinationListing(text).available(in: simulatorStates(devices))
+    }
+
+    private struct DestinationListing {
+        let destinations: [Destination]
+        var supportsSimulators = false
+        var hasSimulators: Bool { destinations.contains(where: \.isSimulator) }
+
+        func available(in states: [String: String]) -> [Destination] {
+            destinations.compactMap { destination in
+                guard destination.isSimulator else { return destination }
+                guard let state = states[destination.id] else { return nil }
+                var device = destination
+                device.state = state
+                return device
+            }
         }
-        var result: [Destination] = []
-        var eligible = false
-        for raw in text.components(separatedBy: .newlines) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("Available destinations") || line.hasPrefix("Destinations compatible") {
-                eligible = true
-                continue
+
+        init(_ text: String) throws {
+            var sawSection = false
+            var seen = Set<String>()
+            var result: [Destination] = []
+            var eligible = false
+            for raw in text.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("Available destinations") || line.hasPrefix("Destinations compatible") {
+                    sawSection = true
+                    eligible = true
+                    continue
+                }
+                if line.hasPrefix("Ineligible destinations") || line.hasPrefix("Unavailable destinations")
+                    || line.hasPrefix("Destinations incompatible")
+                {
+                    sawSection = true
+                    eligible = false
+                }
+                guard eligible, line.hasPrefix("{"), line.hasSuffix("}") else { continue }
+                var fields: [String: String] = [:]
+                for part in line.dropFirst().dropLast().split(separator: ",") {
+                    let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                    if pair.count == 2 { fields[pair[0]] = pair[1] }
+                }
+                guard let platform = fields["platform"] else { continue }
+                let simulator = platform.contains("Simulator")
+                if simulator { supportsSimulators = true }
+                guard let id = fields["id"], !id.contains(":placeholder") else { continue }
+                guard simulator || ["macOS", "iOS", "tvOS", "watchOS", "visionOS"].contains(platform) else { continue }
+                guard seen.insert(id).inserted else { continue }
+                result.append(
+                    Destination(
+                        id: id, name: fields["name"] ?? id, os: fields["OS"] ?? "", platform: platform,
+                        state: simulator ? "" : "Connected",
+                        physical: !simulator && platform != "macOS"))
             }
-            if line.hasPrefix("Ineligible destinations") || line.hasPrefix("Unavailable destinations")
-                || line.hasPrefix("Destinations incompatible")
-            {
-                eligible = false
-            }
-            guard eligible, line.hasPrefix("{"), line.hasSuffix("}") else { continue }
-            var fields: [String: String] = [:]
-            for part in line.dropFirst().dropLast().split(separator: ",") {
-                let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if pair.count == 2 { fields[pair[0]] = pair[1] }
-            }
-            guard let id = fields["id"], !id.contains(":placeholder"), let platform = fields["platform"] else {
-                continue
-            }
-            let simulator = platform.contains("Simulator")
-            guard !simulator || available[id] != nil else { continue }
-            guard simulator || ["macOS", "iOS", "tvOS", "watchOS", "visionOS"].contains(platform) else { continue }
-            guard !result.contains(where: { $0.id == id }) else { continue }
-            result.append(
-                Destination(
-                    id: id, name: fields["name"] ?? id, os: fields["OS"] ?? "", platform: platform,
-                    state: simulator ? available[id]?["state"].string ?? "" : "Connected",
-                    physical: !simulator && platform != "macOS"))
+            guard sawSection else { throw AppError("Xcode returned an invalid destination list") }
+            destinations = result.sorted { ($0.platform, $0.name, $0.os) < ($1.platform, $1.name, $1.os) }
         }
-        return result.sorted { ($0.platform, $0.name, $0.os) < ($1.platform, $1.name, $1.os) }
     }
     public func arguments(for record: BuildRecord) -> [String] {
         var arguments =

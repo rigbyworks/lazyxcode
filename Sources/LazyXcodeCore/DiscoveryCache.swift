@@ -2,6 +2,8 @@ import Foundation
 
 /// Last-known metadata for immediate display while Xcode checks the current project and devices.
 public struct DiscoveryCache: Sendable {
+    // Entries seed the UI only. Every launch still asks Xcode for the current choices.
+    private let maximumAge: TimeInterval = 60 * 86_400
     private let root: URL
     private struct Entry<Value: Codable>: Codable {
         let savedAt: Date
@@ -25,7 +27,7 @@ public struct DiscoveryCache: Sendable {
 
     private func read<Value: Codable>(_ name: String) -> Value? {
         guard let entry = try? Store.read(Entry<Value>.self, from: root.appendingPathComponent(name + ".json")),
-            (0..<86_400).contains(Date().timeIntervalSince(entry.savedAt))
+            (0..<maximumAge).contains(Date().timeIntervalSince(entry.savedAt))
         else { return nil }
         return entry.value
     }
