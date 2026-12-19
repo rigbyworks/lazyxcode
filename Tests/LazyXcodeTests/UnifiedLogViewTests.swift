@@ -109,6 +109,8 @@ import Testing
         store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
     model.manager = manager
     model.managers[container.path] = manager
+    // As opening the project does.
+    manager.beforeLaunch = { [weak model] run in await model?.prepareUnifiedLog(for: run) }
     model.scheme = "App"
     model.destinations = [Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator")]
     model.destinationID = "SIM-1"
@@ -200,10 +202,13 @@ import Testing
     let id = try await manager.start(
         container: model.container, scheme: "App", destination: model.destinations[0], operation: .run)
     try await wait { await fixture.xcode.launched }
-    try await wait {
-        model.tick()
-        return await fixture.xcode.logStreamsRunning == 1
-    }
+    // The stream starts before the app launches, without waiting for the view's tick, so it misses no startup
+    // messages.
+    #expect(await fixture.xcode.logStreamsRunning == 1)
+    let calls = await fixture.xcode.calls
+    let stream = try #require(calls.firstIndex { $0.starts(with: ["xcrun", "simctl", "spawn"]) })
+    let launch = try #require(calls.firstIndex { $0.starts(with: ["xcrun", "simctl", "launch"]) })
+    #expect(stream < launch)
     #expect(!model.showingUnifiedLog)
     // Messages logged while the view was closed are there when it opens.
     model.selectedRecordID = id

@@ -35,7 +35,9 @@ final class UnifiedLogSession {
         task = Task { [weak self] in
             var failure: String?
             do {
-                try await client.streamUnifiedLog(product, on: destination) { buffer.append($0) }
+                try await client.streamUnifiedLog(product, on: destination, started: buffer.markStreaming) {
+                    buffer.append($0)
+                }
                 failure = "log stream exited"
             } catch is CancellationError {
             } catch { failure = error.localizedDescription }
@@ -48,6 +50,14 @@ final class UnifiedLogSession {
     func stop() {
         task?.cancel()
         stopAt = nil
+    }
+
+    /// Returns once `log` has started streaming, the stream has ended, or `timeout` has passed.
+    func waitUntilStreaming(timeout: Duration) async {
+        let deadline = ContinuousClock.now + timeout
+        while live && !buffer.streaming && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     /// Stops the stream and waits until its `log` process has exited.
@@ -132,6 +142,14 @@ extension WorkspaceModel {
             unifiedSessions[session.recordID] = nil
         }
         refreshUnifiedText(streaming: selectedRecord.map { wanted.contains($0.id) } ?? false)
+    }
+
+    /// Starts the run's stream, when it should have one, before the run launches its app, and waits up to three
+    /// seconds for `log` to start, since `log stream` doesn't show messages from before it started.
+    func prepareUnifiedLog(for run: BuildRecord) async {
+        guard !shuttingDown, run.operation == .run else { return }
+        updateUnifiedLogs(now: Date())
+        await unifiedSessions[run.id]?.waitUntilStreaming(timeout: .seconds(3))
     }
 
     /// Stops every stream without waiting, such as when another project opens.

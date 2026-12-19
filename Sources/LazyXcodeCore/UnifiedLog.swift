@@ -145,8 +145,11 @@ public struct UnifiedLogReader: Sendable {
 /// A bounded, thread-safe list of entries that a stream appends to and a view reads.
 public final class UnifiedLogBuffer: Sendable {
     public static let limit = 5000
-    private let state = Mutex((entries: [UnifiedLogEntry](), version: 0))
+    private let state = Mutex((entries: [UnifiedLogEntry](), version: 0, streaming: false))
     public init() {}
+    /// Whether the stream has started, so messages logged from now on arrive.
+    public var streaming: Bool { state.withLock { $0.streaming } }
+    public func markStreaming() { state.withLock { $0.streaming = true } }
     public func append(_ entries: [UnifiedLogEntry]) {
         guard !entries.isEmpty else { return }
         state.withLock { state in
@@ -204,15 +207,22 @@ extension XcodeClient {
     }
 
     /// Streams the unified log of the app on `destination` until the calling task is cancelled.
+    ///
+    /// - Parameter started: Called once `log` prints its first line, a banner it prints when it starts streaming.
     public func streamUnifiedLog(
-        _ product: Product, on destination: Destination, entries: @escaping @Sendable ([UnifiedLogEntry]) -> Void
+        _ product: Product, on destination: Destination, started: (@Sendable () -> Void)? = nil,
+        entries: @escaping @Sendable ([UnifiedLogEntry]) -> Void
     ) async throws {
         guard let command = Self.unifiedLogCommand(product, on: destination) else {
             throw AppError(Self.deviceUnifiedLogMessage)
         }
-        let reader = Mutex(UnifiedLogReader())
+        let reader = Mutex((reader: UnifiedLogReader(), started: false))
         try await runner.run(command.executable, command.arguments) { data in
-            let parsed = reader.withLock { $0.feed(data) }
+            let (parsed, first) = reader.withLock { state in
+                defer { state.started = true }
+                return (state.reader.feed(data), !state.started)
+            }
+            if first { started?() }
             if !parsed.isEmpty { entries(parsed) }
         }
     }

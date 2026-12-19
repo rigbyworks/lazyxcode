@@ -280,6 +280,7 @@ final class WorkspaceModel {
                 manager = new
             }
             if buildCache != nil { openMarker = manager?.store.markOpen() }
+            manager?.beforeLaunch = { [weak self] run in await self?.prepareUnifiedLog(for: run) }
             stopUnifiedLogs()
             unifiedFilter = manager.map { UnifiedLogFilter.load(from: $0.store) } ?? UnifiedLogFilter()
             let directory = URL(fileURLWithPath: value.path).deletingLastPathComponent().path

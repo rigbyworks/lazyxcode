@@ -13,6 +13,9 @@ public final class BuildManager {
     @ObservationIgnored private var phaseObservers: [String: @MainActor (BuildRecord) -> Void] = [:]
     /// Activities this process started. Saving the history keeps other processes' activities as they are on disk.
     @ObservationIgnored private var owned: Set<String> = []
+    /// Awaited before a run launches its app, such as to start streaming the app's unified log so it misses no
+    /// startup messages.
+    @ObservationIgnored public var beforeLaunch: (@MainActor (BuildRecord) async -> Void)?
     public init(store: ProjectStore, client: XcodeClient = XcodeClient()) throws {
         self.store = store
         self.client = client
@@ -103,6 +106,9 @@ public final class BuildManager {
                 setPhase(record.id, .installing)
                 try await client.install(product, on: record.simulator)
                 setPhase(record.id, .launching)
+                if let beforeLaunch, let current = records.first(where: { $0.id == record.id }) {
+                    await beforeLaunch(current)
+                }
                 try Task.checkCancellation()
                 setPhase(record.id, .running)
                 try await client.launch(product, on: record.simulator, log: log, console: console)
