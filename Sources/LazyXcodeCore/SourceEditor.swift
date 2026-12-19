@@ -75,7 +75,8 @@ public struct CodeLocation: Hashable, Sendable {
 
     /// Finds a source file that Swift Testing names only by file name, such as `AppTests.swift` or
     /// `AppTests/AppTests.swift`, in the project directory. Build products, dependencies, and hidden directories
-    /// are skipped, and the search stops after `limit` entries.
+    /// are skipped, and the search stops after `limit` entries. Returns nil when no file, or more than one file,
+    /// matches, so a location never opens the wrong file.
     public static func findFile(_ name: String, under root: URL, limit: Int = 50_000) -> String? {
         let fileName = URL(fileURLWithPath: name).lastPathComponent
         guard !fileName.isEmpty, root.path != "/",
@@ -84,7 +85,8 @@ public struct CodeLocation: Hashable, Sendable {
                 options: [.skipsHiddenFiles, .skipsPackageDescendants])
         else { return nil }
         let skipped: Set = ["build", "Build", "DerivedData", "Pods", "Carthage", "node_modules"]
-        var match: String?
+        var matches: [String] = []
+        var exact: [String] = []
         var count = 0
         for case let url as URL in entries {
             count += 1
@@ -96,11 +98,12 @@ public struct CodeLocation: Hashable, Sendable {
                 continue
             }
             guard url.lastPathComponent == fileName else { continue }
+            matches.append(url.path)
             // `Module/File.swift` prefers the file in a directory of that name.
-            if url.path.hasSuffix("/" + name) { return url.path }
-            if match == nil { match = url.path }
+            if name != fileName && url.path.hasSuffix("/" + name) { exact.append(url.path) }
         }
-        return match
+        if exact.count == 1 { return exact[0] }
+        return matches.count == 1 ? matches[0] : nil
     }
 }
 
@@ -140,17 +143,22 @@ public struct EditorCommand: Equatable, Sendable {
         case goto
         /// `-l line file`: Xcode's xed.
         case xed
+        /// `-l line:column file`: TextMate's mate.
+        case mate
+        /// `file`: editors that can't take a line, such as `open -t`.
+        case fileOnly
     }
     static let syntaxes: [String: Syntax] = [
         "vi": .plusLine, "vim": .plusLine, "nvim": .plusLine, "nano": .nano, "emacs": .emacs, "emacsclient": .emacs,
         "hx": .position, "helix": .position, "zed": .position, "zeditor": .position, "subl": .position,
         "code": .goto, "code-insiders": .goto, "codium": .goto, "cursor": .goto, "windsurf": .goto, "xed": .xed,
+        "mate": .mate, "open": .fileOnly,
     ]
     /// Editors that open a window of their own. Any other editor is treated as a terminal editor, which is the safe
     /// default: lazyxcode waits for it instead of drawing over it.
     static let windowed: Set = [
         "code", "code-insiders", "codium", "cursor", "windsurf", "zed", "zeditor", "subl", "xed", "gvim", "mvim",
-        "bbedit",
+        "bbedit", "mate", "open",
     ]
 
     public init(
@@ -174,6 +182,8 @@ public struct EditorCommand: Equatable, Sendable {
             let words = Self.words(editor)
             arguments = (words.contains("-g") || words.contains("--goto") ? [] : ["-g"]) + [position]
         case .xed: arguments = ["-l", String(line), file]
+        case .mate: arguments = ["-l", "\(line)" + (column.map { ":\($0)" } ?? ""), file]
+        case .fileOnly: arguments = [file]
         }
     }
 
@@ -270,20 +280,38 @@ public enum EditorLauncher {
         return pid
     }
 
-    /// Waits off the main thread for the process to exit. Returns its exit status, or 128 plus the signal that
-    /// ended it.
+    /// Waits for the process to exit without holding a thread, since a GUI editor such as `code -w` can stay open
+    /// for hours. Returns its exit status, or 128 plus the signal that ended it.
     public static func wait(_ pid: pid_t) async -> Int32 {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                var status: Int32 = 0
-                while waitpid(pid, &status, 0) < 0 {
-                    guard errno == EINTR else {
-                        continuation.resume(returning: -1)
-                        return
-                    }
+        final class Watch: @unchecked Sendable {
+            // Touched only on `queue`.
+            var source: (any DispatchSourceProcess)?
+            var continuation: CheckedContinuation<Int32, Never>?
+        }
+        let queue = DispatchQueue(label: "lazyxcode.editor-exit")
+        let watch = Watch()
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                watch.continuation = continuation
+                // Reaps the process once it has exited. The source covers an exit after this point, and the first
+                // call covers one before the source was watching.
+                func reap() {
+                    guard let continuation = watch.continuation else { return }
+                    var status: Int32 = 0
+                    var result = waitpid(pid, &status, WNOHANG)
+                    while result < 0 && errno == EINTR { result = waitpid(pid, &status, WNOHANG) }
+                    guard result != 0 else { return }
+                    watch.continuation = nil
+                    watch.source?.cancel()
+                    watch.source = nil
+                    let signal = status & 0x7F
+                    continuation.resume(returning: result < 0 ? -1 : signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
                 }
-                let signal = status & 0x7F
-                continuation.resume(returning: signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
+                let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+                source.setEventHandler(handler: reap)
+                watch.source = source
+                source.activate()
+                reap()
             }
         }
     }

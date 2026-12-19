@@ -575,6 +575,8 @@ final class WorkspaceModel {
     func resetOutput() {
         pausedOutput = nil
         outputHighlight = nil
+        // Look again for files that weren't found, in case the project has changed.
+        if sourceFiles.values.contains(where: { $0 == nil }) { sourceFiles = sourceFiles.filter { $0.value != nil } }
         historyLoad?.cancel()
         historyLoad = nil
         outputSummary = nil
@@ -787,9 +789,11 @@ final class WorkspaceModel {
             if deviceQuery.isEmpty && !filteringDevices { showingDevices = false } else { clearDeviceFilter() }
             return
         }
+        // A highlight whose line has scrolled out of the output is dropped without using up the Esc.
         if outputHighlight != nil {
+            let visible = highlightedLocation != nil
             outputHighlight = nil
-            return
+            if visible { return }
         }
         guard detailText != nil else { return }
         pausedOutput = nil

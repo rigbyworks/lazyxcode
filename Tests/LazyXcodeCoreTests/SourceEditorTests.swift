@@ -27,6 +27,8 @@ private func command(_ editor: String, column: Int? = 5, visual: String? = nil) 
     ),
     ("env TERM=xterm-256color kak", ["+12", "/src/App File.swift"], true),
     ("micro", ["+12", "/src/App File.swift"], true),
+    ("mate -w", ["-l", "12:5", "/src/App File.swift"], false),
+    ("open -t", ["/src/App File.swift"], false),
 ])
 func editorCommandUsesEachEditorsLineSyntax(editor: String, arguments: [String], terminal: Bool) {
     let command = command(editor)
@@ -76,6 +78,13 @@ func editorCommandUsesEachEditorsLineSyntax(editor: String, arguments: [String],
     #expect(try String(contentsOf: output, encoding: .utf8) == "--wait\n/src/App File.swift:7:2\n")
 }
 
+@Test func editorLauncherReapsAnEditorThatExitedBeforeTheWait() async throws {
+    let command = EditorCommand(file: "/src/App.swift", line: 1, environment: ["EDITOR": "zed() { exit 4; }; zed"])
+    let pid = try EditorLauncher.spawn(command)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(await EditorLauncher.wait(pid) == 4)
+}
+
 @Test func sourceLocationFindsExistingFilesInOutputLines() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lazy xcode \(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -119,6 +128,7 @@ func editorCommandUsesEachEditorsLineSyntax(editor: String, arguments: [String],
     }
     #expect(CodeLocation.findFile("AppTests.swift", under: root)?.hasSuffix("/AppTests/AppTests.swift") == true)
     #expect(CodeLocation.findFile("AppTests/Shared.swift", under: root)?.hasSuffix("/AppTests/Shared.swift") == true)
+    #expect(CodeLocation.findFile("Shared.swift", under: root) == nil, "two files match, so neither opens")
     #expect(CodeLocation.findFile("Other.swift", under: root) == nil)
     #expect(CodeLocation.findFile("Hidden.swift", under: root) == nil)
     #expect(CodeLocation.findFile("AppTests.swift", under: URL(fileURLWithPath: "/")) == nil)

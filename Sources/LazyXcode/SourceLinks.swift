@@ -18,8 +18,9 @@ extension WorkspaceModel {
         guard !editing else { return }
         var path = file
         if !path.hasPrefix("/") {
-            guard let found = sourceFiles[file] ?? CodeLocation.findFile(file, under: projectDirectory) else {
-                status = "Could not find \(file) in \(projectDirectory.path)"
+            guard let found = (sourceFiles[file] ?? nil) ?? CodeLocation.findFile(file, under: projectDirectory)
+            else {
+                status = "Could not find exactly one \(file) in \(projectDirectory.path)"
                 return
             }
             path = found
@@ -107,6 +108,8 @@ extension WorkspaceModel {
             guard !Task.isCancelled else { return }
             sourceFiles.merge(found) { _, new in new }
             diagnosticLinks = nil
+            // Another activity's summary may have arrived while this search ran.
+            findSourceFiles()
         }
     }
 

@@ -138,6 +138,24 @@ import Testing
     #expect(build.model.outputHighlight != nil)
     build.model.toggleOutput()
     #expect(build.model.outputHighlight == nil)
+    build.model.toggleOutput()
+    _ = view.handle(KeyPress(.character("n")))
+    build.model.toggleMode()
+    #expect(build.model.outputHighlight == nil)
+    build.model.toggleMode()
+}
+
+@Test @MainActor func aHighlightThatLeftTheOutputNeitherShowsHintsNorUsesUpEsc() throws {
+    let build = try FailedBuild(log: "")
+    build.model.outputSummary?.append(Data("\(build.path()):3:1: error: oops\n".utf8))
+    build.model.highlightLocation(1)
+    #expect(build.model.footer(width: 120).contains("[Enter] Open in editor"))
+    build.model.showDetail("Details without locations")
+    build.model.outputHighlight = OutputHighlight(line: 0, text: "  error: App.swift:3:1 — oops")
+    #expect(build.model.highlightedLocation == nil)
+    #expect(!build.model.footer(width: 120).contains("[Enter] Open in editor"))
+    build.model.back()
+    #expect(build.model.detailText == nil, "one Esc leaves the details")
 }
 
 @Test @MainActor func enterFallsBackToXcodeWithoutAnEditor() async throws {
@@ -161,7 +179,7 @@ import Testing
     build.model.openInEditor(file: build.path("App/Gone.swift"), line: 2)
     #expect(build.model.status.hasSuffix("App/Gone.swift no longer exists"))
     build.model.openInEditor(file: "Nowhere.swift", line: 2)
-    #expect(build.model.status.hasPrefix("Could not find Nowhere.swift"))
+    #expect(build.model.status.hasPrefix("Could not find exactly one Nowhere.swift"))
 }
 
 @Test @MainActor func swiftTestingFailuresFindTheirFileInTheProject() async throws {

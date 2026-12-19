@@ -78,11 +78,13 @@ lazyxcode runs `$VISUAL`, or `$EDITOR` when `$VISUAL` isn't set, through `/bin/s
 | `emacs`, `emacsclient` | `+line:column file` |
 | `hx`, `zed`, `subl` | `file:line:column` |
 | `code`, `cursor`, `codium`, `windsurf` | `-g file:line:column` (lazyxcode adds `-g` when it's missing) |
+| `mate` | `-l line:column file` |
+| `open` | `file`, without the line |
 | Any other editor | `+line file` |
 
-A terminal editor such as `nvim` takes over the terminal until you quit it, and then lazyxcode comes back. A GUI editor such as `zed`, `code`, or `subl` opens in its own window while lazyxcode stays usable. When neither variable is set, lazyxcode opens the file in Xcode at that line with `xed -l line file`.
+A terminal editor such as `nvim` takes over the terminal until you quit it, and then lazyxcode comes back. A GUI editor such as `zed`, `code`, `subl`, or `mate` opens in its own window while lazyxcode stays usable. When neither variable is set, lazyxcode opens the file in Xcode at that line with `xed -l line file`.
 
-Swift Testing names a failing file without its directory. lazyxcode looks for that file in the project directory.
+Swift Testing names a failing file without its directory. lazyxcode looks for that file in the project directory, and leaves the location unlinked when no file or more than one file has that name.
 
 In terminals that support OSC 8 hyperlinks, each location is also a link to the file, so you can Cmd-click it. lazyxcode writes links when `TERM` names a terminal with hyperlink support, such as `xterm-256color`, `xterm-ghostty`, `xterm-kitty`, `wezterm`, or `tmux-256color`, and plain text everywhere else.
 

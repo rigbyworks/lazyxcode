@@ -198,7 +198,7 @@ extension WorkspaceModel {
         let hints: [String]
         if showingDevices {
             hints = deviceShortcuts
-        } else if pane == 2 && outputHighlight != nil {
+        } else if pane == 2 && highlightedLocation != nil {
             hints = ["[Enter] Open in editor", "[n/N] Next/previous", "[Esc] Clear"]
         } else if pane == 2 {
             hints =
