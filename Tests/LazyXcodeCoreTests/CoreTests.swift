@@ -38,9 +38,16 @@ import Testing
 private actor FlakyDestinationRunner: CommandRunning {
     let missing: Int
     var destinationCalls = 0
-    init(missing: Int) { self.missing = missing }
+    var inventoryCalls = 0
+    let emptyInventories: Int
+    init(missing: Int, emptyInventories: Int = 0) {
+        self.missing = missing
+        self.emptyInventories = emptyInventories
+    }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         if executable == "xcrun" {
+            inventoryCalls += 1
+            if inventoryCalls <= emptyInventories { return Data(#"{"devices":{}}"#.utf8) }
             return Data(#"{"devices":{"iOS":[{"udid":"sim-1","isAvailable":true,"state":"Shutdown"}]}}"#.utf8)
         }
         destinationCalls += 1
@@ -52,6 +59,15 @@ private actor FlakyDestinationRunner: CommandRunning {
         if destinationCalls > missing { text += "\n  { platform:iOS Simulator, id:sim-1, OS:18.4, name:iPhone }" }
         return Data(text.utf8)
     }
+}
+
+@Test func destinationsRecoverWhenSimulatorInventoryIsLate() async throws {
+    let runner = FlakyDestinationRunner(missing: 0, emptyInventories: 1)
+    let destinations = try await XcodeClient(runner: runner).destinations(
+        Container(kind: .project, name: "App", path: "/App"), scheme: "App")
+    #expect(destinations.map(\.id).sorted() == ["device-1", "sim-1"])
+    #expect(await runner.destinationCalls == 1)
+    #expect(await runner.inventoryCalls == 2)
 }
 
 @Test func destinationsRetryWhenXcodeOmitsSimulators() async throws {
@@ -212,4 +228,50 @@ private actor PackageRunner: CommandRunning {
     let runner = Runner()
     try await XcodeClient(runner: runner).openInXcode("/App/App.xcodeproj")
     #expect(await runner.calls.last == ["open", "-a", "/Applications/Xcode-beta 2.app", "/App/App.xcodeproj"])
+}
+
+@Test func environmentUsesSelectedXcodeBundleVersionWithCommandFallback() async throws {
+    actor Runner: CommandRunning {
+        let directory: String
+        var versionCalls = 0
+        init(directory: String) { self.directory = directory }
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if executable == "xcode-select" { return Data(directory.utf8) }
+            versionCalls += 1
+            return Data("Xcode 27.2\n".utf8)
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let developer = root.appendingPathComponent("Xcode.app/Contents/Developer")
+    let bin = developer.appendingPathComponent("usr/bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    try Data().write(to: bin.appendingPathComponent("xcodebuild"))
+    let runner = Runner(directory: developer.path)
+    let client = XcodeClient(runner: runner)
+    try await client.checkEnvironment()
+    #expect(await runner.versionCalls == 1)
+    let info = developer.deletingLastPathComponent().appendingPathComponent("Info.plist")
+    try PropertyListEncoder().encode(["CFBundleShortVersionString": "16.3"]).write(to: info)
+    try await client.checkEnvironment()
+    try PropertyListEncoder().encode(["CFBundleShortVersionString": "16.2"]).write(to: info)
+    await #expect(throws: AppError.self) { try await client.checkEnvironment() }
+    #expect(await runner.versionCalls == 1)
+}
+
+@Test func missingDestinationSectionIsNotAnEmptyList() {
+    #expect(throws: AppError.self) {
+        try XcodeClient.parseDestinations("Resolve Package Graph\n", devices: Data(#"{"devices":{}}"#.utf8))
+    }
+}
+
+@Test func persistentSimulatorInventoryMismatchDoesNotReplaceSimulatorsWithAPhone() async {
+    let runner = FlakyDestinationRunner(missing: 0, emptyInventories: 3)
+    await #expect(throws: AppError.self) {
+        try await XcodeClient(runner: runner).destinations(
+            Container(kind: .project, name: "App", path: "/App"), scheme: "App")
+    }
+    #expect(await runner.destinationCalls == 1)
+    #expect(await runner.inventoryCalls == 2)
 }

@@ -143,6 +143,7 @@ final class WorkspaceModel {
     @ObservationIgnored var loadingMessage: String?
     /// Set while the first destination query for a newly chosen scheme runs with nothing to show yet.
     @ObservationIgnored var awaitingFirstDestinations = false
+    @ObservationIgnored var retryInitialDestinations = false
 
     init(
         containers: [Container], preferences: Preferences = Preferences(), client: XcodeClient = XcodeClient(),
@@ -162,6 +163,7 @@ final class WorkspaceModel {
     var selectedRecord: BuildRecord? { records.first { $0.id == selectedRecordID } ?? records.first }
     var selectedCloud: CloudResource? { cloudPage.items.first { $0.id == selectedCloudID } ?? cloudPage.items.first }
     var destination: Destination? { destinations.first { $0.id == destinationID } }
+    var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
     var title: String { cloudMode ? "Xcode Cloud · read-only" : "Local" }
     var discoveryCache: DiscoveryCache? { manager.map { DiscoveryCache(store: $0.store) } }
@@ -178,14 +180,18 @@ final class WorkspaceModel {
     }
     var menuDiscoveryStatus: String? {
         if menu?.title == "Scheme", discovery != nil { return "Loading schemes..." }
-        if menu?.title == "Destination", destinationRefresh != nil { return "Loading destinations..." }
+        if menu?.title == "Destination" {
+            if destinationRefresh != nil { return "Loading destinations..." }
+            if scheme.isEmpty && discovery != nil { return "Loading schemes..." }
+        }
         return nil
     }
 
     func start() {
         let directory = URL(fileURLWithPath: container.path).deletingLastPathComponent().path
         let needsPicker = containers.count > 1 && preferences.containers[directory] == nil
-        chooseContainer(container)
+        // Launch pruning already measures every project's DerivedData.
+        chooseContainer(container, measureCache: buildCache == nil)
         if needsPicker { openContainers(prompting: true) }
         startCachePruning()
         syncTerminalStatus()
@@ -200,6 +206,7 @@ final class WorkspaceModel {
         cachePruning = Task { [policy] in
             while !Task.isCancelled {
                 let keeping = manager?.store
+                let measurement = cacheSizeTask
                 let prune = Task.detached(priority: .background) {
                     buildCache.prune(policy: policy, keeping: keeping)
                 }
@@ -212,7 +219,8 @@ final class WorkspaceModel {
                 if report.freedBytes > 0 {
                     status = "Freed \(Self.bytes(report.freedBytes)) of unused DerivedData"
                 }
-                refreshCacheSize()
+                // A build or cleanup during pruning may have changed an already measured slot.
+                refreshCacheSize(totalBytes: cacheSizeTask == measurement ? report.keptBytes : nil)
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
         }
@@ -220,7 +228,7 @@ final class WorkspaceModel {
     func savePreferences() {
         do { try preferences.save() } catch { status = "Could not save preferences: \(error.localizedDescription)" }
     }
-    func chooseContainer(_ value: Container) {
+    func chooseContainer(_ value: Container, measureCache: Bool = true) {
         cancelPending()
         discovery?.cancel()
         destinationRefresh?.cancel()
@@ -236,6 +244,7 @@ final class WorkspaceModel {
         scheme = ""
         destinations = []
         awaitingFirstDestinations = false
+        retryInitialDestinations = false
         recentDestinations = [:]
         destinationID = ""
         selectedRecordID = nil
@@ -262,10 +271,12 @@ final class WorkspaceModel {
             }
             if buildCache != nil { openMarker = manager?.store.markOpen() }
             let directory = URL(fileURLWithPath: value.path).deletingLastPathComponent().path
-            preferences.containers[directory] = value.path
-            savePreferences()
+            if preferences.containers[directory] != value.path {
+                preferences.containers[directory] = value.path
+                savePreferences()
+            }
             reload(useCache: true)
-            refreshCacheSize()
+            if measureCache { refreshCacheSize() }
         } catch {
             manager = nil
             openMarker = nil
@@ -289,9 +300,8 @@ final class WorkspaceModel {
         if !initial.isEmpty {
             schemes = initial
             let remembered = preferences.schemes[container.path] ?? ""
-            // Local files omit automatic and package schemes. Let Xcode validate the remembered choice.
-            let keepRemembered = !remembered.isEmpty && (cached.isEmpty || initial.contains(remembered))
-            chooseScheme(keepRemembered ? remembered : initial[0])
+            // Both local files and an older cache can omit the remembered scheme. Let Xcode validate it.
+            chooseScheme(remembered.isEmpty ? initial[0] : remembered)
         } else if scheme.isEmpty, let remembered = preferences.schemes[container.path], !remembered.isEmpty {
             // Start destination discovery while Xcode validates the remembered scheme.
             // The fresh scheme list below replaces it if the scheme was removed.
@@ -341,15 +351,20 @@ final class WorkspaceModel {
         destinationRefreshID = UUID()
         destinationRefresh = nil
         scheme = value
+        retryInitialDestinations = false
         let recent = recentDestinations[value]
         destinations = value.isEmpty ? [] : recent?.destinations ?? discoveryCache?.destinations(scheme: value) ?? []
-        awaitingFirstDestinations = !value.isEmpty && destinations.isEmpty
         destinationID = preferences.simulators[container.path + "\0" + scheme] ?? ""
-        if !destinations.isEmpty, !destinations.contains(where: { $0.id == destinationID }) {
-            destinationID = destinations[0].id
+        // Only a live list can rule out a remembered device missing from the disk cache.
+        if let first = destinations.first, destinationID.isEmpty || (recent != nil && destination == nil) {
+            destinationID = first.id
         }
-        preferences.schemes[container.path] = value
-        savePreferences()
+        awaitingFirstDestinations = !value.isEmpty && destination == nil
+        updateDestinationMenu()
+        if preferences.schemes[container.path] != value {
+            preferences.schemes[container.path] = value
+            savePreferences()
+        }
         lastDestinationRefresh = recent?.refreshedAt ?? .distantPast
         if !value.isEmpty {
             status = destinations.isEmpty ? "Loading destinations..." : "Refreshing destinations..."
@@ -366,7 +381,9 @@ final class WorkspaceModel {
         let scheme = scheme
         let container = container
         let cache = discoveryCache
+        let firstLookup = lastDestinationRefresh == .distantPast
         lastDestinationRefresh = Date()
+        retryInitialDestinations = false
         destinationRefresh = Task {
             defer {
                 if requestID == destinationRefreshID {
@@ -379,24 +396,35 @@ final class WorkspaceModel {
             do {
                 let found = try await client.destinations(container, scheme: scheme)
                 guard !Task.isCancelled, token == generation, requestID == destinationRefreshID else { return }
-                recentDestinations[scheme] = (found, Date())
+                // Confirm an empty startup result before replacing a saved selection and its cache.
+                if firstLookup && found.isEmpty {
+                    retryInitialDestinations = true
+                    return
+                }
+                recentDestinations[scheme] = found.isEmpty ? nil : (found, Date())
                 cache?.saveDestinations(found, scheme: scheme)
                 destinations = found
-                if !found.contains(where: { $0.id == destinationID }) { destinationID = found.first?.id ?? "" }
-                if var menu, menu.title == "Destination" {
-                    let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
-                    menu.items = destinationItems()
-                    menu.index = menu.filtered.firstIndex(where: { $0.id == selected }) ?? 0
-                    self.menu = menu
+                if let first = found.first, !found.contains(where: { $0.id == destinationID }) {
+                    destinationID = first.id
                 }
+                updateDestinationMenu()
                 updateDestinationStatus()
             } catch {
-                if !Task.isCancelled && token == generation {
+                if !Task.isCancelled && token == generation && requestID == destinationRefreshID {
+                    retryInitialDestinations = firstLookup
                     status = "Destination refresh failed: \(error.localizedDescription)"
                 }
             }
         }
         updateDestinationStatus(recovering: false)
+    }
+    private func updateDestinationMenu() {
+        guard var menu, menu.title == "Destination" else { return }
+        let items = menu.filtered
+        let selected = items.indices.contains(menu.index) ? items[menu.index].id : destinationID
+        menu.items = destinationItems()
+        menu.index = menu.filtered.firstIndex(where: { $0.id == selected }) ?? 0
+        self.menu = menu
     }
     func updateDestinationStatus(recovering: Bool = true) {
         if status == "Ready" || status.hasPrefix("Loading") || status.hasPrefix("Refreshing")
@@ -418,7 +446,7 @@ final class WorkspaceModel {
         original: BuildRecord? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
-        guard discovery == nil || schemes.contains(scheme) && destination != nil else {
+        guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return
         }
@@ -476,8 +504,14 @@ final class WorkspaceModel {
         let active = hasActiveActivities
         if wasActive && !active { refreshCacheSize() }
         wasActive = active
-        if !cloudMode && discovery == nil && clock.timeIntervalSince(lastDestinationRefresh) >= 15 {
-            refreshDestinations()
+        if !cloudMode {
+            // Retry an empty first load once, even if Xcode is still listing schemes. Subsequent
+            // failures use the normal polling interval so unsupported schemes don't spin.
+            if retryInitialDestinations && now.timeIntervalSince(lastDestinationRefresh) >= 2 {
+                refreshDestinations(force: true)
+            } else if discovery == nil && now.timeIntervalSince(lastDestinationRefresh) >= 15 {
+                refreshDestinations()
+            }
         }
         if cloudMode {
             let interval: TimeInterval = cloudPage.items.contains(where: \.active) ? 15 : 60
@@ -785,7 +819,7 @@ final class WorkspaceModel {
         case 0:
             showMenu("Scheme", schemeItems(), selectedID: scheme)
         case 1:
-            refreshDestinations()
+            refreshDestinations(force: destinations.isEmpty || retryInitialDestinations)
             showMenu("Destination", destinationItems(), selectedID: destinationID)
         default: toggleCoverage()
         }

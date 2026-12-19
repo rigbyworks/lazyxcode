@@ -70,6 +70,8 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
     let currentSlot = try fixture.build(current)
     let otherSlot = try fixture.build(try fixture.store("Other"), bytes: 300_000)
     let model = try fixture.model(current)
+    // Exercise the cache detail even on hosts where a low-disk warning would take its place.
+    model.lowSpaceThreshold = 0
     model.refreshCacheSize()
     try await waitUntil { model.cacheTotalBytes != nil }
     #expect(model.cacheBytes >= 100_000)

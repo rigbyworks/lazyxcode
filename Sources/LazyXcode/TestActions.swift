@@ -4,30 +4,44 @@ import LazyXcodeCore
 extension WorkspaceModel {
     func testMenu() {
         guard !cloudMode else { return }
-        guard discovery == nil else {
+        guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return
+        }
+        // Live discovery may replace either choice while the menu or a target lookup is open.
+        let scheme = scheme
+        let target = destination?.id
+        func selectionIsCurrent() -> Bool {
+            if self.scheme == scheme, destination?.id == target { return true }
+            closeMenu()
+            status = "Scheme or destination changed. Choose tests again."
+            return false
+        }
+        func run(_ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests") {
+            guard selectionIsCurrent() else { return }
+            closeMenu()
+            queue(operation, targets: targets, scope: scope)
+        }
+        func runKind(ui: Bool) {
+            guard selectionIsCurrent() else { return }
+            runTestKind(ui: ui) { targets in
+                run(.test, targets: targets, scope: ui ? "UI tests" : "Unit tests")
+            }
         }
         showMenu(
             "Run tests",
             [
-                MenuItem("All tests") {
-                    self.closeMenu()
-                    self.queue(.test)
-                },
-                MenuItem("Unit tests") { self.runTestKind(ui: false) },
-                MenuItem("UI tests") { self.runTestKind(ui: true) },
-                MenuItem("Individual test...") {
-                    self.closeMenu()
-                    self.queue(.discoverTests, scope: "Discover tests")
-                },
+                MenuItem("All tests") { run(.test) },
+                MenuItem("Unit tests") { runKind(ui: false) },
+                MenuItem("UI tests") { runKind(ui: true) },
+                MenuItem("Individual test...") { run(.discoverTests, scope: "Discover tests") },
                 MenuItem("Coverage: \(coverage ? "on" : "off")") {
                     self.toggleCoverage()
                     self.testMenu()
                 },
             ])
     }
-    func runTestKind(ui: Bool) {
+    private func runTestKind(ui: Bool, run: @escaping @MainActor ([String]) -> Void) {
         let client = client
         let container = container
         let scheme = scheme
@@ -45,8 +59,7 @@ extension WorkspaceModel {
             guard !targets.isEmpty else {
                 throw AppError("No enabled \(ui ? "UI" : "unit") test targets in this scheme")
             }
-            self.closeMenu()
-            self.queue(.test, targets: targets, scope: ui ? "UI tests" : "Unit tests")
+            run(targets)
         }
     }
     func openDiscoveredTests(_ record: BuildRecord, prompting: Bool = false) {

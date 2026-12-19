@@ -148,7 +148,7 @@ extension WorkspaceModel {
         menu?.searchable = false
     }
     /// Measures this project's DerivedData and, outside tests, every project's and the free disk space.
-    func refreshCacheSize() {
+    func refreshCacheSize(totalBytes: Int64? = nil) {
         cacheSizeTask?.cancel()
         guard let store = manager?.store else { return }
         let all = buildCache
@@ -156,7 +156,7 @@ extension WorkspaceModel {
         let scan = Task.detached(priority: .utility) {
             (
                 project: store.buildCache.size(project: store.cache),
-                total: all.map { $0.usage().reduce(0) { $0 + $1.bytes } },
+                total: totalBytes ?? all.map { $0.usage().reduce(0) { $0 + $1.bytes } },
                 free: all.flatMap { BuildCache.availableCapacity(at: $0.root) }
             )
         }
