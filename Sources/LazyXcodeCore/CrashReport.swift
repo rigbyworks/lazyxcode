@@ -314,8 +314,10 @@ struct CrashReport {
         guard bundleID == product.bundleID,
             let started = launched ?? captured, started >= launchedAt.addingTimeInterval(-2)
         else { return false }
-        // The capture time is later than the launch, so only the launch time can rule out a later copy.
+        // The capture time is later than the launch, so only the launch time can rule out a later copy. A copy that
+        // crashed before this launch, such as a previous run's that crashed on launch, is an earlier run's.
         if let launched, launched > endedAt { return false }
+        if let captured, captured < launchedAt { return false }
         let bundle = URL(fileURLWithPath: product.appPath).lastPathComponent
         if destination.isSimulator {
             return processPath.contains("/Devices/\(destination.id)/") && processPath.contains("/\(bundle)/")

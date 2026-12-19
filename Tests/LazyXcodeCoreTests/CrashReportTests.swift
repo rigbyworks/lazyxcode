@@ -99,6 +99,11 @@ private let mac = Destination(id: "mac", name: "My Mac", platform: "macOS")
     #expect(report.matches(product, on: simulator, launchedAt: launched.addingTimeInterval(-3)))
     // A crash of an earlier run of the same app.
     #expect(!report.matches(product, on: simulator, launchedAt: launched.addingTimeInterval(10)))
+    // A previous run's copy that started just before this launch and crashed before it.
+    var earlier = report
+    earlier.captured = launched.addingTimeInterval(1)
+    #expect(!earlier.matches(product, on: simulator, launchedAt: launched.addingTimeInterval(1.5)))
+    #expect(earlier.matches(product, on: simulator, launchedAt: launched.addingTimeInterval(0.5)))
     // A copy that a later run launched after replacing this run's.
     #expect(
         !report.matches(
