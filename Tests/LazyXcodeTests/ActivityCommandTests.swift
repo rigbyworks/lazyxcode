@@ -216,6 +216,57 @@ struct CommandFixture {
     #expect(try fixture.history().first?.testScope == "Selected tests")
 }
 
+/// What `xcodebuild test` prints when the test target doesn't compile.
+let testTargetCompileError = """
+    SwiftDriver AppTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'AppTests' from project 'App')
+    /src/AppTests.swift:5:52: error: consecutive statements on a line must be separated by ';'
+    Testing failed:
+    \tConsecutive statements on a line must be separated by ';'
+    \tTesting cancelled because the build failed.
+
+    ** TEST FAILED **
+
+
+    The following build commands failed:
+    \tSwiftDriver AppTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'AppTests' from project 'App')
+    \tTesting project App with scheme App
+    (2 failures)
+
+    """
+
+@Test @MainActor func testTargetCompileErrorIsReportedAsABuildFailure() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.failBuild(testTargetCompileError)
+    let result = await fixture.run(.test)
+    #expect(result.status == 1)
+    #expect(
+        result.output.contains(
+            "\n\n/src/AppTests.swift:5:52: error: consecutive statements on a line must be separated by ';'\n\nBuild failed in "
+        ))
+    #expect(!result.output.contains("passed"))
+    #expect(!result.output.contains("Failed tests"))
+    #expect(!result.output.contains("build commands failed"))
+    #expect(try fixture.history().map(\.phase) == [.buildFailed])
+    // No tests ran, so the result bundle's test list isn't read.
+    #expect(await !fixture.xcode.calls.contains { $0.contains("xcresulttool") })
+
+    let json = try JSONValue.decode(Data(await fixture.run(.test, ["--json"]).output.utf8))
+    #expect(json["status"].string == "build_failed")
+    #expect(json["exitCode"].number == 1)
+    #expect(json["tests"] == .null)
+    #expect(json["failedTests"].array.isEmpty)
+    #expect(json["diagnostics"].array.map { $0["line"].number } == [5])
+
+    let last = await fixture.history(.last)
+    #expect(last.output.contains("Build failed in "))
+    #expect(!last.output.contains("passed"))
+    #expect(try JSONValue.decode(Data(await fixture.history(.last, ["--json"]).output.utf8))["tests"] == .null)
+    let activities = await fixture.history(.activities)
+    #expect(activities.output.split(separator: "\n").dropFirst().prefix(2).allSatisfy { $0.contains(" build_failed ") })
+}
+
 @Test @MainActor func missingDestinationListsTheAvailableOnes() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

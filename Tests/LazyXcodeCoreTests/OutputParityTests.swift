@@ -32,11 +32,80 @@ import Testing
     var output = BuildOutput()
     let messages = [
         "ld: library not found", "Undefined symbols for architecture arm64:", "duplicate symbol '_main'",
-        "Command SwiftCompile failed with a nonzero exit code", "The following build commands failed:",
-        "WARNING: check settings", "fatal error: missing input",
+        "Command SwiftCompile failed with a nonzero exit code", "WARNING: check settings",
+        "fatal error: missing input",
     ]
     output.append(Data((messages.joined(separator: "\n") + "\n").utf8))
     #expect(output.text().contains("DIAGNOSTICS (\(messages.count))"))
+}
+
+/// What `xcodebuild test` prints when the test target doesn't compile, trimmed from a real Xcode 27.2 log.
+let testTargetCompileErrorOutput = """
+    SwiftDriver SmokeTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SmokeTests' from project 'Smoke')
+        cd /src
+    /src/SmokeTests.swift:5:52: error: Consecutive statements on a line must be separated by ';' (in target 'SmokeTests' from project 'Smoke')
+
+    Test session results, code coverage, and logs:
+    \t/results/TestResults.xcresult
+
+    Testing failed:
+    \tConsecutive statements on a line must be separated by ';'
+    \tTesting cancelled because the build failed.
+
+    ** TEST FAILED **
+
+
+    The following build commands failed:
+    \tSwiftDriver SmokeTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SmokeTests' from project 'Smoke')
+    \tTesting project Smoke with scheme Smoke
+    (2 failures)
+
+    """
+
+@Test func testTargetCompileErrorIsABuildFailure() {
+    var output = BuildOutput()
+    let start = Date(timeIntervalSince1970: 1000)
+    output.append(Data("[lazyxcode 2026-12-19T08:08:51Z] testing\n".utf8), at: start)
+    output.append(Data(testTargetCompileErrorOutput.utf8), at: start)
+    // The failed commands Xcode lists afterwards aren't more compiling.
+    output.append(Data("[lazyxcode 2026-12-19T08:09:51Z] build_failed\n".utf8), at: start.addingTimeInterval(60))
+    output.finish(at: start.addingTimeInterval(60))
+    #expect(output.buildFailedBeforeTests)
+    #expect(
+        output.diagnostics == [
+            Diagnostic(
+                file: "/src/SmokeTests.swift", line: 5, column: 52, severity: "error",
+                message:
+                    "Consecutive statements on a line must be separated by ';' (in target 'SmokeTests' from project 'Smoke')"
+            )
+        ])
+    #expect(output.stepTimings() == [StepTiming(name: "Compile sources", seconds: 0)])
+    let text = output.text()
+    #expect(!text.contains("TEST SUITES"))
+    #expect(!text.contains("build commands failed"))
+    #expect(text.contains("** TEST FAILED **"))
+}
+
+@Test func failingTestsAreNotABuildFailure() {
+    var output = BuildOutput()
+    output.append(
+        Data(
+            """
+            [lazyxcode 2026-12-19T08:08:51Z] testing
+            Test Case '-[AppTests.Suite testA]' started.
+            /src/AppTests.swift:7: error: -[AppTests.Suite testA] : XCTAssertTrue failed
+            Test Case '-[AppTests.Suite testA]' failed (0.100 seconds).
+
+            Testing failed:
+            \tXCTAssertTrue failed
+            \tTesting cancelled because the build failed.
+
+            ** TEST FAILED **
+
+            """.utf8))
+    // Tests that started mean the build succeeded, whatever the rest of the output says.
+    #expect(!output.buildFailedBeforeTests)
+    #expect(output.text().contains("TEST SUITES (1)"))
 }
 
 @Test func oldGoProgressMarkersKeepRecordedDurations() {

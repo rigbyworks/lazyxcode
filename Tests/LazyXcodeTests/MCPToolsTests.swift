@@ -104,6 +104,20 @@ private func stable(_ report: JSONValue) -> JSONValue {
     #expect(await fixture.xcode.calls.contains { $0.contains("-only-testing:AppTests/Suite/testB()") })
 }
 
+@Test @MainActor func testToolReportsATestTargetCompileErrorAsABuildFailure() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.failBuild(testTargetCompileError)
+    let result = try await fixture.call("test")
+    #expect(result.isError)
+    let report = try #require(result.structured)
+    #expect(report["status"] == "build_failed")
+    #expect(report["exitCode"] == 1)
+    #expect(report["tests"] == .null)
+    #expect(report["diagnostics"].array.count == 1)
+}
+
 @Test @MainActor func badArgumentsAreUsageErrors() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

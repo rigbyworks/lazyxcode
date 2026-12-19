@@ -52,12 +52,18 @@ public struct BuildOutput: Sendable {
     private var running = false
     private var finished = false
     private var testing = false
+    private var testsStarted = false
+    private var testingCancelledByBuild = false
+    private var listingFailedCommands = false
     private var summaryLimited = false
     private var consoleLimited = false
     public init() {}
 
     /// Whether a run's app started, so the rest of the output is its console.
     public var appStarted: Bool { running }
+
+    /// Whether `xcodebuild test` stopped because the build failed, before any test started.
+    public var buildFailedBeforeTests: Bool { testingCancelledByBuild && !testsStarted }
 
     /// Returns timing records to persist alongside the original bytes.
     @discardableResult
@@ -163,6 +169,19 @@ public struct BuildOutput: Sendable {
             }
             return ""
         }
+        // Xcode lists the failed build commands after the outcome. Compiler and linker errors above already say what
+        // failed, and the list's command names would restart build phases that have finished.
+        if listingFailedCommands {
+            if line.isEmpty || line.range(of: #"^\(\d+ failures?\)$"#, options: .regularExpression) != nil {
+                listingFailedCommands = false
+            }
+            return ""
+        }
+        if line == "The following build commands failed:" {
+            listingFailedCommands = true
+            return ""
+        }
+        if line == "Testing cancelled because the build failed." { testingCancelledByBuild = true }
         if let diagnostic = Self.diagnostic(line) {
             record(diagnostic)
             summaryLimited = summaryLimited || longLine
@@ -175,6 +194,7 @@ public struct BuildOutput: Sendable {
             || line.hasPrefix("◆") || line.hasPrefix("✔") || line.hasPrefix("✘")
         {
             testing = true
+            testsStarted = true
             observeTest(line)
             return finishStep(at: now)
         }
@@ -269,7 +289,7 @@ public struct BuildOutput: Sendable {
             }
             return contains("error:") || contains("warning:") || bytes.starts(with: "ld:".utf8)
                 || contains("undefined symbols") || contains("duplicate symbol")
-                || contains("nonzero exit code") || contains("build commands failed")
+                || contains("nonzero exit code")
         }
         guard candidate else { return nil }
         if let match = matches(#"^(.+):(\d+):(\d+):\s+(fatal error|error|warning):\s+(.+)$"#, line) {
@@ -291,7 +311,6 @@ public struct BuildOutput: Sendable {
         }
         for fragment in [
             "undefined symbols for architecture", "duplicate symbol", "failed with a nonzero exit code",
-            "the following build commands failed:",
         ] where lower.contains(fragment) {
             return Diagnostic(severity: "error", message: line, source: "Build")
         }
@@ -335,7 +354,7 @@ public struct BuildOutput: Sendable {
                 lines.append("  \(active ? "●" : "✓") \(name) \(Self.duration(step.duration + elapsed))")
             }
         }
-        if testing {
+        if testing && !buildFailedBeforeTests {
             let visible = suiteOrder.filter { name in
                 let aggregate =
                     ["all tests", "selected tests"].contains(name.lowercased()) || name.hasSuffix(".xctest")
