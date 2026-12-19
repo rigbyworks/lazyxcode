@@ -217,7 +217,12 @@ public struct BuildOutput: Sendable {
 
     /// Compiler and linker errors usually say what failed. When none did, the failed commands are the only clue.
     private mutating func endFailedCommands() {
-        guard let commands = failedCommands?.filter({ !$0.hasPrefix("Testing project ") }) else { return }
+        // Xcode also lists the test action itself, such as `Testing workspace App with scheme App`.
+        guard
+            let commands = failedCommands?.filter({
+                $0.range(of: #"^Testing (project|workspace) .+ with scheme "#, options: .regularExpression) == nil
+            })
+        else { return }
         failedCommands = nil
         guard !commands.isEmpty else { return }
         buildCommandFailed = true

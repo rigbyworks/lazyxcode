@@ -143,6 +143,28 @@ let testTargetCompileErrorOutput = """
     // Tests that started mean the build succeeded, whatever the rest of the output says.
     #expect(!output.buildFailedBeforeTests)
     #expect(output.text().contains("TEST SUITES (1)"))
+
+    // A test runner that can't launch fails the test action before any test starts, but the build succeeded.
+    for container in ["project", "workspace"] {
+        var launch = BuildOutput()
+        launch.append(
+            Data(
+                """
+                Testing failed:
+                \tApp (12345) encountered an error (Early unexpected exit, operation never finished bootstrapping)
+
+                ** TEST FAILED **
+
+
+                The following build commands failed:
+                \tTesting \(container) App with scheme App
+                (1 failure)
+
+                """.utf8))
+        launch.finish()
+        #expect(!launch.buildFailedBeforeTests)
+        #expect(launch.diagnostics.isEmpty)
+    }
 }
 
 @Test func oldGoProgressMarkersKeepRecordedDurations() {
