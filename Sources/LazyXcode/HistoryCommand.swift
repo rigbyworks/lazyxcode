@@ -374,9 +374,9 @@ enum HistoryCommand {
         if let level = options.level { filter.level = level }
         if let subsystem = options.subsystem { filter.subsystem = subsystem.isEmpty ? nil : subsystem }
         if let category = options.category { filter.category = category.isEmpty ? nil : category }
-        // A Mac app that lazyxcode opened runs on its own after its run has finished.
+        // A Mac app that lazyxcode opened on its own can outlive its run, when the run was stopped.
         func openedMacApp(_ run: BuildRecord, _ runs: [BuildRecord]) -> Bool {
-            run.phase == .succeeded && UnifiedLogWatch.appAlive(run, runs: runs)
+            UnifiedLogWatch.openedOnItsOwn(run) && UnifiedLogWatch.appAlive(run, runs: runs)
         }
         let latestMacRun = runs.first(where: \.simulator.isMac).flatMap { openedMacApp($0, runs) ? $0 : nil }
         guard var run = runs.first(where: \.phase.active) ?? latestMacRun else {

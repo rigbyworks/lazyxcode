@@ -266,6 +266,12 @@ public enum UnifiedLogWatch {
     /// process appears.
     public static let macLaunchGrace: TimeInterval = 3
 
+    /// Whether the run was of a Mac app that lazyxcode opened on its own and that may still be open: the run
+    /// succeeded, or it was stopped and left the app open.
+    public static func openedOnItsOwn(_ run: BuildRecord) -> Bool {
+        run.simulator.isMac && (run.phase == .succeeded || run.error == MacAppLeftOpen.message)
+    }
+
     /// Whether the run has installed its app, so the app's process is about to start or has started.
     public static func installed(_ run: BuildRecord) -> Bool {
         run.product != nil && [.installing, .launching, .running].contains(run.phase)
@@ -277,7 +283,7 @@ public enum UnifiedLogWatch {
     /// - Parameter runs: The project's runs, newest first.
     public static func appAlive(_ run: BuildRecord, runs: [BuildRecord], now: Date = Date()) -> Bool {
         if run.phase.active { return true }
-        guard run.simulator.isMac, run.phase == .succeeded, let product = run.product,
+        guard openedOnItsOwn(run), let product = run.product,
             runs.first(where: { $0.simulator.isMac })?.id == run.id
         else { return false }
         return now.timeIntervalSince(run.finishedAt ?? .distantPast) < macLaunchGrace

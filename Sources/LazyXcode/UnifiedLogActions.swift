@@ -171,7 +171,7 @@ extension WorkspaceModel {
     /// Whether the Mac app that a finished run opened on its own still runs, checked at most once a second. An app
     /// that has exited can't come back under the same run, so once it is gone it is never checked again.
     private func macAppRunning(_ run: BuildRecord, runs: [BuildRecord], now: Date) -> Bool {
-        guard run.simulator.isMac, run.phase == .succeeded else { return false }
+        guard UnifiedLogWatch.openedOnItsOwn(run) else { return false }
         if let check = macAppChecks[run.id], !check.running || now.timeIntervalSince(check.at) < 1 {
             return check.running
         }
