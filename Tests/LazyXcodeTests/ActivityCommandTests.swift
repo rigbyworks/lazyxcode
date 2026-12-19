@@ -12,6 +12,8 @@ actor FakeXcode: CommandRunning {
     var calls: [[String]] = []
     var buildOutput = "SwiftCompile normal arm64 /src/App.swift\nLd App\n** BUILD SUCCEEDED **\n"
     var buildFails = false
+    /// Keeps builds going until they are cancelled.
+    var buildBlocks = false
     /// Keeps the app running until the run is cancelled, like an app that doesn't quit by itself.
     var appKeepsRunning = false
     var launched = false
@@ -23,6 +25,7 @@ actor FakeXcode: CommandRunning {
     func appPrints(_ text: String) { appConsole?(Data(text.utf8)) }
     func keepAppRunning() { appKeepsRunning = true }
     func delayLaunch(_ delay: Duration) { launchDelay = delay }
+    func blockBuilds() { buildBlocks = true }
     func failBuild(_ output: String) {
         buildOutput = output
         buildFails = true
@@ -63,6 +66,7 @@ actor FakeXcode: CommandRunning {
                     atPath: arguments[index + 1], withIntermediateDirectories: true)
             }
             output?(Data(buildOutput.utf8))
+            if buildBlocks { try await Task.sleep(for: .seconds(60)) }
             if buildFails { throw AppError("xcodebuild exited 65:\n" + buildOutput) }
             return Data()
         default: return Data()

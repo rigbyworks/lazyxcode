@@ -7,7 +7,7 @@ enum CLI {
     static var version: String { BuildVersion.value }
     static let help = """
         Usage: lazyxcode [--help | --version | --snapshot]
-               lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json]
+               lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json] [--standalone]
                lazyxcode last [--kind build|run|test] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow]
@@ -33,6 +33,9 @@ enum CLI {
                       List the destinations Xcode offers for a scheme, with their UDIDs.
           mcp         Serve build, run, test, and results to coding agents over MCP. See lazyxcode mcp --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
+
+        When lazyxcode is open in this directory, build, run, and test run in it and show live in its
+        Activity pane. Add --standalone to run them on their own.
 
         Keys: b build, r run, t tests, m cloud, : actions, ? help, q quit.
         """
@@ -119,18 +122,25 @@ enum EntryPoint {
             let model = WorkspaceModel(
                 containers: containers, preferences: try Preferences.load(), buildCache: BuildCache(),
                 devicePins: DevicePins(), terminalSession: terminalSession)
+            // Lets `lazyxcode build | run | test` from other terminals and agents run here, in view.
+            let control = ControlService(model: model)
+            do { try await control.start(directory: URL(fileURLWithPath: currentDirectory)) } catch {
+                model.status = "Agent commands won't show here: \(error.localizedDescription)"
+            }
             terminalSession.reportResume()
             terminalSession.startObservingContinueSignal { [weak model] in model?.syncTerminalStatus(force: true) }
             terminalSession.beginPresenting()
             do { try await SwiftTUILauncher.run(TerminalApplication(model: model)) } catch {
                 terminalSession.stopObservingContinueSignal()
                 terminalSession.endPresenting()
+                await control.stop()
                 await model.shutdown()
                 terminalSession.finish(userInitiatedQuit: false)
                 throw error
             }
             terminalSession.stopObservingContinueSignal()
             terminalSession.endPresenting()
+            await control.stop()
             await model.shutdown()
             terminalSession.finish(userInitiatedQuit: model.quitRequested)
         } catch {

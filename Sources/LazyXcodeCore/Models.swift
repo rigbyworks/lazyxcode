@@ -105,6 +105,8 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var processID: Int32? = ProcessInfo.processInfo.processIdentifier
     /// The app that a run installed, or that a command-line build reported.
     public var product: Product? = nil
+    /// Who started the activity from outside the TUI, such as `cli`. The Activity pane shows it next to the activity.
+    public var requester: String? = nil
     public init(
         id: String = UUID().uuidString, container: Container, scheme: String,
         destination: Destination, operation: Operation, derivedData: String, logPath: String

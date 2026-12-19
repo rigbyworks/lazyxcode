@@ -450,7 +450,8 @@ private struct ActivityPane: View {
         }
         return model.records.map {
             Row(
-                id: $0.id, status: $0.statusLabel, title: $0.operationLabel + " · " + $0.scheme,
+                id: $0.id, status: $0.statusLabel,
+                title: ($0.requester.map { "[\($0)] " } ?? "") + $0.operationLabel + " · " + $0.scheme,
                 detail: $0.simulator.name, duration: $0.duration)
         }
     }

@@ -81,6 +81,17 @@ lazyxcode test --json                             # one JSON document for tools
 - The exit status is 0 on success, 1 when the build, tests, or run fail, 2 for a usage error, and 130 when interrupted before the app starts.
 - If no destination is saved and none is given, the command lists the available destinations and exits with status 2. Choose one with `--destination`, or once in lazyxcode.
 
+#### When lazyxcode is open
+
+If lazyxcode is open in the same directory, `build`, `run`, and `test` run inside it instead of on their own. You can watch an agent's build, read its output, and stop it from your own window, and the two of you never build the same scheme and destination at once.
+
+- The activity appears live in Activity, marked `[cli]`. The command still prints the same output, or `--json` document, and exits with the same status.
+- Press `x` on the activity to cancel it. The command then exits with status 130, or 0 for a `run` whose app had started. Ctrl-C in the command cancels the activity in the window, too.
+- Quitting lazyxcode cancels the activities that commands started in it.
+- `--standalone` runs the command on its own even when lazyxcode is open. With no window open, or one that has crashed or is suspended, the command runs on its own without an error.
+
+Commands reach the window through a Unix socket that only your user can read or write, under `$XDG_STATE_HOME/lazyxcode/sockets`.
+
 ### Read results and app output from a shell
 
 These commands read the project's Activity history, so they see what lazyxcode and the commands above ran. Use them to get a build's errors or a test run's failures again without rerunning it.
