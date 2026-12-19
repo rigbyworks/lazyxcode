@@ -66,23 +66,48 @@ extension WorkspaceModel {
 
     var projectDirectory: URL { URL(fileURLWithPath: container.path).deletingLastPathComponent() }
 
-    /// The file location an output line names: a diagnostic in the concise summary, which shows only the file name,
-    /// or an absolute path with a line in raw output, test details, and the app console.
-    func sourceLocation(forOutputLine line: String) -> CodeLocation? {
+    /// The file locations in the displayed output, by source line index. A row of the concise summary names only
+    /// the file, so it maps back to its diagnostic: the first row with a given text to the first such diagnostic, the
+    /// second to the second, and so on. Any other line with an absolute path and a line number, as in raw output,
+    /// test details, and the app console, links to that file.
+    func outputLocations(in lines: [OutputLine]) -> [Int: CodeLocation] {
+        // The unified log holds the app's own messages, not build output.
+        guard !showingUnifiedLog else { return [:] }
         let diagnostics = outputSummary?.diagnostics ?? []
         if diagnosticLinks?.diagnostics != diagnostics {
-            var links: [String: CodeLocation] = [:]
+            // A nil entry keeps the order for a Swift Testing file that hasn't been found.
+            var links: [String: [CodeLocation?]] = [:]
             for diagnostic in diagnostics {
                 guard var location = diagnostic.location else { continue }
                 if !location.file.hasPrefix("/") {
-                    guard let path = sourceFiles[location.file] ?? nil else { continue }
-                    location.file = path
+                    let path = sourceFiles[location.file] ?? nil
+                    location.file = path ?? ""
+                    links["  " + diagnostic.summary, default: []].append(path == nil ? nil : location)
+                    continue
                 }
-                links["  " + diagnostic.summary] = links["  " + diagnostic.summary] ?? location
+                links["  " + diagnostic.summary, default: []].append(location)
             }
             diagnosticLinks = (diagnostics, links)
+            outputLocationCache = nil
         }
-        if let link = diagnosticLinks?.links[line] { return link }
+        let text = displayedText
+        if let cache = outputLocationCache, cache.text == text { return cache.locations }
+        var remaining = diagnosticLinks?.links ?? [:]
+        var locations: [Int: CodeLocation] = [:]
+        for row in lines where locations[row.line] == nil {
+            if let queue = remaining[row.source], let first = queue.first {
+                if let first { locations[row.line] = first }
+                remaining[row.source] = Array(queue.dropFirst())
+            } else if let found = foundLocation(row.source) {
+                locations[row.line] = found
+            }
+        }
+        outputLocationCache = (text, locations)
+        return locations
+    }
+
+    /// An absolute path with a line number in a line of output, if the file exists.
+    func foundLocation(_ line: String) -> CodeLocation? {
         if let found = foundLocations[line] { return found }
         let found = CodeLocation.find(in: line)
         if foundLocations.count > 4096 { foundLocations.removeAll(keepingCapacity: true) }
@@ -108,6 +133,7 @@ extension WorkspaceModel {
             guard !Task.isCancelled else { return }
             sourceFiles.merge(found) { _, new in new }
             diagnosticLinks = nil
+            outputLocationCache = nil
             // Another activity's summary may have arrived while this search ran.
             findSourceFiles()
         }
@@ -124,10 +150,8 @@ extension WorkspaceModel {
 
     var highlightedLocation: CodeLocation? {
         let lines = outputLines(width: outputWidth)
-        guard let index = highlightIndex(in: lines), let row = lines.first(where: { $0.line == index }) else {
-            return nil
-        }
-        return sourceLocation(forOutputLine: row.source)
+        guard let index = highlightIndex(in: lines) else { return nil }
+        return outputLocations(in: lines)[index]
     }
 
     /// Highlights the next (or, with a negative `step`, previous) output line with a file location, wrapping around,
@@ -135,8 +159,9 @@ extension WorkspaceModel {
     func highlightLocation(_ step: Int) {
         pane = 2
         let lines = outputLines(width: outputWidth)
+        let locations = outputLocations(in: lines)
         var located: [OutputLine] = []
-        for row in lines where row.line != located.last?.line && sourceLocation(forOutputLine: row.source) != nil {
+        for row in lines where row.line != located.last?.line && locations[row.line] != nil {
             located.append(row)
         }
         guard !located.isEmpty else {
@@ -151,7 +176,7 @@ extension WorkspaceModel {
             target = step < 0 ? located[located.count - 1] : located[0]
         }
         outputHighlight = OutputHighlight(line: target.line, text: target.source)
-        if let location = sourceLocation(forOutputLine: target.source) {
+        if let location = locations[target.line] {
             status = "\(location.label) · [Enter] Open in editor · [Esc] Clear"
         }
         // Keep the whole highlighted line in view, which may span several wrapped rows.

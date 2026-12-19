@@ -125,7 +125,8 @@ final class WorkspaceModel {
     /// Paths of files that Swift Testing names only by file name. Nil where the project has no such file.
     var sourceFiles: [String: String?] = [:]
     @ObservationIgnored var sourceFileSearch: Task<Void, Never>?
-    @ObservationIgnored var diagnosticLinks: (diagnostics: [Diagnostic], links: [String: CodeLocation])?
+    @ObservationIgnored var diagnosticLinks: (diagnostics: [Diagnostic], links: [String: [CodeLocation?]])?
+    @ObservationIgnored var outputLocationCache: (text: String, locations: [Int: CodeLocation])?
     @ObservationIgnored var foundLocations: [String: CodeLocation?] = [:]
     @ObservationIgnored var editorEnvironment = ProcessInfo.processInfo.environment
     /// Runs an editor and returns its exit status. Tests replace it.

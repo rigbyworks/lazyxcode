@@ -549,8 +549,9 @@ private struct OutputPane: View {
             focused: model.pane == 2, width: width, height: height
         ) {
             let highlight = model.highlightIndex(in: lines)
+            let locations = model.outputLocations(in: lines)
             ForEach(Array(lines.enumerated().dropFirst(offset).prefix(count)), id: \.offset) { index, line in
-                outputRow(line, location: unified ? nil : model.sourceLocation(forOutputLine: line.source))
+                outputRow(line, location: locations[line.line])
                     .foregroundStyle(unified ? unifiedLogStyle(at: index, in: lines) : outputStyle(line.source))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)

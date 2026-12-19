@@ -130,6 +130,7 @@ func editorCommandUsesEachEditorsLineSyntax(editor: String, arguments: [String],
     #expect(CodeLocation.findFile("AppTests/Shared.swift", under: root)?.hasSuffix("/AppTests/Shared.swift") == true)
     #expect(CodeLocation.findFile("Shared.swift", under: root) == nil, "two files match, so neither opens")
     #expect(CodeLocation.findFile("Other.swift", under: root) == nil)
+    #expect(CodeLocation.findFile("AppTests.swift", under: root, limit: 3) == nil, "a cut-off search proves nothing")
     #expect(CodeLocation.findFile("Hidden.swift", under: root) == nil)
     #expect(CodeLocation.findFile("AppTests.swift", under: URL(fileURLWithPath: "/")) == nil)
     #expect(

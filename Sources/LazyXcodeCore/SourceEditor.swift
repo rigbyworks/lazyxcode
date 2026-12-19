@@ -75,8 +75,8 @@ public struct CodeLocation: Hashable, Sendable {
 
     /// Finds a source file that Swift Testing names only by file name, such as `AppTests.swift` or
     /// `AppTests/AppTests.swift`, in the project directory. Build products, dependencies, and hidden directories
-    /// are skipped, and the search stops after `limit` entries. Returns nil when no file, or more than one file,
-    /// matches, so a location never opens the wrong file.
+    /// are skipped. Returns nil when no file or more than one file matches, or when the project has more than
+    /// `limit` entries, so the search can't rule out another match. A location never opens the wrong file.
     public static func findFile(_ name: String, under root: URL, limit: Int = 50_000) -> String? {
         let fileName = URL(fileURLWithPath: name).lastPathComponent
         guard !fileName.isEmpty, root.path != "/",
@@ -90,7 +90,7 @@ public struct CodeLocation: Hashable, Sendable {
         var count = 0
         for case let url as URL in entries {
             count += 1
-            if count > limit { break }
+            if count > limit { return nil }
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 if skipped.contains(url.lastPathComponent) || url.pathExtension == "xcodeproj" {
                     entries.skipDescendants()

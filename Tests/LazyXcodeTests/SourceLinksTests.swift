@@ -143,6 +143,18 @@ import Testing
     build.model.toggleMode()
     #expect(build.model.outputHighlight == nil)
     build.model.toggleMode()
+
+    // The unified log holds the app's messages, so it has no build locations to highlight.
+    _ = view.handle(KeyPress(.character("n")))
+    build.model.toggleUnifiedLog()
+    #expect(build.model.showingUnifiedLog)
+    #expect(build.model.outputHighlight == nil)
+    _ = view.handle(KeyPress(.character("n")))
+    #expect(build.model.outputHighlight == nil)
+    #expect(build.model.status == "No file locations in this output")
+    build.model.toggleUnifiedLog()
+    _ = view.handle(KeyPress(.character("n")))
+    #expect(build.model.outputHighlight != nil)
 }
 
 @Test @MainActor func aHighlightThatLeftTheOutputNeitherShowsHintsNorUsesUpEsc() throws {
@@ -182,19 +194,41 @@ import Testing
     #expect(build.model.status.hasPrefix("Could not find exactly one Nowhere.swift"))
 }
 
+@Test @MainActor func identicalSummaryRowsOpenTheirOwnFiles() async throws {
+    let build = try FailedBuild(log: "", files: ["ModuleA/Info.swift", "ModuleB/Info.swift"])
+    var summary = BuildOutput()
+    summary.append(
+        Data(
+            """
+            \(build.path("ModuleA/Info.swift")):3:1: error: missing import
+            \(build.path("ModuleB/Info.swift")):3:1: error: missing import
+
+            """.utf8))
+    build.model.outputSummary = summary
+    build.model.highlightLocation(1)
+    #expect(build.model.highlightedLocation?.file == build.path("ModuleA/Info.swift"))
+    build.model.highlightLocation(1)
+    #expect(build.model.highlightedLocation?.file == build.path("ModuleB/Info.swift"))
+    build.model.activate()
+    await build.waitForEditor()
+    #expect(build.opened.first?.arguments == ["+3", build.path("ModuleB/Info.swift")])
+}
+
 @Test @MainActor func swiftTestingFailuresFindTheirFileInTheProject() async throws {
     let build = try FailedBuild(
         log: "✘ Test example() recorded an issue at AppTests.swift:4:24: Expectation failed: one() == 2",
         files: ["AppTests/AppTests.swift"])
-    let line = "  error: AppTests.swift:4:24 — Expectation failed: one() == 2"
-    #expect(build.model.sourceLocation(forOutputLine: line) == nil)
+    func located() -> [CodeLocation] {
+        Array(build.model.outputLocations(in: build.model.outputLines(width: 120)).values)
+    }
+    #expect(located().isEmpty)
     build.model.findSourceFiles()
     await build.model.sourceFileSearch?.value
     // The search reports the resolved path, such as /private/var for /var.
     let file = try #require(build.model.sourceFiles["AppTests.swift"] ?? nil)
     #expect(file.hasSuffix("/AppTests/AppTests.swift"))
     let location = CodeLocation(file: file, line: 4, column: 24)
-    #expect(build.model.sourceLocation(forOutputLine: line) == location)
+    #expect(located() == [location])
     build.model.pane = 2
     #expect(build.render(["TERM": "xterm-256color"]).contains("\u{1B}]8;;" + location.url))
 
