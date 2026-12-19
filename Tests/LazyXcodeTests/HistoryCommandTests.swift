@@ -247,6 +247,34 @@ extension CommandFixture {
             .phase == .running)
 }
 
+@Test func followingARunWhoseProcessDiesFails() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    var record = BuildRecord(
+        container: try fixture.container, scheme: "App",
+        destination: Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator"),
+        operation: .run, derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: "DIES").path)
+    record.id = "DIES"
+    record.phase = .running
+    let log = try ActivityLog(url: store.logURL(id: "DIES"))
+    log.append(Data("\n[lazyxcode 2026-12-18T10:00:00Z] running\nhello\n".utf8))
+    // This test process owns the run, so it reads as running until the process ID changes.
+    try store.save([record])
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured) }
+    let deadline = Date().addingTimeInterval(30)
+    while !captured.standard.withLock({ $0.contains("hello") }) && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    record.processID = 0
+    try store.save([record])
+    let result = await follow.value
+    #expect(result.status == 1)
+    #expect(result.output == "hello\n")
+    #expect(result.errors.contains("exited before the run finished"))
+}
+
 private struct ProjectStoreHistory: Decodable {
     var builds: [BuildRecord]
 }

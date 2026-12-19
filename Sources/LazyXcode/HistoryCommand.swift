@@ -193,6 +193,11 @@ enum HistoryCommand {
                 waiting: { phase in output.error("Waiting for the app to start (\(phase.rawValue))...") },
                 output: { output.console($0, false) })
             switch (record.phase, started) {
+            case (.cancelled, _) where record.error == ProjectStore.orphanedError:
+                output.error(
+                    "The lazyxcode process running the app exited before the run finished. "
+                        + "The app may still be running, but its output is no longer recorded.")
+                return 1
             case (.succeeded, true), (.cancelled, true):
                 output.error("App exited.")
                 return 0
