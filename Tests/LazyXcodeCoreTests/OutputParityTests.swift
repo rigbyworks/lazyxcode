@@ -117,23 +117,44 @@ import Testing
     #expect(restored.text() == log.summary().text())
 }
 
+@Test func appendReturnsEveryTimingMarkerInOrder() {
+    var output = BuildOutput()
+    let start = Date(timeIntervalSince1970: 1000)
+    output.append(Data("SwiftCompile A.swift\n".utf8), at: start)
+    let markers = output.append(Data("Ld App\nCodeSign App\n".utf8), at: start.addingTimeInterval(3))
+    let expected = """
+        [lazyxcode:step] done 3000 4 Compile sources
+        [lazyxcode:step] start 1003000 5 Link
+        [lazyxcode:step] done 0 5 Link
+        [lazyxcode:step] start 1003000 7 Sign
+
+        """
+    #expect(markers == Data(expected.utf8))
+}
+
 @Test func liveLogInsertsTimingMarkersAfterTheMatchingLineAcrossChunks() throws {
     let fixture = try TemporaryProject()
     defer { fixture.remove() }
     let url = fixture.store.logURL(id: "chunks")
     let log = try ActivityLog(url: url)
-    let data = Data("SwiftCompile A.swift\nordinary\nLd App\ntrailing".utf8)
+    let compile = Data("SwiftCompile A.swift B.swift\n".utf8)
+    let link = Data([0xFF, 0x00, 0x0A]) + Data("Ld App normal arm64\n".utf8)
+    let tail = Data("trailing partial line".utf8)
+    let data = compile + link + tail
     log.append(data.prefix(8))
     log.append(data.dropFirst(8))
-    let text = try String(contentsOf: url, encoding: .utf8)
-    #expect(text == log.snapshot().text)
-    let lines = text.components(separatedBy: "\n")
-    #expect(lines.count == 7)
-    #expect(
-        lines.map { $0.components(separatedBy: " ").prefix(2).joined(separator: " ") } == [
-            "SwiftCompile A.swift", "[lazyxcode:step] start", "ordinary", "Ld App", "[lazyxcode:step] done",
-            "[lazyxcode:step] start", "trailing",
-        ])
+
+    // Both phases start in the second chunk, so only the shared timestamp varies.
+    let text = log.snapshot().text
+    let time = try #require(text.firstMatch(of: /start ([0-9]+) 4 Compile sources/)?.1)
+    var expected = compile
+    expected.append(contentsOf: "[lazyxcode:step] start \(time) 4 Compile sources\n".utf8)
+    expected.append(link)
+    expected.append(contentsOf: "[lazyxcode:step] done 0 4 Compile sources\n".utf8)
+    expected.append(contentsOf: "[lazyxcode:step] start \(time) 5 Link\n".utf8)
+    expected.append(tail)
+    #expect(try Data(contentsOf: url) == expected)
+    #expect(text == String(decoding: expected, as: UTF8.self))
 }
 
 @Test func timingAccumulatesRepeatedPhasesAndStopsDuringTests() {
