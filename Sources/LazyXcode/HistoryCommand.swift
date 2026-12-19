@@ -23,8 +23,8 @@ enum HistoryCommand {
                     "  --id <id>               Show this activity. A unique start of the ID is enough.",
                     "  --json                  Print one JSON document, in the format of lazyxcode build --json",
                     "",
-                    "While an activity is still in progress, its status is its current phase, such as building.",
-                    "Its exitCode in JSON means something only once it has finished.",
+                    "While an activity is still in progress, its JSON status is running, phase is its current",
+                    "phase, such as building, and exitCode is null.",
                     "Exit status: 0 when the activity is found, whatever its result, 1 when none matches,",
                     "2 usage error.",
                 ]
@@ -50,7 +50,10 @@ enum HistoryCommand {
                     "",
                     "  --lines <n>         Print the last n lines. The default is 100.",
                     "  --follow, -f        Print the last lines of the running app, then stream its output",
-                    "                      until the app exits. Waits while the run is still building.",
+                    "                      until the app exits. Waits while the run is still building. With",
+                    "                      no run in progress, waits up to 15 seconds for one to start, as",
+                    "                      after lazyxcode run &. A run that starts in those 15 seconds takes",
+                    "                      over.",
                     "  --unified           With --follow, stream the running app's os_log and Logger messages",
                     "                      instead, from when the command starts until the app exits.",
                     "                      Simulators and the Mac only.",
@@ -162,7 +165,8 @@ enum HistoryCommand {
     static func run(
         _ name: Name, _ arguments: [String], directory: URL, client: XcodeClient = XcodeClient(),
         stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
-        output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200)
+        output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200),
+        startTimeout: Duration = .seconds(15)
     ) async -> Int32 {
         let options: Options
         do { options = try parse(name, arguments) } catch {
@@ -175,14 +179,18 @@ enum HistoryCommand {
         }
         return await run(
             name, options, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot,
-            output: output, pollInterval: pollInterval)
+            output: output, pollInterval: pollInterval, startTimeout: startTimeout)
     }
 
     /// Runs parsed options, as the command line and the MCP server do, and returns the exit status.
+    ///
+    /// - Parameter startTimeout: How long `logs --follow` waits for a run that has just been started, such as by
+    ///   `lazyxcode run &`, to appear in the history.
     static func run(
         _ name: Name, _ options: Options, directory: URL, client: XcodeClient = XcodeClient(),
         stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
-        output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200)
+        output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200),
+        startTimeout: Duration = .seconds(15)
     ) async -> Int32 {
         func fail(_ error: any Error, status: Int32) -> Int32 {
             if options.json {
@@ -215,7 +223,16 @@ enum HistoryCommand {
                 output.standard(options.json ? activitiesJSON(project: container.path, listings) : table(listings))
                 return 0
             case .logs:
-                return try await logs(history, options: options, output: output, pollInterval: pollInterval)
+                if options.unified {
+                    return try await followUnified(
+                        history, runs: try history.activities().filter { $0.operation == .run }, options: options,
+                        output: output, interval: pollInterval)
+                }
+                return options.follow
+                    ? try await follow(
+                        history, options: options, output: output, pollInterval: pollInterval,
+                        startTimeout: startTimeout)
+                    : try logs(history, options: options, output: output)
             }
         } catch let error as ActivityUsageError {
             return fail(error, status: 2)
@@ -228,44 +245,107 @@ enum HistoryCommand {
         }
     }
 
-    private static func logs(
-        _ history: ActivityHistory, options: Options, output: ActivityCommand.Output, pollInterval: Duration
+    /// `logs --follow`: the run that is in progress, or one that starts within `startTimeout`.
+    ///
+    /// A run started just before this command, such as by `lazyxcode run &`, may not be in the history yet, and
+    /// starting it may end the run that had the same app. So until `startTimeout` after the command started, a run
+    /// that starts takes over from the one being followed, and when the followed run ends, this waits a few seconds
+    /// for one to replace it. It never picks a run that had already finished when the command started.
+    private static func follow(
+        _ history: ActivityHistory, options: Options, output: ActivityCommand.Output, pollInterval: Duration,
+        startTimeout: Duration
     ) async throws -> Int32 {
-        let runs = try history.activities().filter { $0.operation == .run }
         let project = history.store.container.name
-        if options.unified {
-            return try await followUnified(
-                history, runs: runs, options: options, output: output, interval: pollInterval)
-        }
-        if options.follow {
-            guard let run = runs.first(where: \.phase.active) else {
-                throw ActivityNotFound(
-                    "No app is running for \(project). Start one with lazyxcode run or in lazyxcode.")
+        let clock = ContinuousClock()
+        let deadline = clock.now + startTimeout
+        // Any run that isn't in the history yet started after this command did.
+        let earlier = Set(try history.activities().filter { $0.operation == .run }.map(\.id))
+        var followed: Set<String> = []
+        var last: (record: BuildRecord, started: Bool)?
+        var waitUntil = deadline
+        var waiting = false
+        // Runs the history still shows in progress just after they finished.
+        var ended: Set<String> = []
+        func newRun() throws -> BuildRecord? {
+            try history.activities().first {
+                $0.operation == .run && !earlier.contains($0.id) && !followed.contains($0.id)
             }
-            let (record, started) = try await history.follow(
+        }
+        func next() throws -> BuildRecord? {
+            if let new = try newRun() { return new }
+            // Once one run has been followed, only a run started after this command replaces it.
+            guard last == nil else { return nil }
+            for run in try history.activities() where run.operation == .run && run.phase.active {
+                if ended.contains(run.id) { continue }
+                if (try? history.hasEnded(run)) != true { return run }
+                ended.insert(run.id)
+            }
+            return nil
+        }
+        while true {
+            guard let run = try next() else {
+                if clock.now >= waitUntil {
+                    if let last { return finish(last, output: output) }
+                    throw ActivityNotFound(
+                        "No app is running for \(project). Start one with lazyxcode run or in lazyxcode.")
+                }
+                if !waiting, last == nil {
+                    waiting = true
+                    output.error("Waiting for a run to start...")
+                }
+                try await Task.sleep(for: pollInterval)
+                continue
+            }
+            if last != nil { output.error("A new run started (\(run.id.prefix(8))). Following it.") }
+            followed.insert(run.id)
+            let result = try await history.follow(
                 run, tail: options.lines, interval: pollInterval,
                 waiting: { phase in output.error("Waiting for the app to start (\(phase.rawValue))...") },
+                stop: { clock.now < deadline && (try? newRun()) != nil },
                 output: { output.console($0, false) })
-            switch (record.phase, started) {
-            case (.cancelled, _) where record.error == ProjectStore.orphanedError:
-                output.error(
-                    "The lazyxcode process running the app exited before the run finished. "
-                        + "The app may still be running, but its output is no longer recorded.")
-                return 1
-            case (.succeeded, true), (.cancelled, true):
-                output.error("App exited.")
-                return 0
-            case (_, true):
-                output.error("The app's run failed: \(firstLine(record.error) ?? record.phase.rawValue)")
-                return 1
-            default:
-                output.error(
-                    "The run ended before the app started: \(record.phase.rawValue)"
-                        + (firstLine(record.error).map { " (\($0))" } ?? "")
-                        + ". See lazyxcode last --id \(record.id).")
-                return 1
+            last = result
+            // Stopped for a newer run, or ended, maybe to make way for one that is in the history moments later.
+            guard !result.record.phase.active else { continue }
+            guard result.record.error != ProjectStore.orphanedError, clock.now < deadline else {
+                return finish(result, output: output)
             }
+            waitUntil = min(deadline, clock.now + .seconds(3))
         }
+    }
+
+    private static func finish(_ result: (record: BuildRecord, started: Bool), output: ActivityCommand.Output)
+        -> Int32
+    {
+        let record = result.record
+        switch (record.phase, result.started) {
+        case (.cancelled, _) where record.error == ProjectStore.orphanedError:
+            output.error(
+                "The lazyxcode process running the app exited before the run finished. "
+                    + "The app may still be running, but its output is no longer recorded.")
+            return 1
+        case (.cancelled, true) where record.error == MacAppLeftOpen.message:
+            output.error("Stopped recording the app's output. The app is still open.")
+            return 0
+        case (.succeeded, true), (.cancelled, true):
+            output.error("App exited.")
+            return 0
+        case (_, true):
+            output.error("The app's run failed: \(firstLine(record.error) ?? record.phase.rawValue)")
+            return 1
+        default:
+            output.error(
+                "The run ended before the app started: \(record.phase.rawValue)"
+                    + (firstLine(record.error).map { " (\($0))" } ?? "")
+                    + ". See lazyxcode last --id \(record.id).")
+            return 1
+        }
+    }
+
+    private static func logs(_ history: ActivityHistory, options: Options, output: ActivityCommand.Output) throws
+        -> Int32
+    {
+        let runs = try history.activities().filter { $0.operation == .run }
+        let project = history.store.container.name
         guard !runs.isEmpty else {
             throw ActivityNotFound("No app has run for \(project) yet. Start one with lazyxcode run or in lazyxcode.")
         }
@@ -392,7 +472,7 @@ enum HistoryCommand {
             [["ID", "KIND", "STATUS", "SCHEME", "DESTINATION", "STARTED", "DURATION"]]
             + listings.map {
                 [
-                    String($0.id.prefix(8)), $0.operation.rawValue, $0.status.rawValue, $0.scheme,
+                    String($0.id.prefix(8)), $0.operation.rawValue, ($0.phase ?? $0.status).rawValue, $0.scheme,
                     $0.destination.os.isEmpty ? $0.destination.name : "\($0.destination.name) (\($0.destination.os))",
                     timestamp($0.startedAt), BuildOutput.duration($0.durationSeconds),
                 ]

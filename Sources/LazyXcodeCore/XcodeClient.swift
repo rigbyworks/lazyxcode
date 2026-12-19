@@ -261,10 +261,15 @@ public struct XcodeClient: Sendable {
             : ["devicectl", "device", "install", "app", "--device", destination.id, product.appPath]
         try await runner.run("xcrun", arguments)
     }
-    /// Launches the app and returns when it exits. With a `console` observer, a Mac app runs attached so its
-    /// output streams and cancelling quits it. Otherwise it opens on its own and this returns at once.
+    /// Launches the app and returns when it exits, with its output in the log. With a `console` observer, a Mac app
+    /// runs attached so cancelling quits it. Otherwise it opens on its own as usual, and cancelling stops only the
+    /// recording of its output.
+    ///
+    /// - Parameter onOpen: Called once a Mac app that opens on its own has started, so it no longer needs its
+    ///   DerivedData.
     public func launch(
-        _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil
+        _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil,
+        onOpen: (@Sendable () -> Void)? = nil, pollInterval: Duration = .milliseconds(200)
     ) async throws {
         let output: @Sendable (Data) -> Void = { data in
             log.append(data)
@@ -272,9 +277,11 @@ public struct XcodeClient: Sendable {
         }
         if destination.isMac {
             if console != nil, let executable = Self.macExecutable(product.appPath) {
+                // A copy that an earlier run opened on its own would run beside this one.
+                await Self.quit(product.appPath)
                 try await runner.run(executable, [], output: output)
             } else {
-                try await runner.run("open", [product.appPath])
+                try await open(product.appPath, output: output, onOpen: onOpen, pollInterval: pollInterval)
             }
             return
         }
@@ -293,6 +300,65 @@ public struct XcodeClient: Sendable {
         guard destination.isSimulator else { return }
         try await runner.run("xcrun", ["simctl", "terminate", destination.id, product.bundleID])
     }
+    /// Opens a Mac app the way Finder does, with its stdout and stderr in a file that is read into `output` until
+    /// the app exits.
+    private func open(
+        _ appPath: String, output: @escaping @Sendable (Data) -> Void, onOpen: (@Sendable () -> Void)?,
+        pollInterval: Duration
+    ) async throws {
+        // `open` only brings forward a copy that is already running, such as one a previous run left open. That
+        // copy is the previous build, and its output goes elsewhere.
+        await Self.quit(appPath)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "lazyxcode-app-\(UUID().uuidString).log")
+        guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        else { throw AppError("Could not create a file for the app's output") }
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try FileHandle(forReadingFrom: file)
+        defer { try? reader.close() }
+        func drain() {
+            if let data = try? reader.readToEnd(), !data.isEmpty { output(data) }
+        }
+        // Also when cancelled, so output written until then is kept.
+        defer { drain() }
+        // `open` appends both streams to the file, and returns once the app is running. Without NSUnbufferedIO,
+        // `print` output written to a file arrives only when the app quits.
+        try await runner.run(
+            "open", ["--env", "NSUnbufferedIO=YES", "--stdout", file.path, "--stderr", file.path, appPath])
+        onOpen?()
+        try await MacAppLeftOpen.whenCancelled {
+            // The app's process is listed by the time `open` returns. If it isn't, look a little longer in case,
+            // then count the app as quit, as one that crashed on launch has.
+            var app = RunningProcesses.inside(appPath)
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(2)
+            while app.isEmpty, clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                app = RunningProcesses.inside(appPath)
+            }
+            while app.contains(where: RunningProcesses.isAlive) {
+                try await Task.sleep(for: pollInterval)
+                drain()
+            }
+        }
+    }
+
+    /// Quits the copies of a Mac app that are running from `appPath`: SIGTERM, then SIGKILL after 3 seconds. Waits
+    /// up to 5 seconds for them to exit.
+    static func quit(_ appPath: String) async {
+        let copies = RunningProcesses.inside(appPath)
+        guard !copies.isEmpty else { return }
+        func remaining() -> [pid_t] { copies.filter(RunningProcesses.isAlive) }
+        for pid in copies { kill(pid, SIGTERM) }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        // Cancelling the run stops the wait, not the quitting.
+        func pause() async -> Bool { (try? await Task.sleep(for: .milliseconds(50))) != nil }
+        while !remaining().isEmpty, clock.now < deadline { guard await pause() else { return } }
+        for pid in remaining() { kill(pid, SIGKILL) }
+        while !remaining().isEmpty, clock.now < deadline + .seconds(2) { guard await pause() else { return } }
+    }
+
     /// The executable inside a macOS app bundle. iOS apps running on a Mac have no Contents folder and open instead.
     static func macExecutable(_ appPath: String) -> String? {
         let contents = URL(fileURLWithPath: appPath).appendingPathComponent("Contents")
@@ -302,5 +368,16 @@ public struct XcodeClient: Sendable {
         else { return nil }
         let executable = contents.appendingPathComponent("MacOS/\(name)").path
         return FileManager.default.isExecutableFile(atPath: executable) ? executable : nil
+    }
+}
+
+/// A run of a Mac app that opened on its own was stopped. Stopping it ends the recording of the app's output, and
+/// the app stays open.
+public struct MacAppLeftOpen: LocalizedError {
+    public static let message = "Stopped recording the app's output. The app is still open."
+    public var errorDescription: String? { Self.message }
+
+    static func whenCancelled(_ body: () async throws -> Void) async throws {
+        do { try await body() } catch is CancellationError { throw MacAppLeftOpen() }
     }
 }

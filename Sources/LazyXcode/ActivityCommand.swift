@@ -146,7 +146,8 @@ enum ActivityCommand {
         func finished(_ report: ActivityReport) -> Int32 {
             let launched = report.appLaunched == true
             output.standard(json ? report.json : (launched ? "\n" : "") + report.conciseText(includeBuild: !launched))
-            return report.exitCode
+            // The report of an activity that has finished always has an exit code.
+            return report.exitCode ?? 1
         }
         func failed(_ failure: ActivityFailure) -> Int32 {
             if json {

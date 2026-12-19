@@ -100,6 +100,44 @@ import Testing
     #expect(report(.cancelled, operation: .run, launched: true).exitCode == 0)
     #expect(report(.cancelled, operation: .run, launched: true).conciseText().contains("App stopped after 3"))
     #expect(report(.succeeded).appLaunched == nil)
+    #expect(report(.succeeded).phase == nil)
+}
+
+@Test func reportsOfActivitiesInProgressHaveNoExitCode() throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    var record = fixture.record()
+    for phase in [Phase.queued, .building, .testing, .booting, .installing, .launching, .running] {
+        record.phase = phase
+        let report = ActivityReport(record: record, summary: BuildOutput())
+        #expect(report.status == .running)
+        #expect(report.phase == phase)
+        #expect(report.exitCode == nil)
+        #expect(report.conciseText().contains("Build still in progress (\(phase.rawValue)) after"))
+        // Scripts can tell "not finished" from a missing field.
+        let json = try JSONValue.decode(Data(report.json.utf8))
+        #expect(json.object["exitCode"] == .some(.null))
+        #expect(json["status"] == "running")
+        #expect(json["phase"].string == phase.rawValue)
+        #expect(ActivityListing(record).status == .running && ActivityListing(record).phase == phase)
+    }
+    // Reports cross the control socket as JSON, with or without an exit code.
+    record.phase = .building
+    let running = ActivityReport(record: record, summary: BuildOutput())
+    let decoded = try JSONDecoder.iso8601.decode(ActivityReport.self, from: Data(running.json.utf8))
+    #expect(decoded.exitCode == nil && decoded.phase == .building)
+    record.phase = .buildFailed
+    let failed = ActivityReport(record: record, summary: BuildOutput())
+    #expect(try JSONValue.decode(Data(failed.json.utf8)).object["phase"] == nil)
+    #expect(try JSONDecoder.iso8601.decode(ActivityReport.self, from: Data(failed.json.utf8)).exitCode == 1)
+}
+
+extension JSONDecoder {
+    fileprivate static var iso8601: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
 }
 
 @Test func reportErrorsDropXcodebuildOutputThatDiagnosticsExplain() {

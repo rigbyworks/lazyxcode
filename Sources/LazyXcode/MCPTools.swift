@@ -116,7 +116,8 @@ enum MCPTools {
             description:
                 "The latest build, run, or test of the project, whether lazyxcode, the command line, or this server "
                 + "ran it, like `lazyxcode last --json`. Same document as build, run, and test return. While one is "
-                + "still in progress, status is its current phase, such as building.",
+                + "still in progress, status is running, phase is its current phase, such as building, and exitCode is "
+                + "null.",
             inputSchema: schema(properties), readOnly: true
         ) { arguments, _ in
             var options = HistoryCommand.Options(json: true)

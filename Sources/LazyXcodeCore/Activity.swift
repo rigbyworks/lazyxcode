@@ -266,9 +266,13 @@ public struct ActivityReport: Codable, Sendable {
 
     public var id: String
     public var operation: Operation
-    /// The activity's final phase, such as `succeeded`, `build_failed`, `test_failed`, `run_failed`, or `cancelled`.
+    /// The activity's final phase, such as `succeeded`, `build_failed`, `test_failed`, `run_failed`, or `cancelled`,
+    /// or `running` while it is still in progress.
     public var status: Phase
-    public var exitCode: Int32
+    /// While the activity is in progress, its current phase, such as `building` or `running`. Nil once it finishes.
+    public var phase: Phase?
+    /// The exit status of the command that ran the activity. Null while the activity is in progress.
+    @ExplicitNull public var exitCode: Int32?
     public var project: String
     public var scheme: String
     public var destination: Target
@@ -288,7 +292,8 @@ public struct ActivityReport: Codable, Sendable {
     public init(record: BuildRecord, summary: BuildOutput, tests: [TestCase]? = nil, appLaunched: Bool = false) {
         id = record.id
         operation = record.operation ?? .build
-        status = record.phase
+        status = record.phase.active ? .running : record.phase
+        phase = record.phase.active ? record.phase : nil
         project = record.container.path
         scheme = record.scheme
         destination = Target(
@@ -327,6 +332,7 @@ public struct ActivityReport: Codable, Sendable {
             switch record.phase {
             case .succeeded: 0
             case .cancelled: appLaunched ? 0 : 130
+            case let phase where phase.active: nil
             default: 1
             }
     }
@@ -399,17 +405,40 @@ public struct ActivityReport: Codable, Sendable {
                 ": \(counts.passed) passed, \(counts.failed) failed"
                     + (counts.skipped > 0 ? ", \(counts.skipped) skipped" : "")
             } ?? ""
+        if let phase { return "\(noun) still in progress (\(phase.rawValue)) after \(time)" }
         switch status {
         case .succeeded: return "\(noun) succeeded in \(time)\(counts)"
         case .buildFailed: return "Build failed in \(time)"
         case .testFailed: return "Tests failed in \(time)\(counts)"
         case .runFailed: return "Run failed in \(time)"
+        case .cancelled where appLaunched == true && error == MacAppLeftOpen.message:
+            return "Stopped recording the app after \(time). It is still open."
         case .cancelled: return appLaunched == true ? "App stopped after \(time)" : "\(noun) cancelled after \(time)"
-        default:
-            return status.active
-                ? "\(noun) still in progress (\(status.rawValue)) after \(time)"
-                : "\(noun) \(status.rawValue) after \(time)"
+        default: return "\(noun) \(status.rawValue) after \(time)"
         }
+    }
+}
+
+/// Encodes nil as an explicit `null`, where a plain optional would leave the key out, so readers of a JSON document
+/// can tell "not yet known" from a missing field.
+@propertyWrapper
+public struct ExplicitNull<Value: Codable & Sendable>: Codable, Sendable {
+    public var wrappedValue: Value?
+    public init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        wrappedValue = container.decodeNil() ? nil : try container.decode(Value.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let wrappedValue { try container.encode(wrappedValue) } else { try container.encodeNil() }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// A missing key decodes as nil, like a plain optional.
+    public func decode<Value>(_ type: ExplicitNull<Value>.Type, forKey key: Key) throws -> ExplicitNull<Value> {
+        try decodeIfPresent(type, forKey: key) ?? ExplicitNull(wrappedValue: nil)
     }
 }
 
