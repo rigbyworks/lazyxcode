@@ -200,9 +200,12 @@ extension WorkspaceModel {
             hints = deviceShortcuts
         } else if pane == 2 {
             hints =
-                detailText == nil
-                ? ["[v] \((cloudMode ? cloudRaw : raw) ? "Summary" : "Raw")", "[G] Follow", "[y] Copy", "[j/k] Scroll"]
-                : ["[Esc] Back", "[Enter] Actions", "[y] Copy"]
+                detailText != nil
+                ? ["[Esc] Back", "[Enter] Actions", "[y] Copy"]
+                : showingUnifiedLog
+                    ? ["[f] Filters", "[u] Output", "[G] Follow", "[y] Copy"]
+                    : ["[v] \((cloudMode ? cloudRaw : raw) ? "Summary" : "Raw")"] + (cloudMode ? [] : ["[u] Log"])
+                        + ["[G] Follow", "[y] Copy", "[j/k] Scroll"]
         } else if pane == 1 {
             hints =
                 cloudMode

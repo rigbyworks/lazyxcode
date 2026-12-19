@@ -13,6 +13,7 @@ cd "$work_dir"
 "$executable" test --help | grep -q -- '--only <test>'
 "$executable" --help | grep -q 'lazyxcode last'
 "$executable" logs --help | grep -q -- '--follow'
+"$executable" logs --help | grep -q -- '--unified'
 "$executable" --help | grep -q 'lazyxcode mcp'
 "$executable" destinations --help | grep -q -- '--scheme <name>'
 "$executable" mcp --help | grep -q 'claude mcp add lazyxcode'
