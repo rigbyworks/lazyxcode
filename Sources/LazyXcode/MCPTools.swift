@@ -351,7 +351,7 @@ enum MCPTools {
         func text() -> String? {
             let (data, dropped) = state.withLock { ($0.data, $0.dropped) }
             var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-                .map(String.init)
+                .map { $0.hasSuffix("\r") ? String($0.dropLast()) : String($0) }
             if lines.last == "" { lines.removeLast() }
             // The oldest kept line was probably cut.
             if dropped, lines.count > 1 { lines.removeFirst() }
