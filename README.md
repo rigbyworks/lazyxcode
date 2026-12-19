@@ -70,8 +70,8 @@ Apps that log with `Logger` or `os_log` print nothing to the console, so those m
 - Each line shows the time, level, `[subsystem:category]`, and message. Errors appear in the terminal theme's warning color and faults in its error color. Debug messages are dimmed.
 - Press `f` for filters: a minimum level (debug, info, default, error, or fault), one subsystem, and one category. Subsystems and categories are offered from the messages received so far. lazyxcode saves the filters for each project.
 - The log streams from when you open the view until the app exits, through `log stream`, run with `xcrun simctl spawn` on a simulator. While the view is closed, nothing streams. To capture every message from launch, turn on **Stream every run of this project** in the filters. lazyxcode then streams each run's unified log while its app runs, whether the view is open or not.
-- The view keeps the newest 5,000 messages of each run, and the messages of the last few runs after their apps exit.
-- On a Mac, a run that lazyxcode opens ends at once, but the unified log streams until the app quits.
+- The view shows the newest 2,000 messages that match the filters. It keeps the newest 5,000 messages of each run, so a wider filter can bring back older ones, and it keeps the messages of the last few runs after their apps exit.
+- On a Mac, a run that lazyxcode opens ends at once, but the unified log streams until the app quits. It shows only the app that the run built, not another copy of it, such as a release build in /Applications.
 - Physical devices don't have a unified log view. Their app console output still appears in the output. Use Console.app to read a device's unified log.
 
 ### Build, run, and test from a shell

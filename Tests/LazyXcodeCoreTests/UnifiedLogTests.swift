@@ -105,28 +105,48 @@ private let streamOutput = """
     #expect(UnifiedLogFilter.load(from: one) == UnifiedLogFilter())
 }
 
-@Test func streamCommandsFilterToTheAppProcess() {
+@Test func streamCommandsFilterToTheAppProcess() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
     let simulator = Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator")
     let mac = Destination(id: "MAC-1", name: "My Mac", platform: "macOS")
     let phone = Destination(id: "PHONE-1", name: "iPhone", platform: "iOS", physical: true)
-    let predicate = ["--predicate", #"process == "App""#]
-    let stream = ["stream", "--style", "ndjson", "--level", "debug"] + predicate
-    #expect(
-        XcodeClient.unifiedLogCommand(process: "App", on: simulator)! == (
-            "xcrun", ["simctl", "spawn", "SIM-1", "log"] + stream
-        ))
-    #expect(XcodeClient.unifiedLogCommand(process: "App", on: mac)! == ("log", stream))
-    #expect(XcodeClient.unifiedLogCommand(process: "App", on: phone) == nil)
-    #expect(
-        XcodeClient.unifiedLogCommand(process: #"My "App"\"#, on: mac)!.arguments.last
-            == #"process == "My \"App\"\\""#)
+    let app = Product(appPath: "/missing/App.app", bundleID: "com.example.app")
+    let stream = ["stream", "--style", "ndjson", "--level", "debug", "--predicate", #"process == "App""#]
+    let simulatorCommand = try #require(XcodeClient.unifiedLogCommand(app, on: simulator))
+    #expect(simulatorCommand.executable == "xcrun")
+    #expect(simulatorCommand.arguments == ["simctl", "spawn", "SIM-1", "log"] + stream)
+    // An iOS app on the Mac has no Contents folder, so it is matched by name.
+    let macCommand = try #require(XcodeClient.unifiedLogCommand(app, on: mac))
+    #expect(macCommand.executable == "log")
+    #expect(macCommand.arguments == stream)
+    #expect(XcodeClient.unifiedLogCommand(app, on: phone) == nil)
+    let quoted = Product(appPath: #"/missing/My "App"\.app"#, bundleID: "a")
+    #expect(XcodeClient.unifiedLogCommand(quoted, on: mac)?.arguments.last == #"process == "My \"App\"\\""#)
+    // A macOS app is matched by its executable's real path, so another copy of the app stays out.
+    let link = root.appendingPathComponent("link")
+    let bundle = root.appendingPathComponent("real/Desk.app")
+    try FileManager.default.createDirectory(
+        at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("real"))
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Desk"], format: .xml, options: 0)
+        .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+    FileManager.default.createFile(
+        atPath: bundle.appendingPathComponent("Contents/MacOS/Desk").path, contents: Data(),
+        attributes: [.posixPermissions: 0o755])
+    let desk = Product(appPath: link.appendingPathComponent("Desk.app").path, bundleID: "b")
+    // The temporary directory is under /var, a link to /private/var, which the kernel reports.
+    let temporary = root.path.hasPrefix("/var/") ? "/private" + root.path : root.path
+    let real = temporary + "/real/Desk.app/Contents/MacOS/Desk"
+    #expect(XcodeClient.unifiedLogCommand(desk, on: mac)?.arguments.last == "processImagePath == \"\(real)\"")
+    #expect(!XcodeClient.appProcessRunning(desk))
 }
 
 @Test func streamingAPhysicalDeviceExplainsWhyNot() async {
     let client = XcodeClient(runner: CommandRunner())
     let phone = Destination(id: "PHONE-1", name: "iPhone", platform: "iOS", physical: true)
     await #expect(throws: AppError.self) {
-        try await client.streamUnifiedLog(process: "App", on: phone) { _ in }
+        try await client.streamUnifiedLog(Product(appPath: "/missing/App.app", bundleID: "a"), on: phone) { _ in }
     }
     #expect(XcodeClient.deviceUnifiedLogMessage.contains("aren't available for physical devices"))
 }
@@ -148,10 +168,10 @@ private let streamOutput = """
     #expect(XcodeClient.processName(Product(appPath: "/missing/Other App.app", bundleID: "c")) == "Other App")
 }
 
-@Test func processRunningFindsThisProcess() {
-    let name = URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0]).lastPathComponent
-    #expect(XcodeClient.processRunning(named: name))
-    #expect(!XcodeClient.processRunning(named: "no-such-process-\(UUID().uuidString)"))
+@Test func runningExecutablesIncludeThisProcess() throws {
+    let path = try #require(Bundle.main.executablePath)
+    #expect(XcodeClient.runningExecutables().contains(XcodeClient.resolvedPath(path)))
+    #expect(!XcodeClient.appProcessRunning(Product(appPath: "/missing/NoSuch\(UUID().uuidString).app", bundleID: "a")))
 }
 
 @Test func bufferKeepsTheNewestEntries() {
@@ -190,7 +210,13 @@ private let streamOutput = """
     #expect(UnifiedLogWatch.appAlive(running, runs: [running]))
     let finished = run(simulator, .succeeded)
     #expect(!UnifiedLogWatch.appAlive(finished, runs: [finished]))
-    // A Mac app opened on its own counts while its process runs.
-    let opened = run(mac, .succeeded)
+    // A Mac app opened on its own counts while its process runs, and for a moment after `open` returns.
+    var opened = run(mac, .succeeded)
+    opened.finishedAt = Date()
+    #expect(UnifiedLogWatch.appAlive(opened, runs: [opened]))
+    #expect(!UnifiedLogWatch.appAlive(opened, runs: [opened], now: Date().addingTimeInterval(4)))
+    // Only the latest Mac run counts.
+    #expect(!UnifiedLogWatch.appAlive(opened, runs: [run(mac, .succeeded), opened]))
+    opened.phase = .runFailed
     #expect(!UnifiedLogWatch.appAlive(opened, runs: [opened]))
 }

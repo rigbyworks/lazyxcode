@@ -542,9 +542,10 @@ private struct OutputPane: View {
             title: "[3] Output · " + label, caption: state + " · " + position,
             focused: model.pane == 2, width: width, height: height
         ) {
-            ForEach(Array(lines.enumerated().dropFirst(offset).prefix(count)), id: \.offset) { _, line in
+            ForEach(Array(lines.enumerated().dropFirst(offset).prefix(count)), id: \.offset) { index, line in
                 Text(line.text.isEmpty ? " " : line.text)
-                    .foregroundStyle(unified ? unifiedLogStyle(line.source) : outputStyle(line.source)).lineLimit(1)
+                    .foregroundStyle(unified ? unifiedLogStyle(at: index, in: lines) : outputStyle(line.source))
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -679,7 +680,8 @@ extension WorkspaceModel {
             },
             MenuItem("Unified log filters") {
                 if !self.showingUnifiedLog { self.toggleUnifiedLog() }
-                self.openUnifiedLogFilters()
+                // Cloud mode has no unified log.
+                if self.showingUnifiedLog { self.openUnifiedLogFilters() } else { self.closeMenu() }
             },
             MenuItem("Copy displayed output") {
                 self.closeMenu()

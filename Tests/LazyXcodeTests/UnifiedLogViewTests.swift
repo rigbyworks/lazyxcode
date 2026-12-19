@@ -233,3 +233,63 @@ import Testing
         WorkspaceModel.unifiedLogText(record: build, session: nil, filter: UnifiedLogFilter(), streaming: false)
             .contains("Select a run in Activity"))
 }
+
+@Test(arguments: [false, true])
+@MainActor func logsFollowUnifiedFailsWhenTheRunFailsOrItsProcessDies(orphaned: Bool) async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    var record = BuildRecord(
+        container: try fixture.container, scheme: "App",
+        destination: Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator"),
+        operation: .run, derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: "RUN").path)
+    record.id = "RUN"
+    record.phase = .running
+    record.product = Product(appPath: "/build/App.app", bundleID: "com.example.app")
+    _ = try ActivityLog(url: store.logURL(id: "RUN"))
+    try store.save([record])
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow", "--unified"], captured: captured) }
+    try await wait { captured.standard.withLock { $0.contains("Request failed") } }
+    if orphaned {
+        record.processID = 0
+    } else {
+        record.phase = .runFailed
+        record.error = "The app crashed"
+        record.finishedAt = Date()
+    }
+    try store.save([record])
+    let result = await follow.value
+    #expect(result.status == 1)
+    #expect(
+        result.errors.contains(
+            orphaned ? "exited before the run finished" : "The app's run failed: The app crashed"))
+    #expect(!result.errors.contains("App exited."))
+    try await wait { await fixture.xcode.logStreamsRunning == 0 }
+}
+
+@Test func continuationLinesOfAMultilineMessageKeepItsStyle() {
+    let entry = UnifiedLogEntry(
+        timestamp: "2026-12-19 02:01:17.500000-0600", level: .fault, subsystem: "a", category: "b",
+        message: "Crash\nframe 1\nframe 2")
+    let lines = OutputFormatter.wrappedLines("UNIFIED LOG · App\n\n" + entry.line + "\nnext", width: 30)
+    let styles = lines.indices.map { unifiedLogStyle(at: $0, in: lines) }
+    #expect(styles.first == .info)
+    #expect(lines.filter { $0.source.contains("frame") }.count == 2)
+    for (line, style) in zip(lines, styles) where line.source.contains("frame") || line.source.contains("Crash") {
+        #expect(style == .danger)
+    }
+    #expect(styles.last == .foreground)
+}
+
+@Test @MainActor func unifiedLogFiltersAreUnavailableInCloudMode() {
+    let model = WorkspaceModel(containers: [
+        Container(kind: .project, name: "Example.xcodeproj", path: "/Example.xcodeproj")
+    ])
+    model.cloudMode = true
+    model.actionMenu()
+    model.menu?.items.first { $0.title == "Unified log filters" }?.action()
+    #expect(model.menu == nil)
+    #expect(!model.showingUnifiedLog)
+    #expect(WorkspaceView(model: model, live: false).handle(KeyPress(.character("f"))) == .ignored)
+}

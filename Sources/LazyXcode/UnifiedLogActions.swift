@@ -7,6 +7,7 @@ import SwiftTUI
 @MainActor
 final class UnifiedLogSession {
     let recordID: String
+    let product: Product
     let process: String
     let createdAt = Date()
     let buffer = UnifiedLogBuffer()
@@ -18,9 +19,10 @@ final class UnifiedLogSession {
     var stopAt: Date?
     var live: Bool { task != nil }
 
-    init(recordID: String, process: String) {
+    init(recordID: String, product: Product) {
         self.recordID = recordID
-        self.process = process
+        self.product = product
+        process = XcodeClient.processName(product)
     }
 
     func start(client: XcodeClient, destination: Destination) {
@@ -29,11 +31,11 @@ final class UnifiedLogSession {
         let token = UUID()
         self.token = token
         let buffer = buffer
-        let process = process
+        let product = product
         task = Task { [weak self] in
             var failure: String?
             do {
-                try await client.streamUnifiedLog(process: process, on: destination) { buffer.append($0) }
+                try await client.streamUnifiedLog(product, on: destination) { buffer.append($0) }
                 failure = "log stream exited"
             } catch is CancellationError {
             } catch { failure = error.localizedDescription }
@@ -109,7 +111,7 @@ extension WorkspaceModel {
             wanted.insert(run.id)
             let session =
                 unifiedSessions[run.id]
-                ?? UnifiedLogSession(recordID: run.id, process: XcodeClient.processName(product))
+                ?? UnifiedLogSession(recordID: run.id, product: product)
             unifiedSessions[run.id] = session
             session.stopAt = nil
             session.start(client: client, destination: run.simulator)
@@ -147,14 +149,12 @@ extension WorkspaceModel {
         for session in sessions { await session.finish() }
     }
 
-    /// Whether the Mac app that a finished run opened on its own still runs. An app that has exited can't come back
-    /// under the same run, so once it is gone it is never checked again.
+    /// Whether the Mac app that a finished run opened on its own still runs, checked at most once a second. An app
+    /// that has exited can't come back under the same run, so once it is gone it is never checked again.
     private func macAppRunning(_ run: BuildRecord, runs: [BuildRecord], now: Date) -> Bool {
         guard run.simulator.isMac, run.phase == .succeeded else { return false }
-        if let check = macAppChecks[run.id] {
-            // `open` can return before the app's process appears.
-            let settled = check.at.timeIntervalSince(run.finishedAt ?? .distantPast) > 5
-            if !check.running && settled || now.timeIntervalSince(check.at) < 1 { return check.running }
+        if let check = macAppChecks[run.id], !check.running || now.timeIntervalSince(check.at) < 1 {
+            return check.running
         }
         let running = UnifiedLogWatch.appAlive(run, runs: runs)
         macAppChecks[run.id] = (now, running)
@@ -294,6 +294,14 @@ extension WorkspaceModel {
         }
         updateUnifiedLogs(now: Date())
     }
+}
+
+/// The style of row `index` of the unified log. Continuation lines of a multiline message take the style of the
+/// message's first line.
+func unifiedLogStyle(at index: Int, in lines: [OutputLine]) -> SemanticShapeStyle {
+    var index = index
+    while index > 0, lines[index].source.hasPrefix(UnifiedLogEntry.continuationIndent) { index -= 1 }
+    return unifiedLogStyle(lines[index].source)
 }
 
 /// Errors and faults stand out; debug messages recede.

@@ -60,9 +60,13 @@ public struct UnifiedLogEntry: Equatable, Sendable {
         if !subsystem.isEmpty || !category.isEmpty {
             text += "[" + subsystem + (category.isEmpty ? "" : ":" + category) + "] "
         }
-        let indent = "\n" + String(repeating: " ", count: 21)
-        return text + message.trimmingCharacters(in: .newlines).replacingOccurrences(of: "\n", with: indent)
+        return text
+            + message.trimmingCharacters(in: .newlines).replacingOccurrences(
+                of: "\n", with: "\n" + Self.continuationIndent)
     }
+
+    /// What each continuation line of a multiline message in `line` starts with.
+    public static let continuationIndent = String(repeating: " ", count: 21)
 
     /// The level a `line` starts with, for styling it.
     public static func level(ofLine line: String) -> UnifiedLogLevel? {
@@ -177,25 +181,33 @@ extension XcodeClient {
         return app.deletingPathExtension().lastPathComponent
     }
 
-    /// The `log stream` command for the app's process on `destination`, run through `simctl spawn` on a simulator.
-    /// Nil for a physical device.
-    public static func unifiedLogCommand(process: String, on destination: Destination) -> (
+    /// The `log stream` command for the app on `destination`, run through `simctl spawn` on a simulator. Nil for a
+    /// physical device. A macOS app is matched by its executable's path, so another copy of it, such as a release
+    /// build in /Applications, stays out. Elsewhere the app is matched by its process name.
+    public static func unifiedLogCommand(_ product: Product, on destination: Destination) -> (
         executable: String, arguments: [String]
     )? {
-        let quoted = process.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        func quoted(_ text: String) -> String {
+            "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        let predicate =
+            destination.isMac
+            ? macExecutable(product.appPath).map { "processImagePath == " + quoted(resolvedPath($0)) }
+            : nil
         let stream = [
-            "log", "stream", "--style", "ndjson", "--level", "debug", "--predicate", "process == \"\(quoted)\"",
+            "log", "stream", "--style", "ndjson", "--level", "debug", "--predicate",
+            predicate ?? "process == " + quoted(processName(product)),
         ]
         if destination.isMac { return ("log", Array(stream.dropFirst())) }
         if destination.isSimulator { return ("xcrun", ["simctl", "spawn", destination.id] + stream) }
         return nil
     }
 
-    /// Streams the unified log of `process` on `destination` until the calling task is cancelled.
+    /// Streams the unified log of the app on `destination` until the calling task is cancelled.
     public func streamUnifiedLog(
-        process: String, on destination: Destination, entries: @escaping @Sendable ([UnifiedLogEntry]) -> Void
+        _ product: Product, on destination: Destination, entries: @escaping @Sendable ([UnifiedLogEntry]) -> Void
     ) async throws {
-        guard let command = Self.unifiedLogCommand(process: process, on: destination) else {
+        guard let command = Self.unifiedLogCommand(product, on: destination) else {
             throw AppError(Self.deviceUnifiedLogMessage)
         }
         let reader = Mutex(UnifiedLogReader())
@@ -205,25 +217,45 @@ extension XcodeClient {
         }
     }
 
-    /// Whether a process named `name` runs on this Mac, such as an app that lazyxcode opened on its own.
-    public static func processRunning(named name: String) -> Bool {
+    /// Whether the app runs on this Mac, such as one that lazyxcode opened on its own. A macOS app is matched by its
+    /// executable's path, and an iOS app on the Mac, which has no Contents folder, by its process name.
+    public static func appProcessRunning(_ product: Product) -> Bool {
+        let path = macExecutable(product.appPath).map(resolvedPath)
+        let name = "/" + processName(product)
+        return runningExecutables().contains { executable in
+            path.map { executable == $0 } ?? executable.hasSuffix(name)
+        }
+    }
+
+    /// The executable paths of the processes on this Mac that this user can see.
+    static func runningExecutables() -> [String] {
         let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return false }
+        guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 32)
         let found = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
-        guard found > 0 else { return false }
+        guard found > 0 else { return [] }
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        for pid in pids.prefix(Int(found)) where pid > 0 {
-            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { continue }
-            let executable = String(cString: path)
-            if executable.hasSuffix("/" + name) { return true }
+        return pids.prefix(Int(found)).compactMap { pid in
+            guard pid > 0, proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+            return String(cString: path)
         }
-        return false
+    }
+
+    /// The kernel reports executables by their real path, without the symbolic links in DerivedData's path. Unlike
+    /// `URL.resolvingSymlinksInPath`, `realpath` keeps the `/private` of a path in /tmp, as the kernel does.
+    static func resolvedPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 }
 
 /// When a run's app can be streamed and when it has exited, for the unified log view and `logs --unified`.
 public enum UnifiedLogWatch {
+    /// How long after a Mac run opens its app the app counts as running, since `open` can return before the app's
+    /// process appears.
+    public static let macLaunchGrace: TimeInterval = 3
+
     /// Whether the run has installed its app, so the app's process is about to start or has started.
     public static func installed(_ run: BuildRecord) -> Bool {
         run.product != nil && [.installing, .launching, .running].contains(run.phase)
@@ -233,11 +265,12 @@ public enum UnifiedLogWatch {
     /// it counts while its process runs and its run is the latest one on the Mac.
     ///
     /// - Parameter runs: The project's runs, newest first.
-    public static func appAlive(_ run: BuildRecord, runs: [BuildRecord]) -> Bool {
+    public static func appAlive(_ run: BuildRecord, runs: [BuildRecord], now: Date = Date()) -> Bool {
         if run.phase.active { return true }
         guard run.simulator.isMac, run.phase == .succeeded, let product = run.product,
             runs.first(where: { $0.simulator.isMac })?.id == run.id
         else { return false }
-        return XcodeClient.processRunning(named: XcodeClient.processName(product))
+        return now.timeIntervalSince(run.finishedAt ?? .distantPast) < macLaunchGrace
+            || XcodeClient.appProcessRunning(product)
     }
 }
