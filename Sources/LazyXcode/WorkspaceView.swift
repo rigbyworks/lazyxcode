@@ -204,6 +204,7 @@ struct WorkspaceView: View {
             guard model.showingUnifiedLog else { return .ignored }
             model.openUnifiedLogFilters()
         case .character("y"): model.copyOutput()
+        case .character("Y"): if !model.cloudMode { model.copyCrashReportPath() }
         case .character("["), .character("]"):
             // Raw log pages show the run's output, not its unified log.
             if model.showingUnifiedLog { model.toggleUnifiedLog() }
@@ -271,6 +272,7 @@ struct WorkspaceView: View {
           u               Unified log (os_log and Logger) of the selected run
           f               Unified log filters: level, subsystem, category
           y               Copy displayed output
+          Y               Copy the crash report path of a crashed run
           o               Open the project in Xcode
 
         Pickers
@@ -510,7 +512,7 @@ private struct ActivityPane: View {
 private func activityStyle(_ status: String) -> SemanticShapeStyle {
     switch status {
     case "OK", "PASS", "TESTS": .success
-    case "FAIL": .danger
+    case "FAIL", "CRASH": .danger
     case "STOP", "SKIP": .muted
     default: .info
     }
@@ -575,6 +577,11 @@ func outputStyle(_ line: String) -> SemanticShapeStyle {
     if line.contains("error:") || line.contains("✗") || line.contains("FAILED") || line.hasPrefix("[FAIL]") {
         return .danger
     }
+    if line == "CRASH" || line.hasPrefix("[CRASH]") || line.hasPrefix("[lazyxcode] App crashed:") {
+        return .danger
+    }
+    // The crashed app's own stack frames.
+    if line.hasPrefix("▸ ") || line.hasPrefix("  ▸ ") { return .warning }
     if line.contains("warning:") { return .warning }
     if line.contains("✓") || line.contains("SUCCEEDED") { return .success }
     if line.hasPrefix("BUILD ") || line.hasPrefix("DIAGNOSTICS") || line.hasPrefix("TEST SUITES")
@@ -707,6 +714,10 @@ extension WorkspaceModel {
             MenuItem("Copy displayed output") {
                 self.closeMenu()
                 self.copyOutput()
+            },
+            MenuItem("Copy crash report path") {
+                self.closeMenu()
+                self.copyCrashReportPath()
             },
             MenuItem("Show full status and paths") {
                 self.closeMenu()

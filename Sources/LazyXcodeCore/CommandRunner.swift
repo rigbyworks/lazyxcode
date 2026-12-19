@@ -156,9 +156,12 @@ public struct CommandRunner: CommandRunning {
                                 state.tail.starts(with: state.first)
                                     ? state.tail : state.first + Data("\n…\n".utf8) + state.tail
                             }
-                            throw AppError(
-                                "\(executable) exited \(process.terminationStatus):\n\(String(decoding: tail + stderr, as: UTF8.self))"
-                            )
+                            let output = String(decoding: tail + stderr, as: UTF8.self)
+                            if process.terminationReason == .uncaughtSignal {
+                                throw CommandSignaled(
+                                    executable: executable, signal: process.terminationStatus, output: output)
+                            }
+                            throw AppError("\(executable) exited \(process.terminationStatus):\n\(output)")
                         }
                         continuation.resume(returning: captured)
                     } catch { continuation.resume(throwing: error) }
@@ -169,6 +172,27 @@ public struct CommandRunner: CommandRunning {
         } onCancel: {
             handle.cancel()
         }
+    }
+}
+
+/// A command that a signal stopped, such as an app that crashed.
+public struct CommandSignaled: LocalizedError, Sendable {
+    public var executable: String
+    public var signal: Int32
+    /// The end of the command's output.
+    public var output: String
+    public var errorDescription: String? {
+        "\(executable) was stopped by \(CommandSignaled.describe(signal)):\n\(output)"
+    }
+    /// `signal 11 (SIGSEGV)`.
+    public static func describe(_ signal: Int32) -> String {
+        let names: [Int32: String] = [
+            SIGHUP: "SIGHUP", SIGINT: "SIGINT", SIGQUIT: "SIGQUIT", SIGILL: "SIGILL", SIGTRAP: "SIGTRAP",
+            SIGABRT: "SIGABRT", SIGEMT: "SIGEMT", SIGFPE: "SIGFPE", SIGKILL: "SIGKILL", SIGBUS: "SIGBUS",
+            SIGSEGV: "SIGSEGV", SIGSYS: "SIGSYS", SIGPIPE: "SIGPIPE", SIGALRM: "SIGALRM", SIGTERM: "SIGTERM",
+            SIGXCPU: "SIGXCPU", SIGXFSZ: "SIGXFSZ", SIGUSR1: "SIGUSR1", SIGUSR2: "SIGUSR2",
+        ]
+        return "signal \(signal)" + (names[signal].map { " (\($0))" } ?? "")
     }
 }
 

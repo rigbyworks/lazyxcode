@@ -255,7 +255,9 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
     _ = try await manager.start(
         container: store.container, scheme: "App", destination: Destination(id: "mac", name: "Mac", platform: "macOS"),
         operation: .run)
-    let deadline = Date().addingTimeInterval(5)
+    // The run waits 2 seconds for the app's process, which this fake `open` never starts. A busy CI machine needs
+    // more than twice that.
+    let deadline = Date().addingTimeInterval(30)
     while manager.active && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     #expect(manager.records.first?.phase == .succeeded)
     #expect(await runner.leasedAtLaunch == true)

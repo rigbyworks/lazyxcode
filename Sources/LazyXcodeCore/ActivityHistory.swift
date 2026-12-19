@@ -229,6 +229,8 @@ public struct AppConsole: Sendable {
     private var pending = Data()
     /// Blank lines wait for the next line, since the run's last phase line starts with a newline of its own.
     private var blanks = 0
+    /// The app has exited, and what follows is lazyxcode's look for a crash report.
+    private var appExited = false
     public init() {}
 
     /// Returns the complete console lines in `data`, each with its newline.
@@ -276,6 +278,10 @@ public struct AppConsole: Sendable {
             endError = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : nil
             return []
         }
+        if appExited || text == AppConsole.appExitedLine {
+            appExited = true
+            return []
+        }
         if line.isEmpty {
             blanks += 1
             return []
@@ -284,6 +290,9 @@ public struct AppConsole: Sendable {
         return Array(repeating: Data("\n".utf8), count: blanks) + [line + Data("\n".utf8)]
     }
 
+    /// What a run records when its app exits on its own, before it looks for a crash report.
+    static let appExitedLine = "[lazyxcode] App exited. Looking for a crash report..."
+
     private static func text(_ line: Data) -> String {
         String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -291,7 +300,7 @@ public struct AppConsole: Sendable {
     private static func isEnd(_ text: String) -> Bool {
         text.hasPrefix("[lazyxcode ")
             && text.range(
-                of: #"^\[lazyxcode [^\]]+\] (succeeded|cancelled|build_failed|test_failed|run_failed)(:|$)"#,
+                of: #"^\[lazyxcode [^\]]+\] (succeeded|cancelled|build_failed|test_failed|run_failed|crashed)(:|$)"#,
                 options: .regularExpression) != nil
     }
 }

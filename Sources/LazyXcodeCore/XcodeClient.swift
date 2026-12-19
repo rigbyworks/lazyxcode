@@ -2,7 +2,13 @@ import Foundation
 
 public struct XcodeClient: Sendable {
     public let runner: any CommandRunning
-    public init(runner: any CommandRunning = CommandRunner()) { self.runner = runner }
+    /// Where to look for a run's crash report. Off by default with a substitute runner, whose apps never really
+    /// run and so leave no reports.
+    public let crashReports: CrashReportSettings
+    public init(runner: any CommandRunning = CommandRunner(), crashReports: CrashReportSettings? = nil) {
+        self.runner = runner
+        self.crashReports = crashReports ?? (runner is CommandRunner ? .standard : .disabled)
+    }
 
     public func developerDirectory() async throws -> String {
         String(decoding: try await runner.run("xcode-select", ["-p"]), as: UTF8.self)
@@ -267,10 +273,12 @@ public struct XcodeClient: Sendable {
     ///
     /// - Parameter onOpen: Called once a Mac app that opens on its own has started, so it no longer needs its
     ///   DerivedData.
+    /// - Returns: How the app ended, which only an attached Mac app reports.
+    @discardableResult
     public func launch(
         _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil,
         onOpen: (@Sendable () -> Void)? = nil, pollInterval: Duration = .milliseconds(200)
-    ) async throws {
+    ) async throws -> AppEnding {
         let output: @Sendable (Data) -> Void = { data in
             log.append(data)
             console?(data)
@@ -279,11 +287,13 @@ public struct XcodeClient: Sendable {
             if console != nil, let executable = Self.macExecutable(product.appPath) {
                 // A copy that an earlier run opened on its own would run beside this one.
                 await Self.quit(product.appPath)
-                try await runner.run(executable, [], output: output)
-            } else {
-                try await open(product.appPath, output: output, onOpen: onOpen, pollInterval: pollInterval)
+                do { try await runner.run(executable, [], output: output) } catch let error as CommandSignaled {
+                    return .signaled(error.signal)
+                }
+                return .exited(0)
             }
-            return
+            try await open(product.appPath, output: output, onOpen: onOpen, pollInterval: pollInterval)
+            return .unknown
         }
         let arguments =
             destination.isSimulator
@@ -292,7 +302,9 @@ public struct XcodeClient: Sendable {
                 "devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device",
                 destination.id, product.bundleID,
             ]
+        // simctl exits 0 whether the app quit or crashed.
         try await runner.run("xcrun", arguments, output: output)
+        return .unknown
     }
     /// Quits an app that a run left on a simulator. A physical device's app quits when its console session ends,
     /// and an attached Mac app when its process is stopped.

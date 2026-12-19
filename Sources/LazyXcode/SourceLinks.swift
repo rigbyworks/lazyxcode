@@ -98,6 +98,8 @@ extension WorkspaceModel {
             if let queue = remaining[row.source], let first = queue.first {
                 if let first { locations[row.line] = first }
                 remaining[row.source] = Array(queue.dropFirst())
+            } else if let frame = outputSummary?.crashLocations[row.source] {
+                locations[row.line] = frame
             } else if let found = foundLocation(row.source) {
                 locations[row.line] = found
             }

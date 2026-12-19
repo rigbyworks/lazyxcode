@@ -288,6 +288,8 @@ public struct ActivityReport: Codable, Sendable {
     public var appPath: String?
     /// For a run, whether the app started. Stopping a running app is how a run normally ends.
     public var appLaunched: Bool?
+    /// For a run whose app crashed (`status` is `crashed`), why and where it crashed.
+    public var crash: CrashSummary?
 
     public init(record: BuildRecord, summary: BuildOutput, tests: [TestCase]? = nil, appLaunched: Bool = false) {
         id = record.id
@@ -325,6 +327,7 @@ public struct ActivityReport: Codable, Sendable {
         }
         appPath = record.product?.appPath
         if operation == .run { self.appLaunched = appLaunched }
+        crash = record.crash
         error = Self.shorten(
             record.error,
             explained: !failedTests.isEmpty || diagnostics.contains { $0.file != nil && $0.severity != "warning" })
@@ -389,7 +392,11 @@ public struct ActivityReport: Codable, Sendable {
                     }).joined(separator: "\n"))
         }
         var outcome = [headline]
-        if let error, status != .succeeded, status != .cancelled || !(appLaunched ?? false) { outcome.append(error) }
+        if let crash {
+            outcome += crash.detailLines
+        } else if let error, status != .succeeded, status != .cancelled || !(appLaunched ?? false) {
+            outcome.append(error)
+        }
         outcome.append("Log: \(logPath)")
         if let resultBundlePath { outcome.append("Result: \(resultBundlePath)") }
         if let appPath { outcome.append("App: \(appPath)") }
@@ -411,6 +418,9 @@ public struct ActivityReport: Codable, Sendable {
         case .buildFailed: return "Build failed in \(time)"
         case .testFailed: return "Tests failed in \(time)\(counts)"
         case .runFailed: return "Run failed in \(time)"
+        case .crashed:
+            return "App crashed after \(time): "
+                + (crash.map { $0.exceptionType ?? $0.exitStatus ?? "unknown reason" } ?? error ?? "unknown reason")
         case .cancelled where appLaunched == true && error == MacAppLeftOpen.message:
             return "Stopped recording the app after \(time). It is still open."
         case .cancelled: return appLaunched == true ? "App stopped after \(time)" : "\(noun) cancelled after \(time)"
