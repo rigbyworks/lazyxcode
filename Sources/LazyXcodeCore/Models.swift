@@ -131,7 +131,10 @@ public struct TestCase: Identifiable, Hashable, Sendable {
     public var duration: String
     /// Assertion failures from the result bundle, with their source locations when Xcode recorded them.
     public var failures: [Diagnostic] = []
-    public var failed: Bool { result.localizedCaseInsensitiveContains("fail") }
+    /// An expected failure, from `XCTExpectFailure` or `withKnownIssue`, isn't a failure.
+    public var failed: Bool {
+        result.localizedCaseInsensitiveContains("fail") && !result.localizedCaseInsensitiveContains("expected")
+    }
 }
 
 public struct Product: Codable, Hashable, Sendable {

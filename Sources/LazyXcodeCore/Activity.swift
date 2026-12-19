@@ -124,8 +124,12 @@ public struct ActivityResolver: Sendable {
     ) async throws -> Destination {
         let saved = preferences.simulators[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
         let wanted = requested ?? saved
-        // The TUI's last list for this scheme avoids a slow query to Xcode in the common case.
-        if let wanted, let match = Self.match(wanted, in: cache.destinations(scheme: scheme) ?? []) { return match }
+        // The TUI's last list for this scheme avoids a slow query to Xcode in the common case. A simulator
+        // deleted since then is caught here. A physical device may have been unplugged, so Xcode checks those.
+        if let wanted, let match = Self.match(wanted, in: cache.destinations(scheme: scheme) ?? []) {
+            if match.isMac { return match }
+            if match.isSimulator, (try? await client.availableSimulators().contains(match.id)) == true { return match }
+        }
         let available: [Destination]
         do {
             available = try await client.destinations(container, scheme: scheme)
@@ -240,7 +244,7 @@ public struct ActivityReport: Codable, Sendable {
         if operation == .run { self.appLaunched = appLaunched }
         error = Self.shorten(
             record.error,
-            explained: !failedTests.isEmpty || diagnostics.contains { $0.severity != "warning" })
+            explained: !failedTests.isEmpty || diagnostics.contains { $0.file != nil && $0.severity != "warning" })
         exitCode =
             switch record.phase {
             case .succeeded: 0
@@ -249,8 +253,9 @@ public struct ActivityReport: Codable, Sendable {
             }
     }
 
-    /// Command failures carry up to 16 KB of xcodebuild output. When errors or failed tests already explain a
-    /// failure, keep only a first line that says more than which command failed. Otherwise keep the last lines too.
+    /// Command failures carry up to 16 KB of xcodebuild output. When errors in source files or failed tests already
+    /// explain a failure, keep only a first line that says more than which command failed. Otherwise keep the last
+    /// lines too, since a generic error such as a failed script phase leaves the cause in the output.
     static func shorten(_ error: String?, explained: Bool) -> String? {
         guard let error else { return nil }
         let lines = error.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }

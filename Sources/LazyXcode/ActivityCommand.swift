@@ -40,6 +40,7 @@ enum ActivityCommand {
             "Flags apply to this command only. They don't change the saved choices.",
             "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted.",
         ]
+        if operation == .run { lines.append("Stopping a running app with Ctrl-C or SIGTERM counts as success.") }
         return lines.joined(separator: "\n")
     }
 
@@ -193,9 +194,16 @@ enum ActivityCommand {
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
                 received += 1
-                if received > 1 { exit(130) }
-                FileHandle.standardError.write(Data("\nStopping...\n".utf8))
-                task.cancel()
+                switch received {
+                case 1:
+                    FileHandle.standardError.write(Data("\nStopping...\n".utf8))
+                    task.cancel()
+                case 2:
+                    // Stopping kills Xcode's processes within a few seconds. Exiting first would leave them
+                    // building into DerivedData that another build could then lease.
+                    FileHandle.standardError.write(Data("Still stopping. Press Ctrl-C again to exit now.\n".utf8))
+                default: exit(130)
+                }
             }
             source.resume()
             return source

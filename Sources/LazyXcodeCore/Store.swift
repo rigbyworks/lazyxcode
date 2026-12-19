@@ -61,7 +61,7 @@ public enum Store {
     /// Whether the process that saved an activity is still running. A process that started after the activity
     /// reuses the number of one that has exited.
     static func isRunning(_ pid: Int32, startedBy date: Date) -> Bool {
-        guard pid > 0, pid != getpid() else { return false }
+        guard pid > 0 else { return false }
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
@@ -206,16 +206,7 @@ public struct ProjectStore: Sendable {
     public func load() throws -> [BuildRecord] {
         guard FileManager.default.fileExists(atPath: historyURL.path) else { return [] }
         return try Store.withLock(historyLock) {
-            var records = try Store.read(History.self, from: historyURL).builds
-            for index in records.indices where records[index].phase.active {
-                if let pid = records[index].processID, Store.isRunning(pid, startedBy: records[index].startedAt) {
-                    continue
-                }
-                records[index].phase = .cancelled
-                records[index].finishedAt = Date()
-                records[index].error = "lazyxcode exited before the activity completed"
-            }
-            return try write(records)
+            try write(Store.read(History.self, from: historyURL).builds.map(Self.endingIfOrphaned))
         }
     }
     /// Replaces the whole history.
@@ -232,9 +223,19 @@ public struct ProjectStore: Sendable {
                 saved = try? Store.read(History.self, from: historyURL).builds
             }
             // An unreadable file would otherwise lose every other activity. Keep the ones this process knows.
-            let others = (saved ?? records).filter { !owned.contains($0.id) }
+            let others = (saved ?? records).filter { !owned.contains($0.id) }.map(Self.endingIfOrphaned)
             return try write(records.filter { owned.contains($0.id) } + others)
         }
+    }
+    /// Marks an active activity cancelled when the lazyxcode process running it has exited.
+    private static func endingIfOrphaned(_ record: BuildRecord) -> BuildRecord {
+        guard record.phase.active else { return record }
+        if let pid = record.processID, Store.isRunning(pid, startedBy: record.startedAt) { return record }
+        var record = record
+        record.phase = .cancelled
+        record.finishedAt = Date()
+        record.error = "lazyxcode exited before the activity completed"
+        return record
     }
     private func write(_ records: [BuildRecord]) throws -> [BuildRecord] {
         let sorted = records.sorted { $0.startedAt > $1.startedAt }

@@ -278,8 +278,13 @@ public struct BuildOutput: Sendable {
             return Diagnostic(file: match[0], line: Int(match[1]), severity: match[2], message: match[3])
         }
         if lower.hasPrefix("ld:") {
-            return Diagnostic(
-                severity: "error", message: line.dropFirst(3).trimmingCharacters(in: .whitespaces), source: "Linker")
+            var message = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+            var severity = "error"
+            for prefix in ["warning:", "error:"] where message.lowercased().hasPrefix(prefix) {
+                severity = String(prefix.dropLast())
+                message = message.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            }
+            return Diagnostic(severity: severity, message: message, source: "Linker")
         }
         for fragment in [
             "undefined symbols for architecture", "duplicate symbol", "failed with a nonzero exit code",

@@ -167,3 +167,49 @@ import Testing
     #expect(saved.first { $0.id == "other" }?.phase == .building)
     #expect(saved.first { $0.id == id }?.phase == .cancelled)
 }
+
+@Test func linkerWarningsKeepTheirSeverity() {
+    var output = BuildOutput()
+    output.append(Data("ld: warning: object file was built for newer macOS version\nld: library 'X' not found\n".utf8))
+    #expect(
+        output.diagnostics.map(\.compilerStyle) == [
+            "warning: ld: object file was built for newer macOS version", "error: ld: library 'X' not found",
+        ])
+    #expect(output.text().contains("warning: Linker — object file was built for newer macOS version"))
+}
+
+@Test func expectedFailuresAreNotFailures() {
+    let test = TestCase(id: "a", identifier: "A/test()", name: "A/test()", result: "Expected Failure", duration: "")
+    #expect(!test.failed)
+    var failed = test
+    failed.result = "Failed"
+    #expect(failed.failed)
+}
+
+@Test func genericBuildErrorsKeepTheOutputThatExplainsThem() throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    var record = fixture.record()
+    record.phase = .buildFailed
+    record.error = "xcodebuild exited 65:\nmy-script.sh: config.json is missing\n** BUILD FAILED **"
+    var summary = BuildOutput()
+    summary.append(Data("Command PhaseScriptExecution failed with a nonzero exit code\n".utf8))
+    let report = ActivityReport(record: record, summary: summary)
+    #expect(report.error?.contains("config.json is missing") == true)
+    summary.append(Data("/src/A.swift:1:2: error: broken\n".utf8))
+    #expect(ActivityReport(record: record, summary: summary).error == nil)
+}
+
+@Test func savingEndsOtherActivitiesWhoseProcessExited() throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    var crashed = fixture.record(id: "crashed")
+    crashed.phase = .testing
+    crashed.processID = Int32.max
+    var running = fixture.record(id: "running")
+    running.phase = .building  // Started by this process, which is alive.
+    try fixture.store.save([crashed, running])
+    let saved = try fixture.store.save([], owned: [])
+    #expect(saved.first { $0.id == "crashed" }?.phase == .cancelled)
+    #expect(saved.first { $0.id == "running" }?.phase == .building)
+}

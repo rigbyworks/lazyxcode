@@ -282,3 +282,23 @@ private struct CommandFixture {
     command.cancel()
     #expect(await command.value.status == 130)
 }
+
+@Test @MainActor func cachedSimulatorThatWasDeletedIsAUsageError() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-GONE")
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    DiscoveryCache(store: store).saveDestinations(
+        [Destination(id: "SIM-GONE", name: "iPhone 15", os: "17.5", platform: "iOS Simulator")], scheme: "App")
+    let result = await fixture.run(.build)
+    #expect(result.status == 2)
+    #expect(result.errors.contains("The destination saved for App is no longer available."))
+    #expect(result.errors.contains("SIM-1"))
+    // A simulator that still exists skips Xcode's slow destination list.
+    try fixture.savePreferences(destination: "SIM-1")
+    DiscoveryCache(store: store).saveDestinations(
+        [Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator")], scheme: "App")
+    let before = await fixture.xcode.calls.count
+    #expect(await fixture.run(.build).status == 0)
+    #expect(!(await fixture.xcode.calls.dropFirst(before).contains { $0.contains("-showdestinations") }))
+}
