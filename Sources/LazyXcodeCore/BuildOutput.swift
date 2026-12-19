@@ -54,7 +54,9 @@ public struct BuildOutput: Sendable {
     private var testing = false
     private var testsStarted = false
     private var testingCancelledByBuild = false
-    private var listingFailedCommands = false
+    /// The commands under "The following build commands failed:", while Xcode lists them.
+    private var failedCommands: [String]?
+    private var buildCommandFailed = false
     private var summaryLimited = false
     private var consoleLimited = false
     public init() {}
@@ -63,7 +65,7 @@ public struct BuildOutput: Sendable {
     public var appStarted: Bool { running }
 
     /// Whether `xcodebuild test` stopped because the build failed, before any test started.
-    public var buildFailedBeforeTests: Bool { testingCancelledByBuild && !testsStarted }
+    public var buildFailedBeforeTests: Bool { (testingCancelledByBuild || buildCommandFailed) && !testsStarted }
 
     /// Returns timing records to persist alongside the original bytes.
     @discardableResult
@@ -102,6 +104,7 @@ public struct BuildOutput: Sendable {
             markers += consume(String(decoding: pending, as: UTF8.self), at: now)
             pending.removeAll()
         }
+        endFailedCommands()
         markers += finishStep(at: now)
         finished = true
         return Data(markers.utf8)
@@ -139,6 +142,7 @@ public struct BuildOutput: Sendable {
             return ""
         }
         if line.hasPrefix("[lazyxcode ") || line.hasPrefix("[lazyxcode]") {
+            endFailedCommands()
             if line.contains("] running") || line == "[lazyxcode] App console" {
                 let marker = finishStep(at: now)
                 running = true
@@ -169,16 +173,18 @@ public struct BuildOutput: Sendable {
             }
             return ""
         }
-        // Xcode lists the failed build commands after the outcome. Compiler and linker errors above already say what
-        // failed, and the list's command names would restart build phases that have finished.
-        if listingFailedCommands {
+        // Xcode lists the failed build commands after the outcome. Their names would restart build phases that
+        // have finished, so they are kept apart from the build output.
+        if failedCommands != nil {
             if line.isEmpty || line.range(of: #"^\(\d+ failures?\)$"#, options: .regularExpression) != nil {
-                listingFailedCommands = false
+                endFailedCommands()
+            } else if failedCommands!.count < 64 {
+                failedCommands!.append(line)
             }
             return ""
         }
         if line == "The following build commands failed:" {
-            listingFailedCommands = true
+            failedCommands = []
             return ""
         }
         if line == "Testing cancelled because the build failed." { testingCancelledByBuild = true }
@@ -207,6 +213,22 @@ public struct BuildOutput: Sendable {
         currentStep = index
         return marker
             + "[lazyxcode:step] start \(Int(now.timeIntervalSince1970 * 1000)) \(index) \(Self.definitions[index].0)\n"
+    }
+
+    /// Compiler and linker errors usually say what failed. When none did, the failed commands are the only clue.
+    private mutating func endFailedCommands() {
+        guard let commands = failedCommands?.filter({ !$0.hasPrefix("Testing project ") }) else { return }
+        failedCommands = nil
+        guard !commands.isEmpty else { return }
+        buildCommandFailed = true
+        guard !diagnostics.contains(where: { $0.severity != "warning" }) else { return }
+        let shown = commands.prefix(3).joined(separator: "; ")
+        record(
+            Diagnostic(
+                severity: "error",
+                message: "Build commands failed: " + shown
+                    + (commands.count > 3 ? "; and \(commands.count - 3) more" : ""),
+                source: "Build"))
     }
 
     private mutating func updateSuite(_ name: String, _ update: (inout Suite) -> Void) {
@@ -345,7 +367,7 @@ public struct BuildOutput: Sendable {
     public func text(now: Date = Date(), phase: Phase? = nil) -> String {
         var lines: [String] = []
         if !steps.isEmpty {
-            lines.append(testing ? "BUILD PREPARATION" : "BUILD STEPS")
+            lines.append(testing && !buildFailedBeforeTests ? "BUILD PREPARATION" : "BUILD STEPS")
             for index in steps.keys.sorted() {
                 let step = steps[index]!
                 let active = step.started != nil && !finished && phase?.active != false

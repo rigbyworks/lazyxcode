@@ -81,9 +81,46 @@ let testTargetCompileErrorOutput = """
         ])
     #expect(output.stepTimings() == [StepTiming(name: "Compile sources", seconds: 0)])
     let text = output.text()
+    #expect(text.hasPrefix("BUILD STEPS"))
     #expect(!text.contains("TEST SUITES"))
     #expect(!text.contains("build commands failed"))
     #expect(text.contains("** TEST FAILED **"))
+
+    // Test discovery (`-enumerate-tests`) doesn't say that testing was cancelled. The failed build commands do.
+    var discovery = BuildOutput()
+    discovery.append(
+        Data(
+            testTargetCompileErrorOutput.replacingOccurrences(
+                of: "\tTesting cancelled because the build failed.\n", with: ""
+            ).utf8))
+    discovery.finish()
+    #expect(discovery.buildFailedBeforeTests)
+}
+
+@Test func failedBuildCommandsExplainAFailureWithoutErrors() {
+    var output = BuildOutput()
+    output.append(
+        Data(
+            """
+            Command SwiftCompile failed due to signal: Segmentation fault: 11
+            ** BUILD FAILED **
+
+
+            The following build commands failed:
+            \tSwiftCompile normal arm64 /src/A.swift (in target 'App' from project 'App')
+            \tSwiftCompile normal arm64 /src/B.swift (in target 'App' from project 'App')
+            \tSwiftCompile normal arm64 /src/C.swift (in target 'App' from project 'App')
+            \tSwiftCompile normal arm64 /src/D.swift (in target 'App' from project 'App')
+            \tBuilding project App with scheme App
+            (5 failures)
+
+            """.utf8))
+    #expect(
+        output.diagnostics.map(\.compilerStyle) == [
+            "error: Build commands failed: SwiftCompile normal arm64 /src/A.swift (in target 'App' from project 'App'); "
+                + "SwiftCompile normal arm64 /src/B.swift (in target 'App' from project 'App'); "
+                + "SwiftCompile normal arm64 /src/C.swift (in target 'App' from project 'App'); and 2 more"
+        ])
 }
 
 @Test func failingTestsAreNotABuildFailure() {

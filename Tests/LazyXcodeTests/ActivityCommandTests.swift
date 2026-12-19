@@ -264,7 +264,7 @@ let testTargetCompileError = """
     #expect(!last.output.contains("passed"))
     #expect(try JSONValue.decode(Data(await fixture.history(.last, ["--json"]).output.utf8))["tests"] == .null)
     let activities = await fixture.history(.activities)
-    #expect(activities.output.split(separator: "\n").dropFirst().prefix(2).allSatisfy { $0.contains(" build_failed ") })
+    #expect(activities.output.components(separatedBy: "  test  build_failed  ").count == 3)
 }
 
 @Test @MainActor func missingDestinationListsTheAvailableOnes() async throws {
