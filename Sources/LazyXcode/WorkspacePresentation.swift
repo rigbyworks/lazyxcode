@@ -198,14 +198,16 @@ extension WorkspaceModel {
         let hints: [String]
         if showingDevices {
             hints = deviceShortcuts
+        } else if pane == 2 && highlightedLocation != nil {
+            hints = ["[Enter] Open in editor", "[n/N] Next/previous", "[Esc] Clear"]
         } else if pane == 2 {
             hints =
                 detailText != nil
-                ? ["[Esc] Back", "[Enter] Actions", "[y] Copy"]
+                ? ["[Esc] Back", "[Enter] Actions", "[n] Next location", "[y] Copy"]
                 : showingUnifiedLog
                     ? ["[f] Filters", "[u] Output", "[G] Follow", "[y] Copy"]
                     : ["[v] \((cloudMode ? cloudRaw : raw) ? "Summary" : "Raw")"] + (cloudMode ? [] : ["[u] Log"])
-                        + ["[G] Follow", "[y] Copy", "[j/k] Scroll"]
+                        + ["[n] Next location", "[G] Follow", "[y] Copy", "[j/k] Scroll"]
         } else if pane == 1 {
             hints =
                 cloudMode

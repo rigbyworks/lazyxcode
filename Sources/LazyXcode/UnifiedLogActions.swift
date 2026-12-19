@@ -79,6 +79,7 @@ extension WorkspaceModel {
             return
         }
         unifiedLogShown = !showingUnifiedLog
+        outputHighlight = nil
         pausedOutput = nil
         detailText = nil
         detailActions = []

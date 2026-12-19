@@ -46,6 +46,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Build and run** on simulators, physical devices, and the Mac. App console output streams into the Output pane.
 - **Unified log** of the running app: its `Logger` and `os_log` messages on a simulator or the Mac, filtered by level, subsystem, and category. Press `u`.
 - **Concise build output** with one row per build phase, timings, and deduplicated diagnostics. Press `v` for the raw log.
+- **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
@@ -61,7 +62,31 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 2. Press `b` to build or `r` to build and run.
 3. Press `t` to choose which tests to run. Coverage is on by default.
 4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
-5. Press `:` to search every available action.
+5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
+6. Press `:` to search every available action.
+
+### Open diagnostics in your editor
+
+Every compiler diagnostic, test failure, and other `file:line` location in the Output pane can open in your editor. Press `n` or `N` to highlight the next or previous one, then Enter to open it. Esc clears the highlight.
+
+lazyxcode runs `$VISUAL`, or `$EDITOR` when `$VISUAL` isn't set, through `/bin/sh` the way Git does, so a value with arguments such as `code -w` works. It passes the line in the form each editor expects, and the column when the editor takes one:
+
+| Editor | Arguments |
+| --- | --- |
+| `vi`, `vim`, `nvim` | `+line file` |
+| `nano` | `+line,column file` |
+| `emacs`, `emacsclient` | `+line:column file` |
+| `hx`, `zed`, `subl` | `file:line:column` |
+| `code`, `cursor`, `codium`, `windsurf` | `-g file:line:column` (lazyxcode adds `-g` when it's missing) |
+| `mate` | `-l line:column file` |
+| `open` | `file`, without the line |
+| Any other editor | `+line file` |
+
+A terminal editor such as `nvim` takes over the terminal until you quit it, and then lazyxcode comes back. A GUI editor such as `zed`, `code`, `subl`, or `mate` opens in its own window while lazyxcode stays usable. When neither variable is set, lazyxcode opens the file in Xcode at that line with `xed -l line file`.
+
+Swift Testing names a failing file without its directory. lazyxcode looks for that file in the project directory, and leaves the location unlinked when no file or more than one file has that name.
+
+In terminals that support OSC 8 hyperlinks, each location is also a link to the file, so you can Cmd-click it. lazyxcode writes links when `TERM` names a terminal with hyperlink support, such as `xterm-256color`, `xterm-ghostty`, `xterm-kitty`, `wezterm`, or `tmux-256color`, and plain text everywhere else.
 
 ### Unified log
 
@@ -196,8 +221,9 @@ Press `?` in the app for the full list.
 | `↑` `↓` / `j` `k` | Move or scroll |
 | `g` / `G` | Jump to top / bottom and follow output |
 | `PgUp` / `PgDn` | Move ten rows |
-| `Enter` | Choose, or open results |
-| `Esc` | Back or cancel |
+| `Enter` | Choose, open results, or open the highlighted location in your editor |
+| `Esc` | Back, cancel, or clear the highlight |
+| `n` / `N` | Highlight the next / previous diagnostic or test failure in Output |
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |

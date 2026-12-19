@@ -5,6 +5,7 @@ extension WorkspaceModel {
     func toggleMode() {
         cancelPending()
         closeMenu()
+        outputHighlight = nil
         let current = OutputPosition(
             offset: outputOffset, follow: follow, detail: detailText, actions: detailActions, paused: pausedOutput)
         if cloudMode { savedCloudOutput = current } else { savedLocalOutput = current }
@@ -85,6 +86,7 @@ extension WorkspaceModel {
     }
     func selectCloud(_ id: String) {
         cancelPending()
+        outputHighlight = nil
         selectedCloudID = id
         detailText = nil
         detailActions = []
@@ -197,6 +199,7 @@ extension WorkspaceModel {
     }
     func toggleOutput() {
         pausedOutput = nil
+        outputHighlight = nil
         detailText = nil
         detailActions = []
         outputOffset = 0
