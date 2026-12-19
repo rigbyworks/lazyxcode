@@ -28,6 +28,17 @@ import Testing
     #expect(!text.contains("/src/"))
 }
 
+@Test func diagnosticFilterKeepsLinkerAndBuildFailures() {
+    var output = BuildOutput()
+    let messages = [
+        "ld: library not found", "Undefined symbols for architecture arm64:", "duplicate symbol '_main'",
+        "Command SwiftCompile failed with a nonzero exit code", "The following build commands failed:",
+        "WARNING: check settings", "fatal error: missing input",
+    ]
+    output.append(Data((messages.joined(separator: "\n") + "\n").utf8))
+    #expect(output.text().contains("DIAGNOSTICS (\(messages.count))"))
+}
+
 @Test func oldGoProgressMarkersKeepRecordedDurations() {
     var output = BuildOutput()
     output.append(
@@ -76,6 +87,21 @@ import Testing
     #expect(output.text().contains("APP CONSOLE\npartial console message"))
 }
 
+@Test func summaryHandlesSplitEscapesUTF8AndOverlongLines() {
+    var output = BuildOutput()
+    output.append(Data("skip\u{1B}[".utf8).dropFirst(4))
+    output.append(Data("31m/src/App.swift:12:3: warning: café".utf8).dropLast())
+    output.append(Data([0xA9]) + Data("\u{1B}[0m\r\n[lazyxcode] App console\n\n".utf8))
+    let line = String(repeating: "x", count: 4096)
+    output.append(Data(line.utf8))
+    output.append(Data("discarded\nlast".utf8))
+    output.finish()
+    let text = output.text()
+    #expect(text.contains("warning: App.swift:12:3 — café"))
+    #expect(text.contains("Earlier console output omitted"))
+    #expect(text.hasSuffix("\n\n" + line + "\nlast"))
+}
+
 @Test func liveProgressDurationsSurviveLogReplay() throws {
     let fixture = try TemporaryProject()
     defer { fixture.remove() }
@@ -89,6 +115,25 @@ import Testing
     restored.append(recorded)
     restored.finish()
     #expect(restored.text() == log.summary().text())
+}
+
+@Test func liveLogInsertsTimingMarkersAfterTheMatchingLineAcrossChunks() throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let url = fixture.store.logURL(id: "chunks")
+    let log = try ActivityLog(url: url)
+    let data = Data("SwiftCompile A.swift\nordinary\nLd App\ntrailing".utf8)
+    log.append(data.prefix(8))
+    log.append(data.dropFirst(8))
+    let text = try String(contentsOf: url, encoding: .utf8)
+    #expect(text == log.snapshot().text)
+    let lines = text.components(separatedBy: "\n")
+    #expect(lines.count == 7)
+    #expect(
+        lines.map { $0.components(separatedBy: " ").prefix(2).joined(separator: " ") } == [
+            "SwiftCompile A.swift", "[lazyxcode:step] start", "ordinary", "Ld App", "[lazyxcode:step] done",
+            "[lazyxcode:step] start", "trailing",
+        ])
 }
 
 @Test func timingAccumulatesRepeatedPhasesAndStopsDuringTests() {

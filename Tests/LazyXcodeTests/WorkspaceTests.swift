@@ -324,6 +324,15 @@ func destinationRefreshPreservesOpenPickerSelection(keepSelection: Bool) async t
     #expect(OutputFormatter.wrappedLines("a😀bc", width: 3, limit: nil).map(\.text) == ["a😀", "bc"])
 }
 
+@Test func rawWrappingPreservesBlankRowsTabsAndSourceText() {
+    let text = "abcdef\n\n\u{1B}[31ma\tb\u{1B}[0m\r\nx\u{7f}y\u{2028}z\n"
+    let raw = OutputFormatter.rawWindow(text)
+    #expect(raw == "abcdef\n\na\tb\nxy\nz\n")
+    let rows = OutputFormatter.wrappedLines(raw, width: 3, limit: nil)
+    #expect(rows.map(\.text) == ["abc", "def", "", "a  ", "  b", "xy", "z", ""])
+    #expect(rows.map(\.source) == ["abcdef", "abcdef", "", "a\tb", "a\tb", "xy", "z", ""])
+}
+
 @Test func wrappedOutputKeepsTheSourceLineStyle() {
     let warning = "  warning: Build — Metadata extraction skipped, no AppIntents.framework dependency found"
     let lines = OutputFormatter.wrappedLines(warning, width: 40, limit: nil)

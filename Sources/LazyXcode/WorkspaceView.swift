@@ -610,14 +610,24 @@ extension OutputFormatter {
         return 1
     }
     static func wrappedLines(_ text: String, width: Int, limit: Int? = 2000) -> [OutputLine] {
-        lines(text, limit: limit).flatMap { line -> [OutputLine] in
+        let width = max(1, width)
+        return lines(text, limit: limit).flatMap { line -> [OutputLine] in
             guard !line.isEmpty else { return [OutputLine(text: "", source: "")] }
+            // Each printable ASCII byte occupies exactly one terminal cell.
+            if line.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
+                let bytes = line.utf8
+                if bytes.count <= width { return [OutputLine(text: line, source: line)] }
+                return stride(from: 0, to: bytes.count, by: width).map { start in
+                    let row = bytes.dropFirst(start).prefix(width)
+                    return OutputLine(text: String(decoding: row, as: UTF8.self), source: line)
+                }
+            }
             var current = ""
             var cells = 0
             var result: [OutputLine] = []
             for character in line.replacingOccurrences(of: "\t", with: "    ") {
                 let next = cellWidth(character)
-                if cells + next > max(1, width) && !current.isEmpty {
+                if cells + next > width && !current.isEmpty {
                     result.append(OutputLine(text: current, source: line))
                     current = ""
                     cells = 0
