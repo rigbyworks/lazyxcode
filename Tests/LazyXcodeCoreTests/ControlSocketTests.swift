@@ -212,3 +212,67 @@ private func answers(_ url: URL) -> Bool {
     #expect(console > 0)
     #expect(console < 320 * chunk.count / 2)
 }
+
+@Test func aClientThatStopsReadingCanStillCancelAndDoesNotHoldTheConnectionOpen() async throws {
+    let fixture = SocketFixture()
+    defer { fixture.remove() }
+    let inbox = Inbox()
+    let server = try ControlServer(url: fixture.url, directory: "/Projects/App", drainTimeout: .milliseconds(300)) {
+        inbox.accept($0)
+    }
+    defer { server.stop() }
+    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    defer { close(descriptor) }
+    try #require(ControlSocket.withAddress(fixture.url.path) { connect(descriptor, $0, $1) } == 0)
+    var serverSide: ControlConnection?
+    let deadline = Date().addingTimeInterval(10)
+    while serverSide == nil && Date() < deadline {
+        serverSide = inbox.connections.withLock { $0.first }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let connection = try #require(serverSide)
+    // Fill the socket so the server's writes can't go out.
+    for _ in 0..<64 { connection.send(.console(Data(repeating: 0x41, count: 64 * 1024))) }
+    try await Task.sleep(for: .milliseconds(50))
+    // The client's cancel still gets through.
+    let cancel = try #require(ControlMessage.cancel.encoded())
+    #expect(cancel.withUnsafeBytes { write(descriptor, $0.baseAddress!, $0.count) } == cancel.count)
+    #expect(try await inbox.wait(for: 1) == [.cancel])
+    // Closing gives up on the unwritten output rather than waiting for the client forever.
+    let started = ContinuousClock.now
+    await connection.closeAfterSending()
+    #expect(ContinuousClock.now - started < .seconds(3))
+}
+
+@Test func consoleOutputThatTheReaderHasNotTakenIsBounded() async throws {
+    let fixture = SocketFixture()
+    defer { fixture.remove() }
+    let inbox = Inbox()
+    let server = try ControlServer(url: fixture.url, directory: "/Projects/App") { inbox.accept($0) }
+    defer { server.stop() }
+    let (client, _) = try #require(ControlConnection.connect(to: fixture.url))
+    var serverSide: ControlConnection?
+    let deadline = Date().addingTimeInterval(10)
+    while serverSide == nil && Date() < deadline {
+        serverSide = inbox.connections.withLock { $0.first }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let connection = try #require(serverSide)
+    // The client keeps reading the socket, so the server sends everything, while nothing takes the messages.
+    let chunk = Data(repeating: 0x42, count: 64 * 1024)
+    for index in 0..<320 {
+        connection.send(.console(chunk))
+        if index % 32 == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    }
+    connection.send(.failure(ActivityFailure(CancellationError())))
+    await connection.closeAfterSending()
+    var console = 0
+    var last: ControlMessage.Kind?
+    for await message in client.messages {
+        if message.type == .console { console += message.data?.count ?? 0 }
+        last = message.type
+    }
+    #expect(last == .failure)
+    #expect(console > 0)
+    #expect(console <= ControlConnection.maximumBacklogBytes)
+}

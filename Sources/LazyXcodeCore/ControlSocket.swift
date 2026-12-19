@@ -157,39 +157,102 @@ public struct ControlMessage: Codable, Sendable {
 }
 
 /// One end of a control socket connection. Messages arrive in `messages`, which ends when either side closes the
-/// connection. Sending never blocks the caller, and messages go out in the order they were sent.
+/// connection. Nothing here blocks: a peer that stops reading can't keep this side from reading its `cancel`,
+/// closing, or quitting.
 public final class ControlConnection: @unchecked Sendable {
-    public let messages: AsyncStream<ControlMessage>
+    /// The messages received, in order. Console output beyond `maximumBacklogBytes` that hasn't been taken from
+    /// here yet is dropped, so a reader that falls behind can't grow memory. Other messages are always kept.
+    public struct Messages: AsyncSequence, Sendable {
+        public typealias Element = ControlMessage
+        let stream: AsyncStream<ControlMessage>
+        let backlog: Backlog
+        public struct AsyncIterator: AsyncIteratorProtocol {
+            var base: AsyncStream<ControlMessage>.AsyncIterator
+            let backlog: Backlog
+            public mutating func next() async -> ControlMessage? {
+                let message = await base.next()
+                if let message { backlog.taken(message) }
+                return message
+            }
+            public mutating func next(isolation actor: isolated (any Actor)?) async -> ControlMessage? {
+                let message = await base.next(isolation: actor)
+                if let message { backlog.taken(message) }
+                return message
+            }
+        }
+        public func makeAsyncIterator() -> AsyncIterator {
+            AsyncIterator(base: stream.makeAsyncIterator(), backlog: backlog)
+        }
+    }
+
+    /// Console bytes received but not yet taken from `messages`.
+    final class Backlog: Sendable {
+        let bytes = Mutex(0)
+        /// Whether to deliver `message`, counting it if so.
+        func admit(_ message: ControlMessage) -> Bool {
+            guard message.type == .console else { return true }
+            let size = message.data?.count ?? 0
+            return bytes.withLock { total in
+                guard total + size <= ControlConnection.maximumBacklogBytes else { return false }
+                total += size
+                return true
+            }
+        }
+        func taken(_ message: ControlMessage) {
+            if message.type == .console { bytes.withLock { $0 -= message.data?.count ?? 0 } }
+        }
+    }
+
+    public let messages: Messages
     private let continuation: AsyncStream<ControlMessage>.Continuation
+    private let backlog = Backlog()
     private let descriptor: Int32
-    /// Reads, writes, and closing all happen here, in order. The state below is touched only on this queue.
+    private let drainTimeout: Duration
+    /// Reading, writing, and closing all happen here. The state below is touched only on this queue.
     private let queue = DispatchQueue(label: "lazyxcode.control.connection")
-    private var source: (any DispatchSourceRead)?
-    private var buffer: Data
-    private var closed = false
-    /// Bytes sent but not yet written. Only `send` and the writes on `queue` change it.
-    private let pending = Mutex(0)
+    private var reader: (any DispatchSourceRead)?
+    private var writer: (any DispatchSourceWrite)?
+    /// Whether `writer` is resumed, which it is only while the socket is full.
+    private var waitingToWrite = false
+    /// The descriptor is closed once both sources are cancelled.
+    private var openSources = 2
+    private var inbox: Data
+    private var outbox = Data()
+    private var closing = false
+    private var finished = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
     /// A longer line is a broken or hostile peer, and closes the connection.
     static let maximumLineBytes = 64 * 1024 * 1024
-    /// Console output is dropped while this much waits for a client that has stopped reading, so a stalled client
-    /// can't grow the window's memory. The activity's log in the window keeps all of it.
-    static let maximumPendingBytes = 4 * 1024 * 1024
+    /// Console output is dropped while this much waits to be written to a peer that has stopped reading. The
+    /// activity's log in the window keeps all of it.
+    static let maximumOutboxBytes = 4 * 1024 * 1024
+    static let maximumBacklogBytes = 8 * 1024 * 1024
 
-    /// Takes ownership of a connected socket. `buffered` holds bytes already read from it.
-    init(descriptor: Int32, buffered: Data = Data()) {
+    /// Takes ownership of a connected socket. `buffered` holds bytes already read from it. Closing gives up on
+    /// unwritten messages after `drainTimeout`, so a peer that never reads can't hold the connection open.
+    init(descriptor: Int32, buffered: Data = Data(), drainTimeout: Duration = .seconds(5)) {
         self.descriptor = descriptor
-        buffer = buffered
-        (messages, continuation) = AsyncStream.makeStream()
+        self.drainTimeout = drainTimeout
+        inbox = buffered
+        let (stream, continuation) = AsyncStream.makeStream(of: ControlMessage.self)
+        messages = Messages(stream: stream, backlog: backlog)
+        self.continuation = continuation
         var on: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
-        // The handlers keep the connection alive until it closes. Cancelling the source releases them.
-        source.setEventHandler { [self] in receive() }
-        source.setCancelHandler { Darwin.close(descriptor) }
+        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+        let reader = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
+        let writer = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: queue)
+        // The handlers keep the connection alive until it finishes. Cancelling the sources releases them.
+        reader.setEventHandler { [self] in receive() }
+        writer.setEventHandler { [self] in flush() }
+        reader.setCancelHandler { [self] in sourceCancelled() }
+        writer.setCancelHandler { [self] in sourceCancelled() }
         queue.async { [self] in
-            self.source = source
+            self.reader = reader
+            self.writer = writer
             deliver()
-            source.resume()
+            reader.resume()
         }
     }
 
@@ -236,51 +299,69 @@ public final class ControlConnection: @unchecked Sendable {
         return (ControlConnection(descriptor: descriptor, buffered: Data(buffer[(newline + 1)...])), hello)
     }
 
+    /// Queues `message` to go out after those sent before it. Messages sent after closing are dropped.
     public func send(_ message: ControlMessage) {
         guard let data = message.encoded() else { return }
-        let accepted = pending.withLock { bytes in
-            guard message.type != .console || bytes + data.count <= Self.maximumPendingBytes else { return false }
-            bytes += data.count
-            return true
-        }
-        guard accepted else { return }
         queue.async { [self] in
-            defer { pending.withLock { $0 -= data.count } }
-            guard !closed else { return }
-            let written = data.withUnsafeBytes { bytes -> Bool in
-                var offset = 0
-                while offset < bytes.count {
-                    let count = write(descriptor, bytes.baseAddress! + offset, bytes.count - offset)
-                    if count < 0 {
-                        if errno == EINTR { continue }
-                        return false
-                    }
-                    offset += count
-                }
-                return true
-            }
-            if !written { finish() }
+            guard !closing else { return }
+            if message.type == .console && outbox.count + data.count > Self.maximumOutboxBytes { return }
+            outbox.append(data)
+            flush()
         }
     }
 
-    /// Closes the connection after the messages already sent, and ends `messages`.
-    public func close() { queue.async { [self] in finish() } }
+    /// Ends `messages` and closes the connection once the messages already sent are written, or the drain
+    /// timeout passes.
+    public func close() { queue.async { [self] in beginClosing() } }
 
-    /// Closes the connection like `close`, and returns once the messages already sent are written.
+    /// Closes the connection like `close`, and returns once it is closed.
     public func closeAfterSending() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
-                finish()
-                done.resume()
+                if finished { return done.resume() }
+                waiters.append(done)
+                beginClosing()
             }
         }
+    }
+
+    private func beginClosing() {
+        guard !closing else { return }
+        closing = true
+        continuation.finish()
+        if outbox.isEmpty { return finish() }
+        let (seconds, attoseconds) = drainTimeout.components
+        queue.asyncAfter(deadline: .now() + Double(seconds) + Double(attoseconds) / 1e18) { [self] in finish() }
+    }
+
+    private func flush() {
+        while !finished && !outbox.isEmpty {
+            let count = outbox.withUnsafeBytes { write(descriptor, $0.baseAddress!, $0.count) }
+            if count > 0 {
+                outbox.removeFirst(count)
+            } else if count < 0 && errno == EAGAIN {
+                // Full: the writer calls back once the peer reads.
+                if !waitingToWrite {
+                    waitingToWrite = true
+                    writer?.resume()
+                }
+                return
+            } else if count >= 0 || errno != EINTR {
+                return finish()
+            }
+        }
+        if waitingToWrite && !finished {
+            waitingToWrite = false
+            writer?.suspend()
+        }
+        if closing { finish() }
     }
 
     private func receive() {
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         let count = read(descriptor, &chunk, chunk.count)
         if count > 0 {
-            buffer.append(contentsOf: chunk[..<count])
+            inbox.append(contentsOf: chunk[..<count])
             deliver()
         } else if count == 0 || errno != EINTR && errno != EAGAIN {
             finish()
@@ -288,19 +369,34 @@ public final class ControlConnection: @unchecked Sendable {
     }
 
     private func deliver() {
-        while !closed, let newline = buffer.firstIndex(of: 0x0A) {
-            let line = buffer[buffer.startIndex..<newline]
-            if let message = ControlMessage.decode(line) { continuation.yield(message) }
-            buffer.removeSubrange(buffer.startIndex...newline)
+        while !closing, let newline = inbox.firstIndex(of: 0x0A) {
+            let line = inbox[inbox.startIndex..<newline]
+            if let message = ControlMessage.decode(line), backlog.admit(message) { continuation.yield(message) }
+            inbox.removeSubrange(inbox.startIndex...newline)
         }
-        if buffer.count > Self.maximumLineBytes { finish() }
+        if inbox.count > Self.maximumLineBytes { finish() }
     }
 
     private func finish() {
-        guard !closed else { return }
-        closed = true
+        guard !finished else { return }
+        finished = true
+        closing = true
         continuation.finish()
-        source?.cancel()
+        outbox = Data()
+        reader?.cancel()
+        // A suspended source never runs its cancel handler.
+        if !waitingToWrite {
+            waitingToWrite = true
+            writer?.resume()
+        }
+        writer?.cancel()
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+
+    private func sourceCancelled() {
+        openSources -= 1
+        if openSources == 0 { Darwin.close(descriptor) }
     }
 }
 
@@ -317,7 +413,11 @@ public final class ControlServer: Sendable {
     }
 
     /// Replaces a stale socket, one with nothing answering. Throws `InUse` if another lazyxcode answers.
-    public init(url: URL, directory: String, accept: @escaping @Sendable (ControlConnection) -> Void) throws {
+    /// `drainTimeout` bounds how long closing a connection waits for a client that has stopped reading.
+    public init(
+        url: URL, directory: String, drainTimeout: Duration = .seconds(5),
+        accept: @escaping @Sendable (ControlConnection) -> Void
+    ) throws {
         self.url = url
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
@@ -363,15 +463,13 @@ public final class ControlServer: Sendable {
                     return
                 }
                 _ = fcntl(client, F_SETFD, FD_CLOEXEC)
-                // Accepted sockets inherit the listener's non-blocking flag. Connections write with blocking calls.
-                _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK)
                 var user: uid_t = 0
                 var group: gid_t = 0
                 guard getpeereid(client, &user, &group) == 0, user == getuid() else {
                     Darwin.close(client)
                     continue
                 }
-                let connection = ControlConnection(descriptor: client)
+                let connection = ControlConnection(descriptor: client, drainTimeout: drainTimeout)
                 connection.send(.hello(directory: directory))
                 accept(connection)
             }
