@@ -100,6 +100,39 @@ lazyxcode logs --follow            # stream the running app's output until it ex
 - `logs` prints the last `--lines` lines (100 by default) of the latest run's app console. `logs --follow` attaches to the app that's running now, whether lazyxcode or `lazyxcode run` started it. If the run is still building, it waits for the app to start. It exits when the app exits. A Mac app that lazyxcode opens runs on its own, so lazyxcode doesn't capture its output; use `lazyxcode run` for one.
 - When nothing matches, such as `last --kind test` before any test run or `logs --follow` with no running app, the command prints why and exits with status 1. With `--json`, it prints `{"status": "not_found", ...}`. A usage error exits with status 2.
 
+### List schemes and destinations
+
+`lazyxcode schemes` lists the project's shared schemes, and `lazyxcode destinations` lists the simulators, devices, and Macs Xcode can build a scheme for now, with the UDIDs and names that `--destination` accepts. The saved choice is marked with `*`. Add `--scheme <name>` to `destinations` for a scheme other than the saved one, and `--json` to either for one JSON document.
+
+### Use lazyxcode from an MCP agent
+
+`lazyxcode mcp` starts a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio for the project in the current directory, so an agent can build, run, and test through typed tools instead of a shell. Its tools are `build`, `run`, `test`, `last`, `activities`, `schemes`, and `destinations`. Each returns the JSON document that the matching `lazyxcode <command> --json` prints, and shares the saved choices, DerivedData, and Activity history with lazyxcode.
+
+Add it to Claude Code from your app's directory:
+
+```sh
+claude mcp add lazyxcode -- lazyxcode mcp
+```
+
+For other agents, add it to the MCP configuration. Use `--directory` when the agent doesn't start servers in your app's directory:
+
+```json
+{
+  "mcpServers": {
+    "lazyxcode": {
+      "command": "lazyxcode",
+      "args": ["mcp", "--directory", "/path/to/your/app"]
+    }
+  }
+}
+```
+
+- `build`, `run`, and `test` take optional `scheme` and `destination` arguments, like `--scheme` and `--destination`. `test` takes `only`, a list of test targets, classes, or tests. `last` takes `kind` or `id`, and `activities` takes `limit`.
+- While they work, `build`, `run`, and `test` send progress notifications with the current step and the app's output. Cancelling a call stops the build, run, or test, the way Ctrl-C does.
+- `run` waits until the app exits. Pass `stopAfter` with a number of seconds to quit the app that long after it starts, counted from its first console output so a slow launch doesn't use up the time. Its result adds the end of the app's console output, as `console` and as a second text block.
+- The server runs one `build`, `run`, or `test` at a time. A second call waits until the first finishes.
+- A failed build or test, or a usage error, sets `isError` on the result. The JSON says what went wrong.
+
 ### Simulators and devices
 
 Press `d` to open the Devices window. It lists every simulator and physical device Xcode knows about.

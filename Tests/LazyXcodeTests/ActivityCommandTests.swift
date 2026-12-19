@@ -15,11 +15,14 @@ actor FakeXcode: CommandRunning {
     /// Keeps the app running until the run is cancelled, like an app that doesn't quit by itself.
     var appKeepsRunning = false
     var launched = false
+    /// How long `simctl launch` takes to start the app and print its first output.
+    var launchDelay: Duration = .zero
     /// The running app's console, for printing more output while it runs.
     var appConsole: (@Sendable (Data) -> Void)?
     init(developer: String) { self.developer = developer }
     func appPrints(_ text: String) { appConsole?(Data(text.utf8)) }
     func keepAppRunning() { appKeepsRunning = true }
+    func delayLaunch(_ delay: Duration) { launchDelay = delay }
     func failBuild(_ output: String) {
         buildOutput = output
         buildFails = true
@@ -33,6 +36,7 @@ actor FakeXcode: CommandRunning {
         case "xcrun" where arguments.starts(with: ["simctl", "launch"]):
             launched = true
             appConsole = output
+            try await Task.sleep(for: launchDelay)
             output?(Data("hello from the app\n".utf8))
             if appKeepsRunning { try await Task.sleep(for: .seconds(60)) }
             return Data()

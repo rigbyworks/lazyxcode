@@ -106,6 +106,15 @@ enum ActivityCommand {
         var console: @Sendable (Data, _ toError: Bool) -> Void = { data, toError in
             (toError ? FileHandle.standardError : FileHandle.standardOutput).write(data)
         }
+        /// Milestones of an activity, in JSON mode too, for the MCP server's progress notifications.
+        var progress: @Sendable (Progress) -> Void = { _ in }
+    }
+
+    enum Progress: Equatable, Sendable {
+        /// The scheme and destination are chosen and the activity has started.
+        case started(scheme: String, destination: Destination)
+        /// A run's app has started.
+        case launched
     }
 
     /// Runs the command and returns the exit status.
@@ -124,6 +133,17 @@ enum ActivityCommand {
             output.standard(help(operation))
             return 0
         }
+        return await run(
+            options, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot, output: output)
+    }
+
+    /// Runs parsed options, as the command line and the MCP server do, and returns the exit status.
+    @MainActor
+    static func run(
+        _ options: Options, directory: URL, client: XcodeClient = XcodeClient(), stateRoot: URL = Store.stateRoot,
+        cacheRoot: URL = Store.cacheRoot, output: Output = Output()
+    ) async -> Int32 {
+        let operation = options.request.operation
         let json = options.json
         func fail(_ error: any Error, status: Int32) -> Int32 {
             if json {
@@ -142,6 +162,7 @@ enum ActivityCommand {
             let plan = try await resolver.plan(options.request, container: container)
             let manager = try BuildManager(
                 store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot), client: client)
+            output.progress(.started(scheme: plan.scheme, destination: plan.destination))
             if !json {
                 let verb = operation == .test ? "Testing" : operation == .run ? "Running" : "Building"
                 output.standard("\(verb) \(plan.scheme) on \(plan.destination.label)...")
@@ -149,6 +170,7 @@ enum ActivityCommand {
             let report = try await ActivityRunner(manager: manager).perform(
                 plan, console: { output.console($0, json) }, includeProduct: json,
                 onLaunch: { summary in
+                    output.progress(.launched)
                     guard !json else { return }
                     let build = ActivityReport.buildText(steps: summary.stepTimings(), diagnostics: summary.diagnostics)
                     output.standard((build.isEmpty ? "" : build + "\n\n") + "App console (Ctrl-C to stop):")

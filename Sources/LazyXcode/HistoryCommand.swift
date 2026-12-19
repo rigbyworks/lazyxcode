@@ -136,6 +136,17 @@ enum HistoryCommand {
             output.standard(help(name))
             return 0
         }
+        return await run(
+            name, options, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot,
+            output: output, pollInterval: pollInterval)
+    }
+
+    /// Runs parsed options, as the command line and the MCP server do, and returns the exit status.
+    static func run(
+        _ name: Name, _ options: Options, directory: URL, client: XcodeClient = XcodeClient(),
+        stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
+        output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200)
+    ) async -> Int32 {
         func fail(_ error: any Error, status: Int32) -> Int32 {
             if options.json {
                 output.standard(failureJSON(error, status: status))

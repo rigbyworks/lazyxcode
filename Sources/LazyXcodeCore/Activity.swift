@@ -43,15 +43,22 @@ public struct ActivityUsageError: LocalizedError, Sendable {
         var text = message
         if !schemes.isEmpty { text += "\n\nSchemes:\n" + schemes.map { "  " + $0 }.joined(separator: "\n") }
         if !destinations.isEmpty {
-            let width = destinations.map(\.label.count).max() ?? 0
             text +=
                 "\n\nAvailable destinations:\n"
-                + destinations.map {
-                    "  " + $0.label.padding(toLength: width, withPad: " ", startingAt: 0) + "  "
-                        + $0.kindLabel.padding(toLength: 9, withPad: " ", startingAt: 0) + "  " + $0.id
-                }.joined(separator: "\n")
+                + Destination.rows(destinations).map { "  " + $0 }.joined(separator: "\n")
         }
         return text
+    }
+}
+
+extension Destination {
+    /// One aligned row per destination: label, kind, and UDID.
+    public static func rows(_ destinations: [Destination]) -> [String] {
+        let width = destinations.map(\.label.count).max() ?? 0
+        return destinations.map {
+            $0.label.padding(toLength: width, withPad: " ", startingAt: 0) + "  "
+                + $0.kindLabel.padding(toLength: 9, withPad: " ", startingAt: 0) + "  " + $0.id
+        }
     }
 }
 
@@ -82,13 +89,45 @@ public struct ActivityResolver: Sendable {
         return containers.first { $0.path == preferences.containers[key] } ?? first
     }
 
+    /// The scheme saved for the project, if any. Xcode may have deleted it since.
+    public func savedScheme(for container: Container) -> String? {
+        preferences.schemes[container.path].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The destination UDID saved for the scheme, if any.
+    public func savedDestination(for container: Container, scheme: String) -> String? {
+        preferences.simulators[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The project's shared schemes, from Xcode. Updates the list the TUI shows while it starts.
+    public func schemes(in container: Container) async throws -> [String] {
+        let schemes = try await client.schemes(container)
+        cache(container).saveSchemes(schemes)
+        return schemes
+    }
+
+    /// The scheme a request without `--scheme` uses, or `requested` if the project has it.
+    public func scheme(_ requested: String?, in container: Container) async throws -> String {
+        try await scheme(requested, container: container, cache: cache(container))
+    }
+
+    /// The destinations Xcode offers for the scheme now. Updates the list the TUI shows while it starts.
+    public func destinations(for scheme: String, in container: Container) async throws -> [Destination] {
+        let destinations = try await client.destinations(container, scheme: scheme)
+        if !destinations.isEmpty { cache(container).saveDestinations(destinations, scheme: scheme) }
+        return destinations
+    }
+
+    private func cache(_ container: Container) -> DiscoveryCache {
+        DiscoveryCache(store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot))
+    }
+
     public func plan(_ request: ActivityRequest, container: Container) async throws -> ActivityPlan {
         guard request.operation != .discoverTests else { throw ActivityUsageError("Unsupported operation.") }
         guard request.only.isEmpty || request.operation == .test else {
             throw ActivityUsageError("--only applies to lazyxcode test.")
         }
-        let cache = DiscoveryCache(
-            store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot))
+        let cache = cache(container)
         let scheme = try await scheme(request.scheme, container: container, cache: cache)
         let destination = try await destination(request.destination, scheme: scheme, container: container, cache: cache)
         return ActivityPlan(
@@ -99,7 +138,7 @@ public struct ActivityResolver: Sendable {
 
     private func scheme(_ requested: String?, container: Container, cache: DiscoveryCache) async throws -> String {
         // The TUI checked the saved scheme when it was chosen. Xcode reports one deleted since as a build failure.
-        if requested == nil, let saved = preferences.schemes[container.path], !saved.isEmpty { return saved }
+        if requested == nil, let saved = savedScheme(for: container) { return saved }
         var schemes = cache.schemes() ?? []
         if let requested, schemes.contains(requested) { return requested }
         // Like the TUI, a project with one scheme needs no choice.
@@ -122,7 +161,7 @@ public struct ActivityResolver: Sendable {
     private func destination(
         _ requested: String?, scheme: String, container: Container, cache: DiscoveryCache
     ) async throws -> Destination {
-        let saved = preferences.simulators[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
+        let saved = savedDestination(for: container, scheme: scheme)
         let wanted = requested ?? saved
         // For a UDID, such as a saved choice, the TUI's last list for this scheme avoids a slow query to Xcode.
         // A simulator deleted since then is caught here. A physical device may have been unplugged, so Xcode
