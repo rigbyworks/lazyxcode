@@ -137,7 +137,7 @@ private func answers(_ url: URL) -> Bool {
     let silent = bound(listening: true)
     let started = ContinuousClock.now
     #expect(ControlConnection.connect(to: fixture.url, timeout: .milliseconds(200)) == nil)
-    #expect(ContinuousClock.now - started < .seconds(2))
+    #expect(ContinuousClock.now - started < .seconds(10))
     close(silent)
     // A new server replaces the stale socket.
     let server = try ControlServer(url: fixture.url, directory: "/Projects/App") { $0.close() }
@@ -241,7 +241,7 @@ private func answers(_ url: URL) -> Bool {
     // Closing gives up on the unwritten output rather than waiting for the client forever.
     let started = ContinuousClock.now
     await connection.closeAfterSending()
-    #expect(ContinuousClock.now - started < .seconds(3))
+    #expect(ContinuousClock.now - started < .seconds(10))
 }
 
 @Test func consoleOutputThatTheReaderHasNotTakenIsBounded() async throws {

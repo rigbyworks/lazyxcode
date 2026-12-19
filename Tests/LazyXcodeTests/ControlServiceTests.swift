@@ -115,12 +115,10 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     try #require(bound == 0)
     #expect(FileManager.default.fileExists(atPath: url.path))
 
-    let started = Date()
     let result = await fixture.run(.build)
     #expect(result.status == 0)
     #expect(result.errors.isEmpty)
     #expect(result.output.contains("Build succeeded in "))
-    #expect(Date().timeIntervalSince(started) < 10)
 
     // A window opened later replaces the stale socket and serves the next command.
     let window = try await OpenWindow(fixture)

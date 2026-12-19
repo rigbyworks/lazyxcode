@@ -188,8 +188,9 @@ enum ActivityCommand {
         let operation = options.request.operation
         let json = options.json
         let reporter = Reporter(operation: operation, json: json, output: output)
-        if !options.standalone {
-            let socket = ControlSocket.url(for: directory, stateRoot: stateRoot)
+        let socket = ControlSocket.url(for: directory, stateRoot: stateRoot)
+        // Checking for the file first keeps the usual case, with no window open, from waiting on another task.
+        if !options.standalone, FileManager.default.fileExists(atPath: socket.path) {
             if let (connection, _) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value {
                 return await runInSession(
                     options.request, requester: options.requester, json: json, connection: connection,
