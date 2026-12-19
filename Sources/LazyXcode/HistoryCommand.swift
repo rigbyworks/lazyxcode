@@ -295,10 +295,13 @@ enum HistoryCommand {
             }
             return mac
         }
-        var filter = UnifiedLogFilter.load(from: history.store)
-        if let level = options.level { filter.level = level }
-        if let subsystem = options.subsystem { filter.subsystem = subsystem.isEmpty ? nil : subsystem }
-        if let category = options.category { filter.category = category.isEmpty ? nil : category }
+        lazy var filter = {
+            var filter = UnifiedLogFilter.load(from: history.store)
+            if let level = options.level { filter.level = level }
+            if let subsystem = options.subsystem { filter.subsystem = subsystem.isEmpty ? nil : subsystem }
+            if let category = options.category { filter.category = category.isEmpty ? nil : category }
+            return filter
+        }()
         while true {
             guard let run = try next() else {
                 if clock.now >= waitUntil {
@@ -327,7 +330,11 @@ enum HistoryCommand {
                     stop: stop, output: { output.console($0, false) })
             last = result
             // Stopped for a newer run, or ended, maybe to make way for one that is in the history moments later.
-            guard !result.record.phase.active else { continue }
+            guard !result.record.phase.active else {
+                // A run that left the history while in progress isn't waited for.
+                if (try? newRuns().isEmpty) != false { waitUntil = clock.now }
+                continue
+            }
             guard result.record.error != ProjectStore.orphanedError, clock.now < deadline else {
                 return finish(result, unified: options.unified, output: output)
             }

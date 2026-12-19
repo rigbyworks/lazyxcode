@@ -172,6 +172,24 @@ import Testing
     try await wait { await fixture.xcode.logStreamsRunning == 0 }
 }
 
+@Test func logsFollowUnifiedEndsWhenItsRunLeavesTheHistory() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.saveRun("BUILDING", phase: .building, log: "\n[lazyxcode 2026-12-18T10:00:00Z] building\n")
+    let captured = Captured()
+    let follow = Task {
+        await fixture.history(.logs, ["--follow", "--unified"], captured: captured, startTimeout: .seconds(30))
+    }
+    try await wait { captured.errors.withLock { $0.contains("Waiting for the app to start (building)...") } }
+    let removed = Date()
+    try ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache).save([])
+    let result = await follow.value
+    // It doesn't wait out the start timeout.
+    #expect(Date().timeIntervalSince(removed) < 10)
+    #expect(result.status == 1)
+    #expect(result.errors.contains("The run ended before the app started: building"))
+}
+
 @Test @MainActor func logsFollowUnifiedExplainsPhysicalDevicesAndNoRunningApp() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }
