@@ -71,7 +71,8 @@ enum MCPTools {
                 + "the app's console output added as console."
             properties["stopAfter"] = .object([
                 "type": "number", "exclusiveMinimum": 0, "maximum": 86_400,
-                "description": "Quit the app this many seconds after it starts, and return.",
+                "description":
+                    "Quit the app this many seconds after it starts (its first console output), and return.",
             ])
         default:
             title = "Build"
@@ -227,7 +228,7 @@ enum MCPTools {
         let console = ConsoleTail()
         let ticker = ProgressTicker(operation, progress: progress)
         let command = Mutex<Task<Int32, Never>?>(nil)
-        let stopper = Mutex<Task<Void, Never>?>(nil)
+        let stopper = stopAfter.map { StopTimer(after: .seconds($0)) { command.withLock { $0?.cancel() } } }
         let standard = Mutex("")
         var output = ActivityCommand.Output(
             standard: { line in standard.withLock { $0 += line + "\n" } },
@@ -235,17 +236,11 @@ enum MCPTools {
             console: { data, _ in
                 console.append(data)
                 ticker.console(data)
+                stopper?.appPrinted()
             })
         output.progress = { event in
             ticker.update(event)
-            guard event == .launched, let stopAfter else { return }
-            stopper.withLock {
-                $0 = Task {
-                    try? await Task.sleep(for: .seconds(stopAfter))
-                    guard !Task.isCancelled else { return }
-                    command.withLock { $0?.cancel() }
-                }
-            }
+            if event == .launched { stopper?.launching() }
         }
         let task = Task { @MainActor [output] in
             await ActivityCommand.run(
@@ -261,7 +256,7 @@ enum MCPTools {
         }
         ticking?.cancel()
         ticker.flush(final: true)
-        stopper.withLock { $0?.cancel() }
+        stopper?.cancel()
         var result = result(status: status, text: standard.withLock { $0 })
         if operation == .run, let tail = console.lines() {
             result.more.append(
@@ -352,6 +347,48 @@ enum MCPTools {
             case .null: return nil
             case .number(let number) where number > 0 && number <= 86_400: return number
             default: throw UsageError("\(key) must be a number of seconds greater than 0 and at most 86400")
+            }
+        }
+    }
+
+    /// Quits a run's app `stopAfter` seconds after it starts. lazyxcode reports a launch before `simctl` or
+    /// `devicectl` starts the app, and those block while it runs, so the app's first output, such as the PID they
+    /// print, marks the start. An app that prints nothing gets `allowance` to start.
+    final class StopTimer: Sendable {
+        static let allowance: Duration = .seconds(30)
+        private let duration: Duration
+        private let stop: @Sendable () -> Void
+        private let state = Mutex((launching: false, timers: [Task<Void, Never>](), started: false))
+
+        init(after duration: Duration, stop: @escaping @Sendable () -> Void) {
+            self.duration = duration
+            self.stop = stop
+        }
+
+        func launching() {
+            state.withLock { state in
+                guard !state.launching else { return }
+                state.launching = true
+                state.timers.append(start(after: Self.allowance + duration))
+            }
+        }
+
+        func appPrinted() {
+            state.withLock { state in
+                guard state.launching, !state.started else { return }
+                state.started = true
+                for timer in state.timers { timer.cancel() }
+                state.timers = [start(after: duration)]
+            }
+        }
+
+        func cancel() { state.withLock { $0.timers.forEach { $0.cancel() } } }
+
+        private func start(after delay: Duration) -> Task<Void, Never> {
+            Task { [stop] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                stop()
             }
         }
     }

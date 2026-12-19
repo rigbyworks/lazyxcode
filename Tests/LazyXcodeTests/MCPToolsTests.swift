@@ -136,6 +136,8 @@ private func stable(_ report: JSONValue) -> JSONValue {
     defer { fixture.remove() }
     try fixture.savePreferences(destination: "SIM-1")
     await fixture.xcode.keepAppRunning()
+    // The time simctl takes to start the app doesn't count.
+    await fixture.xcode.delayLaunch(.milliseconds(500))
     let progress = Messages()
     let result = try await fixture.call("run", ["stopAfter": 0.2], progress: progress)
     #expect(!result.isError)
