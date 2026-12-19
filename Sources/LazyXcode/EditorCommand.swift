@@ -24,6 +24,15 @@ enum EditorCommand {
         lazyxcode bsp [--directory <path>] is the server itself. sourcekit-lsp runs it.
         """
 
+    static let serverHelp = """
+        Usage: lazyxcode bsp [--directory <path>]
+
+        The Build Server Protocol server that sourcekit-lsp starts from buildServer.json. It reads JSON-RPC on stdin
+        and writes it on stdout. Run lazyxcode lsp setup to write buildServer.json.
+
+          --directory <path>   Serve the project in this directory until the editor names its root
+        """
+
     struct Options: Equatable {
         var directory: String?
         var force = false
@@ -73,6 +82,7 @@ enum EditorCommand {
     ) async -> Int32 {
         var arguments = arguments
         let name = command == "bsp" ? "bsp" : "lsp setup"
+        let help = command == "bsp" ? serverHelp : help
         if command == "lsp" {
             if arguments.first == "--help" || arguments.first == "-h" {
                 output(help)

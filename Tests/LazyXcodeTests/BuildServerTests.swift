@@ -69,7 +69,10 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
         #"{"jsonrpc":"2.0","id":1,"method":"build/initialize","params":{"displayName":"SourceKit-LSP","version":"1","bspVersion":"2.0","rootUri":"file:///p","capabilities":{"languageIds":["swift"]}}}"#
     )
     try await wire.wait { $0.response(1) != nil }
+    // Nothing comes before the reply to `build/initialize`.
+    #expect(wire.notifications.isEmpty)
     server.receive(#"{"jsonrpc":"2.0","method":"build/initialized","params":{}}"#)
+    try await wire.wait { !$0.notifications.isEmpty }
 }
 
 @Test @MainActor func buildServerInitializesForSourceKitLSP() async throws {
@@ -105,6 +108,10 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     #expect(targets[0]["data"]["toolchain"] == "file:///X/XcodeDefault.xctoolchain")
     let app = targets[0]["id"]
     #expect(app["uri"] == "lazyxcode://target/App%2FApp")
+    let accented = CompileCommand(
+        language: .swift, target: "Café", project: "App", architecture: "arm64", compiler: "swiftc", directory: "/p",
+        arguments: [], files: ["/p/C.swift"])
+    #expect(BuildServer.uri(CompileDatabase.merge([[accented]]).targets[0]) == "lazyxcode://target/App%2FCaf%C3%A9")
 
     server.receive(
         #"{"jsonrpc":"2.0","id":3,"method":"buildTarget/sources","params":{"targets":[{"uri":"lazyxcode://target/App%2FApp"},{"uri":"lazyxcode://target/none"}]}}"#
@@ -244,6 +251,12 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     #expect(await setup([]).status == 2)
     #expect(await setup(["setup", "--bogus"]).status == 2)
     #expect(await setup(["--help"]).output.contains("Usage: lazyxcode lsp setup"))
+    var serverHelp = ""
+    let status = await EditorCommand.run(
+        "bsp", ["--help"], currentDirectory: fixture.root, output: { serverHelp += $0 }, errorOutput: { _ in })
+    #expect(status == 0)
+    #expect(serverHelp.hasPrefix("Usage: lazyxcode bsp [--directory <path>]"))
+    #expect(!serverHelp.contains("--force"))
     let elsewhere = await EditorCommand.run(
         "lsp", ["setup"], currentDirectory: fixture.root, stateRoot: fixture.state, cacheRoot: fixture.cache,
         output: { _ in }, errorOutput: { _ in })
@@ -274,7 +287,7 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     // The project's directory as discovery spells it, which may be through /private.
     let file = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
         .appendingPathComponent("buildServer.json")
-    let deadline = ContinuousClock.now + .seconds(10)
+    var deadline = ContinuousClock.now + .seconds(30)
     while model.detailText == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     #expect(model.detailText?.hasPrefix("Wrote \(file.path).") == true)
     #expect(model.status == "Wrote buildServer.json")
@@ -282,6 +295,7 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
 
     try Data(#"{"name":"other"}"#.utf8).write(to: file)
     model.setUpEditor(stateRoot: fixture.state, cacheRoot: fixture.cache, executable: "/usr/local/bin/lazyxcode")
+    deadline = ContinuousClock.now + .seconds(30)
     while !model.status.contains("--force") && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(10))
     }

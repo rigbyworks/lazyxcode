@@ -81,6 +81,38 @@ private let fileLists = [
         ])
 }
 
+@Test func editorArgumentsDropPassedOnBuildOnlyFlagsWithTheirPrefix() {
+    let swift = command("App", ["/p/A.swift"])
+    var passed = swift
+    passed.arguments = [
+        "-Xfrontend", "-validate-clang-modules-once", "-module-name", "App", "-Xfrontend",
+        "-const-gather-protocols-list", "-Xfrontend", "/dd/list.json", "-Xfrontend", "-serialize-debugging-options",
+        "-Xcc", "-DDEBUG=1", "/p/A.swift",
+    ]
+    #expect(
+        passed.editorArguments == [
+            "-module-name", "App", "-Xfrontend", "-serialize-debugging-options", "-Xcc", "-DDEBUG=1", "/p/A.swift",
+        ])
+}
+
+@Test func swiftResponseFilesAreExpanded() throws {
+    let text = """
+        SwiftDriver App normal arm64 com.apple.xcode.tools.swift.compiler (in target 'App' from project 'Demo')
+            cd /p
+            builtin-SwiftDriver -- /X/swiftc -module-name App @/dd/App.SwiftFileList @/dd/App-args.resp -c
+
+        """
+    let files = [
+        "/dd/App.SwiftFileList": "/p/A.swift\n", "/dd/App-args.resp": "-I /dd/Products\n-D DEBUG\n/p/Extra.swift\n",
+    ]
+    let swift = try #require(BuildLogCommands.parse(text) { files[$0] }.first)
+    #expect(
+        swift.arguments == [
+            "-module-name", "App", "/p/A.swift", "-I", "/dd/Products", "-D", "DEBUG", "/p/Extra.swift", "-c",
+        ])
+    #expect(swift.files == ["/p/A.swift", "/p/Extra.swift"])
+}
+
 @Test func shellSplittingHandlesXcodeQuoting() {
     #expect(BuildLogCommands.split(#"a\ b 'c d' "e \"f\"" g\=h"#) == ["a b", "c d", #"e "f""#, "g=h"])
     #expect(BuildLogCommands.split("  one   two  ") == ["one", "two"])
@@ -119,6 +151,21 @@ private func command(
     // The x86_64 command serves a Mac without an arm64 build of the target.
     #expect(
         CompileDatabase.merge([newest], architecture: "x86_64").target(id: "Demo/Kit")?.swift?.arguments[2] == "intel")
+}
+
+@Test func mergingLeavesOutTargetsWhoseFilesMovedToNewerOnes() {
+    // Kit was renamed Core. Widget shares one file with App, and keeps its own.
+    let newest = [
+        command("Core", ["/p/Kit/K.swift", "/p/Kit/L.swift"]), command("App", ["/p/App/A.swift", "/p/Shared.swift"]),
+    ]
+    let older = [
+        command("Kit", ["/p/Kit/K.swift", "/p/Kit/L.swift"]),
+        command("Widget", ["/p/Widget/W.swift", "/p/Shared.swift"]),
+        command("Legacy", ["/p/Kit/K.m"], language: .clang),
+    ]
+    let database = CompileDatabase.merge([newest, older], architecture: "arm64")
+    #expect(database.targets.map(\.name) == ["App", "Core", "Legacy", "Widget"])
+    #expect(database.command(for: "/p/Kit/K.swift")?.target == "Core")
 }
 
 @Test func commandsFollowTheEditorsSpellingOfTheProjectPath() throws {
@@ -168,14 +215,17 @@ private struct EditorFixture {
     /// Saves a finished build whose log compiles `files` into a module named after `target`.
     func build(
         scheme: String = "App", destination: Destination, target: String = "App", files: [String],
-        at date: Date, phase: Phase = .succeeded
+        at date: Date, phase: Phase = .succeeded, operation: LazyXcodeCore.Operation = .build
     ) throws -> BuildRecord {
         let derivedData = store.derivedData(slot: 0)
+        for file in files where !FileManager.default.fileExists(atPath: file) {
+            FileManager.default.createFile(atPath: file, contents: nil)
+        }
         let list = derivedData.appendingPathComponent("\(target)-\(UUID().uuidString).SwiftFileList")
         try FileManager.default.createDirectory(at: derivedData, withIntermediateDirectories: true)
         try files.map { $0 + "\n" }.joined().write(to: list, atomically: true, encoding: .utf8)
         var record = BuildRecord(
-            container: container, scheme: scheme, destination: destination, operation: .build,
+            container: container, scheme: scheme, destination: destination, operation: operation,
             derivedData: derivedData.path, logPath: store.logURL(id: UUID().uuidString).path)
         record.startedAt = date
         record.phase = phase
@@ -279,6 +329,12 @@ private let mac = Destination(id: "MAC", name: "My Mac", platform: "macOS")
     let source = fixture.project.appendingPathComponent("A.swift").path
     _ = try fixture.build(destination: iPhone, files: [source], at: Date(), phase: .building)
     #expect(fixture.load().problem?.hasPrefix("Build App on iPhone 16 (18.4)") == true)
+    // A test builds and tests in one step. A run has finished building once it installs the app.
+    _ = try fixture.build(destination: iPhone, files: [source], at: Date(), phase: .testing, operation: .test)
+    #expect(fixture.load().problem?.hasPrefix("Build App on iPhone 16 (18.4)") == true)
+    let running = try fixture.build(destination: iPhone, files: [source], at: Date(), phase: .running, operation: .run)
+    #expect(fixture.load().builds == [running.id])
+    try fixture.store.save(fixture.store.records().filter { $0.id != running.id })
 
     _ = try fixture.build(destination: iPhone, files: [source], at: Date(timeIntervalSince1970: 10))
     #expect(fixture.load().problem == nil)

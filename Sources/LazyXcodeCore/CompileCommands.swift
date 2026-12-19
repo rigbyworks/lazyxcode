@@ -39,6 +39,18 @@ public struct CompileCommand: Codable, Hashable, Sendable {
         while index < arguments.endIndex {
             let argument = arguments[index]
             index += 1
+            // `-Xfrontend -flag` passes one argument on. Its value, if any, follows with the prefix again.
+            if Self.passThrough.contains(argument), index < arguments.endIndex {
+                let passed = arguments[index]
+                index += 1
+                if Self.buildOnlyOptions.contains(passed) {
+                    if index < arguments.endIndex, arguments[index] == argument { index += 1 }
+                    index += 1
+                } else if !Self.buildOnlyFlags.contains(passed) {
+                    result += [argument, passed]
+                }
+                continue
+            }
             if Self.buildOnlyFlags.contains(argument) { continue }
             if Self.buildOnlyOptions.contains(argument) {
                 index += 1
@@ -48,6 +60,8 @@ public struct CompileCommand: Codable, Hashable, Sendable {
         }
         return result
     }
+
+    static let passThrough: Set<String> = ["-Xfrontend", "-Xcc", "-Xllvm", "-Xclang-linker", "-Xlinker"]
 
     static let buildOnlyFlags: Set<String> = [
         "-c", "-disable-cmo", "-emit-dependencies", "-emit-module", "-emit-objc-header", "-enable-batch-mode",
@@ -112,8 +126,12 @@ public enum BuildLogCommands {
                     files += sources
                     arguments += sources
                 } else {
-                    if word.hasSuffix(".swift"), !word.hasPrefix("-") { files.append(word) }
-                    arguments.append(word)
+                    // Other response files hold flags.
+                    let expanded = word.hasPrefix("@") ? readFile(String(word.dropFirst())).map { split($0[...]) } : nil
+                    for argument in expanded ?? [word] {
+                        if argument.hasSuffix(".swift"), !argument.hasPrefix("-") { files.append(argument) }
+                        arguments.append(argument)
+                    }
                 }
             }
             guard !files.isEmpty else { return nil }
@@ -213,8 +231,13 @@ public struct CompileDatabase: Equatable, Sendable {
 
     /// Merges logs given newest first. A newer log's command for a module or file replaces an older one. Within a
     /// log, the command for `architecture` is preferred when the build compiled for several.
+    ///
+    /// An older log's target is left out when newer logs compile all of its files in other targets, as after a target
+    /// is renamed or its files move.
     public static func merge(_ logs: [[CompileCommand]], architecture: String = hostArchitecture) -> CompileDatabase {
         var targets: [String: Target] = [:]
+        // The target that newer logs compile each file in.
+        var claimed: [String: String] = [:]
         for commands in logs {
             // One Swift command per target, and one clang command per file.
             var chosen: [String: CompileCommand] = [:]
@@ -224,8 +247,15 @@ public struct CompileDatabase: Equatable, Sendable {
                 if let existing = chosen[key], existing.architecture == architecture { continue }
                 chosen[key] = command
             }
+            let byTarget = Dictionary(grouping: chosen.values) { $0.project + "/" + $0.target }
+            let moved = Set(
+                byTarget.filter { id, commands in
+                    targets[id] == nil
+                        && commands.flatMap(\.files).allSatisfy { claimed[$0].map { $0 != id } ?? false }
+                }.keys)
             for command in chosen.values {
                 let id = command.project + "/" + command.target
+                if moved.contains(id) { continue }
                 var target =
                     targets[id] ?? Target(project: command.project, name: command.target, swift: nil, clang: [:])
                 switch command.language {
@@ -235,6 +265,9 @@ public struct CompileDatabase: Equatable, Sendable {
                     if let file = command.files.first, target.clang[file] == nil { target.clang[file] = command }
                 }
                 targets[id] = target
+            }
+            for (id, commands) in byTarget where !moved.contains(id) {
+                for file in commands.flatMap(\.files) where claimed[file] == nil { claimed[file] = id }
             }
         }
         return CompileDatabase(targets: targets.keys.sorted().compactMap { targets[$0] })

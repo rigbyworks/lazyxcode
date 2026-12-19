@@ -9,7 +9,7 @@ public struct EditorBuildSettings: Equatable, Sendable {
     /// The selected destination's name, for messages.
     public var destination: String?
     public var database = CompileDatabase()
-    /// The DerivedData of the newest build the arguments come from, or else the project's first DerivedData slot.
+    /// The project's first DerivedData slot, where its builds go unless two run at once. The editor reads its index.
     public var derivedData: String?
     /// Where SourceKit-LSP may keep its index database, in lazyxcode's cache for the project.
     public var indexDatabasePath: String?
@@ -55,7 +55,7 @@ public struct EditorBuildSettings: Equatable, Sendable {
             ?? records.first { $0.simulator.id == destinationID }?.simulator
         settings.destination = destination?.label ?? destinationID
         let builds = records.filter { record in
-            guard record.scheme == scheme, !record.phase.active, let destinationID else { return false }
+            guard record.scheme == scheme, record.phase.built(record.operation), let destinationID else { return false }
             let sameDestination =
                 destination.map { $0.platform == record.simulator.platform } ?? (record.simulator.id == destinationID)
             return sameDestination && FileManager.default.fileExists(atPath: record.logPath)
@@ -66,16 +66,18 @@ public struct EditorBuildSettings: Equatable, Sendable {
         // last time stay under the newer builds.
         let selection = destination.map { scheme + "\0" + $0.platform } ?? destinationID.map { scheme + "\0" + $0 }
         let saved = selection.flatMap { cache.saved(for: $0, store: store) }
+        // A target that has since been deleted, with its files.
+        let savedCommands = (saved?.commands ?? []).filter {
+            $0.files.contains { FileManager.default.fileExists(atPath: $0) }
+        }
         guard let derivedData = builds.first?.derivedDataKey ?? saved?.derivedData else {
             settings.problem =
                 "Build \(target) in lazyxcode, or run lazyxcode build, for completion and imports. "
                 + "lazyxcode has no build of it yet."
             return settings
         }
-        settings.derivedData = derivedData
         settings.builds = builds.map(\.id)
-        let merged = CompileDatabase.merge(
-            builds.map { cache.commands(for: $0, store: store) } + [saved?.commands ?? []])
+        let merged = CompileDatabase.merge(builds.map { cache.commands(for: $0, store: store) } + [savedCommands])
         if let selection, merged.commands != saved?.commands, !merged.targets.isEmpty {
             cache.save(.init(derivedData: derivedData, commands: merged.commands), for: selection, store: store)
         }
@@ -96,6 +98,17 @@ public struct EditorBuildSettings: Equatable, Sendable {
 
 /// The commands parsed from each finished build's log, in memory and in the project's cache, so each log is read
 /// once.
+extension Phase {
+    /// Whether an activity in this phase has finished building, so its log has the build's compiler invocations. A
+    /// run is past its build while it installs and runs the app. A test's build and test run are one step.
+    func built(_ operation: Operation?) -> Bool {
+        switch self {
+        case .booting, .installing, .launching, .running: operation == .run
+        default: !active
+        }
+    }
+}
+
 public final class CompileCommandCache: Sendable {
     private let memory = Mutex<[String: [CompileCommand]]>([:])
 
@@ -105,6 +118,10 @@ public final class CompileCommandCache: Sendable {
     static func directory(_ store: ProjectStore) -> URL { store.cache.appendingPathComponent("lsp/commands-1") }
 
     func commands(for record: BuildRecord, store: ProjectStore) -> [CompileCommand] {
+        // The log of an app that's still running grows, so its commands are read again until it ends.
+        guard !record.phase.active else {
+            return BuildLogCommands.parse(BuildLogCommands.readFile(record.logPath) ?? "")
+        }
         if let commands = memory.withLock({ $0[record.id] }) { return commands }
         let file = Self.directory(store).appendingPathComponent(record.id + ".json")
         let commands: [CompileCommand]

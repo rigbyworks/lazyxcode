@@ -30,6 +30,10 @@ final class BuildServer {
     private var watcher: Task<Void, Never>?
     /// The problem the editor shows now, if any.
     private var shownProblem: String?
+    /// Whether SourceKit-LSP has the reply to `build/initialize`, before which the server sends no notifications.
+    private var initialized = false
+    /// The signature from before the first load, so the watcher sees a change made during it.
+    private var baseline: String?
     var onExit: @MainActor () -> Void = {}
 
     /// - Parameters:
@@ -75,6 +79,7 @@ final class BuildServer {
         switch method {
         case "build/initialize":
             if let root = Self.path(params["rootUri"].string) { directory = URL(fileURLWithPath: root) }
+            baseline = signature(settings)
             refresh()
             respond(id) { server in server.initializeResult }
         case "build/shutdown":
@@ -98,7 +103,17 @@ final class BuildServer {
 
     private func notify(_ method: String, _ params: JSONValue) {
         switch method {
-        case "build/initialized": watch()
+        case "build/initialized":
+            guard !initialized else { return }
+            initialized = true
+            // Says what the first load found, such as that a build is needed.
+            let pending = loading
+            loading = Task { [weak self] in
+                await pending?.value
+                guard let self, let settings = self.settings else { return }
+                self.announce(settings, previous: nil)
+            }
+            watch()
         case "build/exit":
             watcher?.cancel()
             onExit()
@@ -134,6 +149,11 @@ final class BuildServer {
     private func apply(_ next: EditorBuildSettings) {
         let previous = settings
         settings = next
+        if initialized { announce(next, previous: previous) }
+    }
+
+    /// Tells SourceKit-LSP what changed, and shows the editor a problem or that it's gone.
+    private func announce(_ next: EditorBuildSettings, previous: EditorBuildSettings?) {
         if let previous, previous != next {
             write(method: "buildTarget/didChange", params: .object(["changes": .null]))
         }
@@ -175,7 +195,7 @@ final class BuildServer {
         let signature = signature
         let interval = pollInterval
         watcher = Task { [weak self] in
-            var last = signature(self?.settings)
+            var last = self?.baseline ?? signature(self?.settings)
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard let self, !Task.isCancelled else { return }
@@ -208,8 +228,12 @@ final class BuildServer {
     }
 
     static func uri(_ target: CompileDatabase.Target) -> String {
-        "lazyxcode://target/" + (target.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? target.id)
+        "lazyxcode://target/" + (target.id.addingPercentEncoding(withAllowedCharacters: unreserved) ?? target.id)
     }
+
+    /// URI characters that need no encoding. `.alphanumerics` would let non-ASCII letters through.
+    private static let unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     private func target(_ identifier: JSONValue) -> CompileDatabase.Target? {
         let uri = identifier["uri"].string
