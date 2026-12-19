@@ -9,7 +9,8 @@ public struct EditorBuildSettings: Equatable, Sendable {
     /// The selected destination's name, for messages.
     public var destination: String?
     public var database = CompileDatabase()
-    /// The project's first DerivedData slot, where its builds go unless two run at once. The editor reads its index.
+    /// The DerivedData of the newest build the arguments come from, or else the project's first slot. SourceKit-LSP
+    /// reads its index store.
     public var derivedData: String?
     /// Where SourceKit-LSP may keep its index database, in lazyxcode's cache for the project.
     public var indexDatabasePath: String?
@@ -76,8 +77,21 @@ public struct EditorBuildSettings: Equatable, Sendable {
                 + "lazyxcode has no build of it yet."
             return settings
         }
+        settings.derivedData = derivedData
         settings.builds = builds.map(\.id)
-        let merged = CompileDatabase.merge(builds.map { cache.commands(for: $0, store: store) } + [savedCommands])
+        let logs = builds.map { cache.log(for: $0, store: store) }
+        var merged = CompileDatabase.merge(logs.map(\.commands) + [savedCommands])
+        // The targets the scheme builds now, from the newest graph, which leaves out renamed and deleted ones. Tests
+        // build test targets that builds don't, and the reverse, so the newest log of the other kind adds the targets
+        // that no log of the newest one's kind builds.
+        let graphs = zip(builds, logs).compactMap { build, log in
+            log.targets.map { (test: build.operation == .test, $0) }
+        }
+        if let newest = graphs.first {
+            let sameKind = Set(graphs.filter { $0.test == newest.test }.flatMap(\.1))
+            let other = graphs.first { $0.test != newest.test }?.1.filter { !sameKind.contains($0) } ?? []
+            merged = merged.keeping(Set(newest.1 + other))
+        }
         if let selection, merged.commands != saved?.commands, !merged.targets.isEmpty {
             cache.save(.init(derivedData: derivedData, commands: merged.commands), for: selection, store: store)
         }
@@ -96,8 +110,6 @@ public struct EditorBuildSettings: Equatable, Sendable {
     }
 }
 
-/// The commands parsed from each finished build's log, in memory and in the project's cache, so each log is read
-/// once.
 extension Phase {
     /// Whether an activity in this phase has finished building, so its log has the build's compiler invocations. A
     /// run is past its build while it installs and runs the app. A test's build and test run are one step.
@@ -109,32 +121,41 @@ extension Phase {
     }
 }
 
+/// What a build's log says: the compiler invocations it ran, and the targets it built.
+struct ParsedLog: Codable, Equatable {
+    var commands: [CompileCommand]
+    var targets: [String]?
+
+    init(_ text: String) {
+        commands = BuildLogCommands.parse(text)
+        targets = BuildLogCommands.targets(text)
+    }
+}
+
+/// The parse of each finished build's log, in memory and in the project's cache, so each log is read once.
 public final class CompileCommandCache: Sendable {
-    private let memory = Mutex<[String: [CompileCommand]]>([:])
+    private let memory = Mutex<[String: ParsedLog]>([:])
 
     public init() {}
 
     /// The version is in the name, so a lazyxcode that parses logs differently doesn't reuse older results.
-    static func directory(_ store: ProjectStore) -> URL { store.cache.appendingPathComponent("lsp/commands-1") }
+    static func directory(_ store: ProjectStore) -> URL { store.cache.appendingPathComponent("lsp/logs-2") }
 
-    func commands(for record: BuildRecord, store: ProjectStore) -> [CompileCommand] {
-        // The log of an app that's still running grows, so its commands are read again until it ends.
-        guard !record.phase.active else {
-            return BuildLogCommands.parse(BuildLogCommands.readFile(record.logPath) ?? "")
-        }
-        if let commands = memory.withLock({ $0[record.id] }) { return commands }
+    func log(for record: BuildRecord, store: ProjectStore) -> ParsedLog {
+        // The log of an app that's still running grows, so it's read again until the app ends.
+        guard !record.phase.active else { return ParsedLog(BuildLogCommands.readFile(record.logPath) ?? "") }
+        if let log = memory.withLock({ $0[record.id] }) { return log }
+        let safe = record.id == (try? Store.safeComponent(record.id))
         let file = Self.directory(store).appendingPathComponent(record.id + ".json")
-        let commands: [CompileCommand]
-        if record.id == (try? Store.safeComponent(record.id)),
-            let saved = try? Store.read([CompileCommand].self, from: file)
-        {
-            commands = saved
+        let log: ParsedLog
+        if safe, let saved = try? Store.read(ParsedLog.self, from: file) {
+            log = saved
         } else {
-            commands = BuildLogCommands.parse(BuildLogCommands.readFile(record.logPath) ?? "")
-            if record.id == (try? Store.safeComponent(record.id)) { try? Store.write(commands, to: file) }
+            log = ParsedLog(BuildLogCommands.readFile(record.logPath) ?? "")
+            if safe { try? Store.write(log, to: file) }
         }
-        memory.withLock { $0[record.id] = commands }
-        return commands
+        memory.withLock { $0[record.id] = log }
+        return log
     }
 
     /// The commands a selection's arguments came from last time, and the DerivedData they point into.

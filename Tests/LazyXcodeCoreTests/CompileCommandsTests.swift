@@ -153,19 +153,20 @@ private func command(
         CompileDatabase.merge([newest], architecture: "x86_64").target(id: "Demo/Kit")?.swift?.arguments[2] == "intel")
 }
 
-@Test func mergingLeavesOutTargetsWhoseFilesMovedToNewerOnes() {
-    // Kit was renamed Core. Widget shares one file with App, and keeps its own.
-    let newest = [
-        command("Core", ["/p/Kit/K.swift", "/p/Kit/L.swift"]), command("App", ["/p/App/A.swift", "/p/Shared.swift"]),
-    ]
-    let older = [
-        command("Kit", ["/p/Kit/K.swift", "/p/Kit/L.swift"]),
-        command("Widget", ["/p/Widget/W.swift", "/p/Shared.swift"]),
-        command("Legacy", ["/p/Kit/K.m"], language: .clang),
-    ]
-    let database = CompileDatabase.merge([newest, older], architecture: "arm64")
-    #expect(database.targets.map(\.name) == ["App", "Core", "Legacy", "Widget"])
-    #expect(database.command(for: "/p/Kit/K.swift")?.target == "Core")
+@Test func buildLogTargetsComeFromTheDependencyGraph() {
+    let text = """
+        ComputeTargetDependencyGraph
+        note: Building targets in dependency order
+        note: Target dependency graph (3 targets)
+            Target 'App' in project 'Demo'
+                ➜ Explicit dependency on target 'Kit' in project 'Demo'
+            Target 'Greeting' in project 'Greeting' (no dependencies)
+            Target 'Kit' in project 'Demo' (no dependencies)
+
+        SwiftDriver App normal arm64 com.apple.xcode.tools.swift.compiler (in target 'App' from project 'Demo')
+        """
+    #expect(BuildLogCommands.targets(text) == ["Demo/App", "Greeting/Greeting", "Demo/Kit"])
+    #expect(BuildLogCommands.targets("no graph") == nil)
 }
 
 @Test func commandsFollowTheEditorsSpellingOfTheProjectPath() throws {
@@ -215,7 +216,7 @@ private struct EditorFixture {
     /// Saves a finished build whose log compiles `files` into a module named after `target`.
     func build(
         scheme: String = "App", destination: Destination, target: String = "App", files: [String],
-        at date: Date, phase: Phase = .succeeded, operation: LazyXcodeCore.Operation = .build
+        at date: Date, phase: Phase = .succeeded, operation: LazyXcodeCore.Operation = .build, graph: [String]? = nil
     ) throws -> BuildRecord {
         let derivedData = store.derivedData(slot: 0)
         for file in files where !FileManager.default.fileExists(atPath: file) {
@@ -231,12 +232,17 @@ private struct EditorFixture {
         record.phase = phase
         try FileManager.default.createDirectory(
             at: URL(fileURLWithPath: record.logPath).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try """
-        SwiftDriver \(target) normal arm64 com.apple.xcode.tools.swift.compiler (in target '\(target)' from project 'App')
-            cd \(project.path)
-            builtin-SwiftDriver -- /X/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name \(target) @\(list.path) -target \(destination.platform == "macOS" ? "arm64-apple-macos15.0" : "arm64-apple-ios18.0-simulator")
+        let graphLines = graph.map { targets in
+            "note: Target dependency graph (\(targets.count) targets)\n"
+                + targets.map { "    Target '\($0)' in project 'App' (no dependencies)\n" }.joined() + "\n"
+        }
+        try
+            ((graphLines ?? "") + """
+                SwiftDriver \(target) normal arm64 com.apple.xcode.tools.swift.compiler (in target '\(target)' from project 'App')
+                    cd \(project.path)
+                    builtin-SwiftDriver -- /X/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name \(target) @\(list.path) -target \(destination.platform == "macOS" ? "arm64-apple-macos15.0" : "arm64-apple-ios18.0-simulator")
 
-        """.write(toFile: record.logPath, atomically: true, encoding: .utf8)
+                """).write(toFile: record.logPath, atomically: true, encoding: .utf8)
         try store.save([record] + store.records(), owned: [record.id])
         return record
     }
@@ -320,6 +326,35 @@ private let mac = Destination(id: "MAC", name: "My Mac", platform: "macOS")
     let remembered = fixture.load(CompileCommandCache())
     #expect(remembered.problem == nil)
     #expect(remembered.database.targets.map(\.name) == ["App", "Library"])
+}
+
+@Test func editorSettingsKeepOnlyTargetsTheSchemeStillBuilds() throws {
+    let fixture = try EditorFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try fixture.select(scheme: "App", destination: "SIM-1")
+    let kit = fixture.project.appendingPathComponent("Kit.swift").path
+    let shared = fixture.project.appendingPathComponent("Shared.swift").path
+    let test = fixture.project.appendingPathComponent("Test.swift").path
+    let before = ["App", "Helper", "Kit"]
+    _ = try fixture.build(
+        destination: iPhone, target: "AppTests", files: [test], at: Date(timeIntervalSince1970: 10),
+        operation: .test, graph: before + ["AppTests"])
+    _ = try fixture.build(
+        destination: iPhone, target: "Kit", files: [kit], at: Date(timeIntervalSince1970: 20), graph: before)
+    _ = try fixture.build(
+        destination: iPhone, target: "Helper", files: [shared], at: Date(timeIntervalSince1970: 30), graph: before)
+    // Kit is renamed Core. Helper compiles the same file as App, and didn't need to compile again.
+    let after = ["App", "Helper", "Core"]
+    _ = try fixture.build(
+        destination: iPhone, target: "Core", files: [kit], at: Date(timeIntervalSince1970: 40), graph: after)
+    _ = try fixture.build(
+        destination: iPhone, target: "App", files: [shared], at: Date(timeIntervalSince1970: 50), graph: after)
+    let settings = fixture.load()
+    // The test's targets count, though the newest build has none.
+    #expect(settings.database.targets.map(\.name) == ["App", "AppTests", "Core", "Helper"])
+    #expect(settings.database.command(for: kit)?.target == "Core")
+    // The index store is the newest build's DerivedData.
+    #expect(settings.derivedData == fixture.store.derivedData(slot: 0).path)
 }
 
 @Test func editorSettingsSkipBuildsThatAreRunningOrWhoseDerivedDataIsGone() throws {

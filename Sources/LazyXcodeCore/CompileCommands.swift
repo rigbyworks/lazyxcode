@@ -83,6 +83,24 @@ public struct CompileCommand: Codable, Hashable, Sendable {
 /// this reads from DerivedData. A C or Objective-C file's task is `CompileC <object> <source> normal <arch> …`.
 /// An incremental build prints only the tasks it ran, so one log may hold some of a scheme's targets.
 public enum BuildLogCommands {
+    /// The `<project>/<target>` IDs in the build's target dependency graph, which every log prints, even one that
+    /// compiled nothing. `nil` when the log has no graph.
+    public static func targets(_ text: String) -> [String]? {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)[...]
+        while let line = lines.popFirst(), !line.contains("Target dependency graph (") {}
+        guard !lines.isEmpty else { return nil }
+        var targets: [String] = []
+        // `    Target 'App' in project 'Demo'`, then its dependencies, indented further.
+        while let line = lines.popFirst(), line.hasPrefix("    ") {
+            guard line.hasPrefix("    Target '"), let separator = line.range(of: "' in project '") else { continue }
+            let name = line[line.index(line.startIndex, offsetBy: "    Target '".count)..<separator.lowerBound]
+            let rest = line[separator.upperBound...]
+            guard let end = rest.firstIndex(of: "'") else { continue }
+            targets.append(rest[..<end] + "/" + name)
+        }
+        return targets
+    }
+
     public static func parse(_ text: String, readFile: (String) -> String? = Self.readFile) -> [CompileCommand] {
         var commands: [CompileCommand] = []
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false)[...]
@@ -231,13 +249,8 @@ public struct CompileDatabase: Equatable, Sendable {
 
     /// Merges logs given newest first. A newer log's command for a module or file replaces an older one. Within a
     /// log, the command for `architecture` is preferred when the build compiled for several.
-    ///
-    /// An older log's target is left out when newer logs compile all of its files in other targets, as after a target
-    /// is renamed or its files move.
     public static func merge(_ logs: [[CompileCommand]], architecture: String = hostArchitecture) -> CompileDatabase {
         var targets: [String: Target] = [:]
-        // The target that newer logs compile each file in.
-        var claimed: [String: String] = [:]
         for commands in logs {
             // One Swift command per target, and one clang command per file.
             var chosen: [String: CompileCommand] = [:]
@@ -247,15 +260,8 @@ public struct CompileDatabase: Equatable, Sendable {
                 if let existing = chosen[key], existing.architecture == architecture { continue }
                 chosen[key] = command
             }
-            let byTarget = Dictionary(grouping: chosen.values) { $0.project + "/" + $0.target }
-            let moved = Set(
-                byTarget.filter { id, commands in
-                    targets[id] == nil
-                        && commands.flatMap(\.files).allSatisfy { claimed[$0].map { $0 != id } ?? false }
-                }.keys)
             for command in chosen.values {
                 let id = command.project + "/" + command.target
-                if moved.contains(id) { continue }
                 var target =
                     targets[id] ?? Target(project: command.project, name: command.target, swift: nil, clang: [:])
                 switch command.language {
@@ -266,11 +272,13 @@ public struct CompileDatabase: Equatable, Sendable {
                 }
                 targets[id] = target
             }
-            for (id, commands) in byTarget where !moved.contains(id) {
-                for file in commands.flatMap(\.files) where claimed[file] == nil { claimed[file] = id }
-            }
         }
         return CompileDatabase(targets: targets.keys.sorted().compactMap { targets[$0] })
+    }
+
+    /// The database with only the targets whose IDs are in `ids`.
+    public func keeping(_ ids: Set<String>) -> CompileDatabase {
+        CompileDatabase(targets: targets.filter { ids.contains($0.id) })
     }
 
     public func target(id: String) -> Target? { targets.first { $0.id == id } }
