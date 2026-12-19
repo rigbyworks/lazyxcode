@@ -455,3 +455,26 @@ private struct ProjectStoreHistory: Decodable {
     #expect(result.output == "other app\nhello from the app\n")
     #expect(result.errors.contains("App exited."))
 }
+
+@Test func logsFollowNeverMovesBackToAnOlderNewRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    try await Task.sleep(for: .milliseconds(100))
+    // Two runs start between polls.
+    let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    try fixture.saveRun("OLDER", startedAt: started, log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\nolder\n")
+    try fixture.saveRun(
+        "NEWER", startedAt: started.addingTimeInterval(1), log: "\n[lazyxcode 2026-12-18T10:00:01Z] running\nnewer\n")
+    try await wait(for: "newer\n", in: captured)
+    // Following checks for a newer run once a second.
+    try await Task.sleep(for: .milliseconds(1500))
+    try fixture.saveRun(
+        "NEWER", phase: .succeeded, startedAt: started.addingTimeInterval(1),
+        log: "\n[lazyxcode 2026-12-18T10:00:09Z] succeeded\n")
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(result.output == "newer\n")
+    #expect(!result.errors.contains("A new run started"))
+}

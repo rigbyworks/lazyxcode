@@ -249,6 +249,12 @@ private actor OpenedMacApp: CommandRunning {
     manager.cancel(id)
     await manager.wait(id)
     #expect(await app.app?.isRunning == true)
+    // The app keeps writing to its output file. What was recorded is freed, and the file stays where it can be seen.
+    let file = XcodeClient.macOutputFile(app.appPath)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int == 0)
+    try await app.prints("after\n")
+    #expect(try String(contentsOf: file, encoding: .utf8) == "after\n")
     await app.quit()
     let record = try #require(manager.records.first)
     #expect(record.phase == .cancelled)

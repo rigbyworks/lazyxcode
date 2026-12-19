@@ -266,10 +266,19 @@ enum HistoryCommand {
         var waiting = false
         // Runs the history still shows in progress just after they finished.
         var ended: Set<String> = []
-        func newRun() throws -> BuildRecord? {
-            try history.activities().first {
+        var current: BuildRecord?
+        func newRuns() throws -> [BuildRecord] {
+            try history.activities().filter {
                 $0.operation == .run && !earlier.contains($0.id) && !followed.contains($0.id)
+                    && $0.startedAt >= current?.startedAt ?? .distantPast
             }
+        }
+        /// The newest run started after this command. Runs older than it are passed over, so following only moves
+        /// forward.
+        func newRun() throws -> BuildRecord? {
+            let runs = try newRuns()
+            followed.formUnion(runs.dropFirst().map(\.id))
+            return runs.first
         }
         func next() throws -> BuildRecord? {
             if let new = try newRun() { return new }
@@ -298,10 +307,11 @@ enum HistoryCommand {
             }
             if last != nil { output.error("A new run started (\(run.id.prefix(8))). Following it.") }
             followed.insert(run.id)
+            current = run
             let result = try await history.follow(
                 run, tail: options.lines, interval: pollInterval,
                 waiting: { phase in output.error("Waiting for the app to start (\(phase.rawValue))...") },
-                stop: { clock.now < deadline && (try? newRun()) != nil },
+                stop: { clock.now < deadline && (try? newRuns().isEmpty) == false },
                 output: { output.console($0, false) })
             last = result
             // Stopped for a newer run, or ended, maybe to make way for one that is in the history moments later.

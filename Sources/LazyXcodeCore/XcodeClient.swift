@@ -309,11 +309,16 @@ public struct XcodeClient: Sendable {
         // `open` only brings forward a copy that is already running, such as one a previous run left open. That
         // copy is the previous build, and its output goes elsewhere.
         await Self.quit(appPath)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "lazyxcode-app-\(UUID().uuidString).log")
+        // One file per app, which the next run of the app replaces.
+        let file = Self.macOutputFile(appPath)
         guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
         else { throw AppError("Could not create a file for the app's output") }
-        defer { try? FileManager.default.removeItem(at: file) }
+        var leftOpen = false
+        defer {
+            // An app left open keeps writing to the file. Emptying it frees what was recorded, and keeping it
+            // leaves later output where it can be seen and removed.
+            if leftOpen { truncate(file.path, 0) } else { try? FileManager.default.removeItem(at: file) }
+        }
         let reader = try FileHandle(forReadingFrom: file)
         defer { try? reader.close() }
         func drain() {
@@ -326,6 +331,16 @@ public struct XcodeClient: Sendable {
         try await runner.run(
             "open", ["--env", "NSUnbufferedIO=YES", "--stdout", file.path, "--stderr", file.path, appPath])
         onOpen?()
+        do {
+            try await watch(appPath, pollInterval: pollInterval, drain: drain)
+        } catch let error as MacAppLeftOpen {
+            leftOpen = true
+            throw error
+        }
+    }
+
+    /// Returns when the app opened from `appPath` has quit, calling `drain` as it runs.
+    private func watch(_ appPath: String, pollInterval: Duration, drain: () -> Void) async throws {
         try await MacAppLeftOpen.whenCancelled {
             // The app's process is listed by the time `open` returns. If it isn't, look a little longer in case,
             // then count the app as quit, as one that crashed on launch has.
@@ -341,6 +356,12 @@ public struct XcodeClient: Sendable {
                 drain()
             }
         }
+    }
+
+    /// Where a Mac app that opens on its own writes its stdout and stderr.
+    static func macOutputFile(_ appPath: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent(
+            "lazyxcode-app-\(Store.shortHash(appPath)).log")
     }
 
     /// Quits the copies of a Mac app that are running from `appPath`: SIGTERM, then SIGKILL after 3 seconds. Waits
