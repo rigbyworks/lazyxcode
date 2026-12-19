@@ -462,11 +462,12 @@ private struct ProjectStoreHistory: Decodable {
     let captured = Captured()
     let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
     try await Task.sleep(for: .milliseconds(100))
-    // Two runs start between polls.
+    // Two runs start close together, and the older is saved last. Whether a poll falls between the saves or not,
+    // following stays on the newer.
     let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-    try fixture.saveRun("OLDER", startedAt: started, log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\nolder\n")
     try fixture.saveRun(
         "NEWER", startedAt: started.addingTimeInterval(1), log: "\n[lazyxcode 2026-12-18T10:00:01Z] running\nnewer\n")
+    try fixture.saveRun("OLDER", startedAt: started, log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\nolder\n")
     try await wait(for: "newer\n", in: captured)
     // Following checks for a newer run once a second.
     try await Task.sleep(for: .milliseconds(1500))
