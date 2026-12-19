@@ -936,14 +936,19 @@ final class WorkspaceModel {
 
 enum OutputFormatter {
     static func sanitize(_ text: String) -> String {
-        let ansi = text.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
-            .replacingOccurrences(
-                of: "\u{1B}\\][^\u{7}\u{1B}]*(?:\u{7}|\u{1B}\\\\)", with: "", options: .regularExpression)
-        return String(
-            ansi.unicodeScalars.filter { $0.value == 10 || $0.value == 9 || $0.value >= 32 && $0.value != 127 })
+        var plain = text
+        if plain.withUTF8({ $0.contains(27) }) {
+            plain = text.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+                .replacingOccurrences(
+                    of: "\u{1B}\\][^\u{7}\u{1B}]*(?:\u{7}|\u{1B}\\\\)", with: "", options: .regularExpression)
+        }
+        // ASCII controls cannot occur inside a multibyte UTF-8 scalar.
+        func allowed(_ byte: UInt8) -> Bool { byte == 10 || byte == 9 || byte >= 32 && byte != 127 }
+        guard !plain.withUTF8({ $0.allSatisfy(allowed) }) else { return plain }
+        return plain.withUTF8 { String(decoding: $0.filter(allowed), as: UTF8.self) }
     }
     static func rawWindow(_ text: String) -> String {
-        let lines = sanitize(text).components(separatedBy: .newlines)
+        let lines = lines(text, limit: nil)
         var shortened = lines.count > 2000 || text.utf8.count >= 256 * 1024
         let visible = lines.suffix(2000).map { line in
             if line.utf8.count > 4096 {
@@ -960,7 +965,25 @@ enum OutputFormatter {
         return String(text.prefix(max(0, width - 1))) + (width > 0 ? "…" : "")
     }
     static func lines(_ text: String, limit: Int? = 2000) -> [String] {
-        let lines = sanitize(text).components(separatedBy: .newlines)
+        var clean = sanitize(text)
+        let lines = clean.withUTF8 { bytes -> [String] in
+            // Sanitization leaves LF and the Unicode line breaks NEL, LS and PS.
+            var rows: [String] = []
+            var start = 0
+            for i in bytes.indices {
+                if bytes[i] == 10 {
+                    rows.append(String(decoding: bytes[start..<i], as: UTF8.self))
+                    start = i + 1
+                } else if bytes[i] == 0xC2 && bytes[i...].starts(with: "\u{85}".utf8)
+                    || bytes[i] == 0xE2
+                        && (bytes[i...].starts(with: "\u{2028}".utf8) || bytes[i...].starts(with: "\u{2029}".utf8))
+                {
+                    return String(decoding: bytes, as: UTF8.self).components(separatedBy: .newlines)
+                }
+            }
+            rows.append(String(decoding: bytes[start...], as: UTF8.self))
+            return rows
+        }
         guard let limit else { return lines }
         return lines.suffix(limit).map { String($0.prefix(4096)) }
     }

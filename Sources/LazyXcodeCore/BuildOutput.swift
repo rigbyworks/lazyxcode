@@ -34,7 +34,7 @@ public struct BuildOutput: Sendable {
         ("Sign", ["CodeSign "]),
         ("Validate", ["Validate ", "RegisterExecutionPolicyException", "RegisterWithLaunchServices"]),
     ]
-    private var pending = Data()
+    private var pending: [UInt8] = []
     private var longLine = false
     private var diagnostics: [String] = []
     private var seenDiagnostics = Set<String>()
@@ -57,19 +57,31 @@ public struct BuildOutput: Sendable {
     /// Returns timing records to persist alongside the original bytes.
     @discardableResult
     public mutating func append(_ data: Data, at now: Date = Date()) -> Data {
-        var markers = ""
-        for byte in data {
-            if byte == 10 {
-                markers += consume(String(decoding: pending, as: UTF8.self), at: now)
+        var markers = Data()
+        append(data, at: now) { _, marker in markers.append(contentsOf: marker.utf8) }
+        return markers
+    }
+
+    /// Report each marker at its insertion index so live logs can copy unchanged bytes in bulk.
+    mutating func append(_ data: Data, at now: Date, onMarker: (Data.Index, String) -> Void) {
+        data.withUnsafeBytes { bytes in
+            var start = 0
+            for end in bytes.indices where bytes[end] == 10 {
+                buffer(bytes[start..<end])
+                let marker = consume(String(decoding: pending, as: UTF8.self), at: now)
                 pending.removeAll(keepingCapacity: true)
                 longLine = false
-            } else if pending.count < 4096 {
-                pending.append(byte)
-            } else {
-                longLine = true
+                start = end + 1
+                if !marker.isEmpty { onMarker(data.startIndex + start, marker) }
             }
+            if start < bytes.count { buffer(bytes[start...]) }
         }
-        return Data(markers.utf8)
+    }
+
+    private mutating func buffer(_ bytes: Slice<UnsafeRawBufferPointer>) {
+        let remaining = 4096 - pending.count
+        if bytes.count > remaining { longLine = true }
+        pending.append(contentsOf: bytes.prefix(remaining))
     }
 
     @discardableResult
@@ -94,8 +106,11 @@ public struct BuildOutput: Sendable {
     }
 
     private mutating func consume(_ raw: String, at now: Date) -> String {
-        let line = raw.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var plain = raw
+        if plain.withUTF8({ $0.contains(27) }) {
+            plain = raw.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+        }
+        let line = plain.trimmingCharacters(in: .whitespacesAndNewlines)
         if line.hasPrefix("[lazyxcode:step]") {
             let parts = line.split(separator: " ", maxSplits: 4)
             if parts.count == 5, let value = Double(parts[2]), let index = Int(parts[3]),
@@ -223,12 +238,18 @@ public struct BuildOutput: Sendable {
         }
     }
     private static func diagnostic(_ line: String) -> String? {
-        let lower = line.lowercased()
-        guard
-            lower.contains("error") || lower.contains("warning") || lower.hasPrefix("ld:")
-                || lower.contains("undefined symbols") || lower.contains("duplicate symbol")
-                || lower.contains("nonzero exit code") || lower.contains("build commands failed")
-        else { return nil }
+        // The diagnostic keywords are ASCII. Skip Unicode substring searches and regex work
+        // for ordinary build lines, including compiler flags such as -warnings-as-errors.
+        var lower = line.lowercased()
+        let candidate = lower.withUTF8 { bytes in
+            func contains(_ word: StaticString) -> Bool {
+                memmem(bytes.baseAddress, bytes.count, word.utf8Start, word.utf8CodeUnitCount) != nil
+            }
+            return contains("error:") || contains("warning:") || bytes.starts(with: "ld:".utf8)
+                || contains("undefined symbols") || contains("duplicate symbol")
+                || contains("nonzero exit code") || contains("build commands failed")
+        }
+        guard candidate else { return nil }
         if let match = matches(#"^(.+):(\d+):(\d+):\s+(fatal error|error|warning):\s+(.+)$"#, line) {
             return
                 "\(match[3]): \(URL(fileURLWithPath: match[0]).lastPathComponent):\(match[1]):\(match[2]) — \(match[4])"

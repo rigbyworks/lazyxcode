@@ -200,19 +200,12 @@ public final class ActivityLog: Sendable {
         state.withLock { state in
             var recorded = Data()
             var start = data.startIndex
-            let now = Date()
-            for index in data.indices where data[index] == 10 {
-                let end = data.index(after: index)
-                let line = Data(data[start..<end])
-                recorded.append(line)
-                recorded.append(state.summary.append(line, at: now))
+            state.summary.append(data, at: Date()) { end, marker in
+                recorded.append(data[start..<end])
+                recorded.append(contentsOf: marker.utf8)
                 start = end
             }
-            if start < data.endIndex {
-                let partial = Data(data[start...])
-                recorded.append(partial)
-                state.summary.append(partial, at: now)
-            }
+            recorded.append(data[start...])
             do { try state.handle.write(contentsOf: recorded) } catch { state.failure = error.localizedDescription }
             state.data.append(recorded)
             if state.data.count > 256 * 1024 { state.data = state.data.suffix(256 * 1024) }
