@@ -78,6 +78,118 @@ import Testing
     try await wait { await fixture.xcode.logStreamsRunning == 0 }
 }
 
+/// `lazyxcode run & lazyxcode logs --follow --unified`: the follow starts before the run is in the history.
+@Test @MainActor func logsFollowUnifiedWaitsForARunThatStartsAfterIt() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    // An earlier run that has finished is never followed.
+    #expect(await fixture.run(.run).status == 0)
+    await fixture.xcode.keepAppRunning()
+    await fixture.xcode.delayBuilds(.milliseconds(500))
+    let captured = Captured()
+    let follow = Task {
+        await fixture.history(.logs, ["--follow", "--unified"], captured: captured, startTimeout: .seconds(30))
+    }
+    try await wait { captured.errors.withLock { $0.contains("Waiting for a run to start...") } }
+    let run = Task { await fixture.run(.run) }
+    try await wait { captured.errors.withLock { $0.contains("Waiting for the app to start (building)...") } }
+    #expect(await fixture.xcode.logStreamsRunning == 0)
+    try await wait { captured.standard.withLock { $0.contains("Request failed") } }
+    run.cancel()
+    #expect(await run.value.status == 0)
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(
+        result.output == """
+            02:01:16.630 debug   [com.example.app:network] Request started
+            02:01:17.001 error   [com.example.app:network] Request failed
+
+            """)
+    #expect(result.errors.contains("Unified log of App on iPhone 16 (18.4)"))
+    #expect(result.errors.contains("App exited."))
+    #expect(!result.errors.contains("No app is running"))
+    // Only the new run's app was streamed.
+    #expect(await fixture.xcode.calls.filter { $0.starts(with: ["xcrun", "simctl", "spawn"]) }.count == 1)
+    try await wait { await fixture.xcode.logStreamsRunning == 0 }
+}
+
+/// Two runs start close together and the newer is saved first, as `logsFollowNeverMovesBackToAnOlderNewRun` has
+/// it for the app console.
+@Test func logsFollowUnifiedNeverMovesBackToAnOlderNewRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let captured = Captured()
+    let follow = Task {
+        await fixture.history(.logs, ["--follow", "--unified"], captured: captured, startTimeout: .seconds(30))
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    let product = Product(appPath: "/build/App.app", bundleID: "com.example.app")
+    try fixture.saveRun(
+        "NEWER", startedAt: started.addingTimeInterval(1), destination: "SIM-NEW", product: product,
+        log: "\n[lazyxcode 2026-12-18T10:00:01Z] running\n")
+    try fixture.saveRun(
+        "OLDER", startedAt: started, destination: "SIM-OLD", product: product,
+        log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\n")
+    try await wait { captured.standard.withLock { $0.contains("Request failed") } }
+    // Following checks for a newer run once a second.
+    try await Task.sleep(for: .milliseconds(1500))
+    try fixture.saveRun(
+        "NEWER", phase: .succeeded, startedAt: started.addingTimeInterval(1), destination: "SIM-NEW",
+        product: product, log: "\n[lazyxcode 2026-12-18T10:00:09Z] succeeded\n")
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(result.errors.contains("App exited."))
+    #expect(!result.errors.contains("A new run started"))
+    let streamed = await fixture.xcode.calls.filter { $0.starts(with: ["xcrun", "simctl", "spawn"]) }.map { $0[3] }
+    #expect(streamed == ["SIM-NEW"])
+    try await wait { await fixture.xcode.logStreamsRunning == 0 }
+}
+
+/// A Mac app that lazyxcode opened on its own outlives its run, which has already finished.
+@Test func logsFollowUnifiedFollowsAMacAppThatOutlivedItsRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    var record = BuildRecord(
+        container: try fixture.container, scheme: "App",
+        destination: Destination(id: "MAC-1", name: "My Mac", platform: "macOS"), operation: .run,
+        derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: "MAC").path)
+    record.id = "MAC"
+    record.phase = .succeeded
+    record.finishedAt = Date()
+    record.product = Product(appPath: "/build/LazyXcodeFixtureApp.app", bundleID: "com.example.app")
+    _ = try ActivityLog(url: store.logURL(id: "MAC"))
+    try store.save([record])
+    // Its process never appears, so it counts as open only for the launch grace period.
+    let result = await fixture.history(.logs, ["--follow", "--unified"])
+    #expect(result.status == 0)
+    #expect(result.output.contains("Request failed"))
+    #expect(result.errors.contains("Unified log of LazyXcodeFixtureApp on My Mac"))
+    #expect(result.errors.contains("App exited."))
+    #expect(!result.errors.contains("Waiting for a run to start..."))
+    try await wait { await fixture.xcode.logStreamsRunning == 0 }
+}
+
+@Test func logsFollowUnifiedEndsWhenItsRunLeavesTheHistory() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.saveRun("BUILDING", phase: .building, log: "\n[lazyxcode 2026-12-18T10:00:00Z] building\n")
+    let captured = Captured()
+    let follow = Task {
+        await fixture.history(.logs, ["--follow", "--unified"], captured: captured, startTimeout: .seconds(30))
+    }
+    try await wait { captured.errors.withLock { $0.contains("Waiting for the app to start (building)...") } }
+    let removed = Date()
+    try ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache).save([])
+    let result = await follow.value
+    // It doesn't wait out the start timeout.
+    #expect(Date().timeIntervalSince(removed) < 10)
+    #expect(result.status == 1)
+    #expect(result.errors.contains("The run ended before the app started: building"))
+}
+
 @Test @MainActor func logsFollowUnifiedExplainsPhysicalDevicesAndNoRunningApp() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

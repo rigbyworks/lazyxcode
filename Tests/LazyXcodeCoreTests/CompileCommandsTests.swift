@@ -376,3 +376,15 @@ private let mac = Destination(id: "MAC", name: "My Mac", platform: "macOS")
     try FileManager.default.removeItem(at: fixture.store.derivedData(slot: 0))
     #expect(fixture.load().database.targets.isEmpty)
 }
+
+@Test func lspSetupCountsTargetsInTheSingularForOne() {
+    var settings = EditorBuildSettings()
+    settings.scheme = "App"
+    settings.destination = "iPhone 16"
+    let result = EditorSetup.Result(url: URL(fileURLWithPath: "/App/buildServer.json"), replaced: false)
+    let target = CompileDatabase.Target(project: "App", name: "App", swift: nil, clang: [:])
+    settings.database.targets = [target]
+    #expect(EditorSetup.summary(result, settings: settings).contains("on iPhone 16 for 1 target."))
+    settings.database.targets = [target, target]
+    #expect(EditorSetup.summary(result, settings: settings).contains("on iPhone 16 for 2 targets."))
+}

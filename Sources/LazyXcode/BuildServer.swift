@@ -161,7 +161,7 @@ final class BuildServer {
             log(
                 3,
                 "lazyxcode: compiler arguments for \(next.scheme ?? "") on \(next.destination ?? "its destination"), "
-                    + "\(next.database.targets.count) targets")
+                    + EditorSetup.targets(next.database.targets.count))
         }
         guard next.problem != shownProblem else { return }
         if let problem = next.problem {

@@ -57,8 +57,9 @@ enum HistoryCommand {
                     "                      after lazyxcode run &. A run that starts in those 15 seconds takes",
                     "                      over.",
                     "  --unified           With --follow, stream the running app's os_log and Logger messages",
-                    "                      instead, from when the command starts until the app exits.",
-                    "                      Simulators and the Mac only.",
+                    "                      instead, from when the app starts or the command does, until the",
+                    "                      app exits. It waits for a run as --follow does. Simulators and the",
+                    "                      Mac only.",
                     "  --level <level>     Show this level and above: debug, info, default, error, or fault",
                     "  --subsystem <name>  Show only this subsystem, or all",
                     "  --category <name>   Show only this category, or all",
@@ -225,11 +226,6 @@ enum HistoryCommand {
                 output.standard(options.json ? activitiesJSON(project: container.path, listings) : table(listings))
                 return 0
             case .logs:
-                if options.unified {
-                    return try await followUnified(
-                        history, runs: try history.activities().filter { $0.operation == .run }, options: options,
-                        output: output, interval: pollInterval)
-                }
                 return options.follow
                     ? try await follow(
                         history, options: options, output: output, pollInterval: pollInterval,
@@ -247,12 +243,14 @@ enum HistoryCommand {
         }
     }
 
-    /// `logs --follow`: the run that is in progress, or one that starts within `startTimeout`.
+    /// `logs --follow`, with or without `--unified`: the run that is in progress, or one that starts within
+    /// `startTimeout`.
     ///
     /// A run started just before this command, such as by `lazyxcode run &`, may not be in the history yet, and
     /// starting it may end the run that had the same app. So until `startTimeout` after the command started, a run
     /// that starts takes over from the one being followed, and when the followed run ends, this waits a few seconds
-    /// for one to replace it. It never picks a run that had already finished when the command started.
+    /// for one to replace it. It never picks a run that had already finished when the command started, except, with
+    /// `--unified`, a Mac app that lazyxcode opened on its own and that is still open.
     private static func follow(
         _ history: ActivityHistory, options: Options, output: ActivityCommand.Output, pollInterval: Duration,
         startTimeout: Duration
@@ -286,17 +284,28 @@ enum HistoryCommand {
             if let new = try newRun() { return new }
             // Once one run has been followed, only a run started after this command replaces it.
             guard last == nil else { return nil }
-            for run in try history.activities() where run.operation == .run && run.phase.active {
+            let runs = try history.activities().filter { $0.operation == .run }
+            for run in runs where run.phase.active {
                 if ended.contains(run.id) { continue }
                 if (try? history.hasEnded(run)) != true { return run }
                 ended.insert(run.id)
             }
-            return nil
+            guard options.unified, let mac = runs.first(where: \.simulator.isMac), openedMacApp(mac, runs) else {
+                return nil
+            }
+            return mac
         }
+        lazy var filter = {
+            var filter = UnifiedLogFilter.load(from: history.store)
+            if let level = options.level { filter.level = level }
+            if let subsystem = options.subsystem { filter.subsystem = subsystem.isEmpty ? nil : subsystem }
+            if let category = options.category { filter.category = category.isEmpty ? nil : category }
+            return filter
+        }()
         while true {
             guard let run = try next() else {
                 if clock.now >= waitUntil {
-                    if let last { return finish(last, output: output) }
+                    if let last { return finish(last, unified: options.unified, output: output) }
                     throw ActivityNotFound(
                         "No app is running for \(project). Start one with lazyxcode run or in lazyxcode.")
                 }
@@ -310,32 +319,43 @@ enum HistoryCommand {
             if last != nil { output.error("A new run started (\(run.id.prefix(8))). Following it.") }
             followed.insert(run.id)
             current = run
-            let result = try await history.follow(
-                run, tail: options.lines, interval: pollInterval,
-                waiting: { phase in output.error("Waiting for the app to start (\(phase.rawValue))...") },
-                stop: { clock.now < deadline && (try? newRuns().isEmpty) == false },
-                output: { output.console($0, false) })
+            let stop = { clock.now < deadline && (try? newRuns().isEmpty) == false }
+            let result =
+                options.unified
+                ? try await followUnified(
+                    run, history: history, filter: filter, output: output, interval: pollInterval, stop: stop)
+                : try await history.follow(
+                    run, tail: options.lines, interval: pollInterval,
+                    waiting: { phase in output.error("Waiting for the app to start (\(phase.rawValue))...") },
+                    stop: stop, output: { output.console($0, false) })
             last = result
             // Stopped for a newer run, or ended, maybe to make way for one that is in the history moments later.
-            guard !result.record.phase.active else { continue }
+            guard !result.record.phase.active else {
+                // A run that left the history while in progress isn't waited for.
+                if (try? newRuns().isEmpty) != false { waitUntil = clock.now }
+                continue
+            }
             guard result.record.error != ProjectStore.orphanedError, clock.now < deadline else {
-                return finish(result, output: output)
+                return finish(result, unified: options.unified, output: output)
             }
             waitUntil = min(deadline, clock.now + .seconds(3))
         }
     }
 
-    private static func finish(_ result: (record: BuildRecord, started: Bool), output: ActivityCommand.Output)
-        -> Int32
-    {
+    /// - Parameter unified: The unified log was followed, until the app exited rather than until its run ended.
+    private static func finish(
+        _ result: (record: BuildRecord, started: Bool), unified: Bool, output: ActivityCommand.Output
+    ) -> Int32 {
         let record = result.record
         switch (record.phase, result.started) {
         case (.cancelled, _) where record.error == ProjectStore.orphanedError:
             output.error(
-                "The lazyxcode process running the app exited before the run finished. "
-                    + "The app may still be running, but its output is no longer recorded.")
+                "The lazyxcode process running the app exited before the run finished. The app may still be running, "
+                    + (unified
+                        ? "but lazyxcode can no longer tell when it exits."
+                        : "but its output is no longer recorded."))
             return 1
-        case (.cancelled, true) where record.error == MacAppLeftOpen.message:
+        case (.cancelled, true) where record.error == MacAppLeftOpen.message && !unified:
             output.error("Stopped recording the app's output. The app is still open.")
             return 0
         case (.succeeded, true), (.cancelled, true):
@@ -381,49 +401,50 @@ enum HistoryCommand {
                 + "\(runs[0].phase.rawValue).")
     }
 
-    /// `logs --follow --unified`: streams the unified log of the running app until it exits.
+    /// Whether `run` is of a Mac app that lazyxcode opened on its own and that is still open, which can outlive its
+    /// run when the run was stopped.
+    private static func openedMacApp(_ run: BuildRecord, _ runs: [BuildRecord]) -> Bool {
+        UnifiedLogWatch.openedOnItsOwn(run) && UnifiedLogWatch.appAlive(run, runs: runs)
+    }
+
+    /// `logs --follow --unified` for one run: once the run has installed its app, streams the app's unified log
+    /// until the app exits or `stop` returns true. Returns the run as it was then, and whether the app started.
+    ///
+    /// - Parameter stop: Checked once a second, as in `ActivityHistory.follow`.
     private static func followUnified(
-        _ history: ActivityHistory, runs: [BuildRecord], options: Options, output: ActivityCommand.Output,
-        interval: Duration
-    ) async throws -> Int32 {
-        let project = history.store.container.name
-        var filter = UnifiedLogFilter.load(from: history.store)
-        if let level = options.level { filter.level = level }
-        if let subsystem = options.subsystem { filter.subsystem = subsystem.isEmpty ? nil : subsystem }
-        if let category = options.category { filter.category = category.isEmpty ? nil : category }
-        // A Mac app that lazyxcode opened on its own can outlive its run, when the run was stopped.
-        func openedMacApp(_ run: BuildRecord, _ runs: [BuildRecord]) -> Bool {
-            UnifiedLogWatch.openedOnItsOwn(run) && UnifiedLogWatch.appAlive(run, runs: runs)
-        }
-        let latestMacRun = runs.first(where: \.simulator.isMac).flatMap { openedMacApp($0, runs) ? $0 : nil }
-        guard var run = runs.first(where: \.phase.active) ?? latestMacRun else {
-            throw ActivityNotFound("No app is running for \(project). Start one with lazyxcode run or in lazyxcode.")
-        }
+        _ run: BuildRecord, history: ActivityHistory, filter: UnifiedLogFilter, output: ActivityCommand.Output,
+        interval: Duration, stop: () -> Bool
+    ) async throws -> (record: BuildRecord, started: Bool) {
         guard run.simulator.physical != true else { throw AppError(XcodeClient.deviceUnifiedLogMessage) }
+        func runs() throws -> [BuildRecord] { try history.activities().filter { $0.operation == .run } }
+        var run = run
+        var current = try runs()
+        let clock = ContinuousClock()
+        var checked = clock.now
         var announced: Phase?
-        var current = runs
         while run.phase.active && !UnifiedLogWatch.installed(run) {
             if announced != run.phase {
                 announced = run.phase
                 output.error("Waiting for the app to start (\(run.phase.rawValue))...")
             }
             try await Task.sleep(for: interval)
-            current = try history.activities().filter { $0.operation == .run }
+            current = try runs()
             guard let latest = current.first(where: { $0.id == run.id }) else { break }
             run = latest
+            if clock.now - checked >= .seconds(1) {
+                checked = clock.now
+                if stop() { return (run, false) }
+            }
         }
         // A Mac app that lazyxcode opens passes through installing and running faster than this looks.
         guard let product = run.product, UnifiedLogWatch.installed(run) || openedMacApp(run, current) else {
-            output.error(
-                "The run ended before the app started: \(run.phase.rawValue)"
-                    + (firstLine(run.error).map { " (\($0))" } ?? "") + ". See lazyxcode last --id \(run.id).")
-            return 1
+            return (run, false)
         }
         output.error(
             "Unified log of \(XcodeClient.processName(product)) on \(run.simulator.label) · \(filter.summary) "
                 + "(Ctrl-C to stop)")
         let failure = Mutex<String?>(nil)
-        let stream = Task { [filter, client = history.client, destination = run.simulator] in
+        let stream = Task { [client = history.client, destination = run.simulator] in
             do {
                 try await client.streamUnifiedLog(product, on: destination) { entries in
                     for entry in entries where filter.matches(entry) {
@@ -435,45 +456,27 @@ enum HistoryCommand {
             } catch { failure.withLock { $0 = error.localizedDescription } }
         }
         defer { stream.cancel() }
-        let clock = ContinuousClock()
-        var checked = clock.now
+        checked = clock.now
         while true {
             do { try await Task.sleep(for: interval) } catch {
                 stream.cancel()
                 await stream.value
                 throw error
             }
-            if let message = failure.withLock({ $0 }) {
-                output.error("The unified log stopped: \(message)")
-                return 1
-            }
+            if let message = failure.withLock({ $0 }) { throw AppError("The unified log stopped: \(message)") }
             guard clock.now - checked >= .seconds(1) else { continue }
             checked = clock.now
-            current = try history.activities().filter { $0.operation == .run }
+            current = try runs()
             run = current.first(where: { $0.id == run.id }) ?? run
-            guard !UnifiedLogWatch.appAlive(run, runs: current) else { continue }
-            // Messages logged just before the app exited can arrive after it.
-            try? await Task.sleep(for: .seconds(1))
+            if UnifiedLogWatch.appAlive(run, runs: current) {
+                guard stop() else { continue }
+            } else {
+                // Messages logged just before the app exited can arrive after it.
+                try? await Task.sleep(for: .seconds(1))
+            }
             stream.cancel()
             await stream.value
-            switch run.phase {
-            case .cancelled where run.error == ProjectStore.orphanedError:
-                output.error(
-                    "The lazyxcode process running the app exited before the run finished. "
-                        + "The app may still be running, but lazyxcode can no longer tell when it exits.")
-                return 1
-            case .succeeded, .cancelled:
-                output.error("App exited.")
-                return 0
-            case .crashed:
-                output.error(
-                    "The app crashed: \(firstLine(run.error) ?? "unknown reason"). "
-                        + "See lazyxcode last --id \(run.id.prefix(8)).")
-                return 1
-            default:
-                output.error("The app's run failed: \(firstLine(run.error) ?? run.phase.rawValue)")
-                return 1
-            }
+            return (run, true)
         }
     }
 

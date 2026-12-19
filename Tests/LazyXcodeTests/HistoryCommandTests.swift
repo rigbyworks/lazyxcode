@@ -29,15 +29,19 @@ extension CommandFixture {
 
     /// Saves a run of this test process, so it reads as in progress, with `log` as its activity log.
     @discardableResult
-    func saveRun(_ id: String, phase: Phase = .running, startedAt: Date = Date(), log: String) throws -> BuildRecord {
+    func saveRun(
+        _ id: String, phase: Phase = .running, startedAt: Date = Date(), destination: String = "SIM-1",
+        product: Product? = nil, log: String
+    ) throws -> BuildRecord {
         let store = ProjectStore(container: try container, stateRoot: state, cacheRoot: cache)
         var record = BuildRecord(
             container: try container, scheme: "App",
-            destination: Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator"),
+            destination: Destination(id: destination, name: "iPhone 16", os: "18.4", platform: "iOS Simulator"),
             operation: .run, derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: id).path)
         record.id = id
         record.phase = phase
         record.startedAt = startedAt
+        record.product = product
         try ActivityLog(url: store.logURL(id: id)).append(Data(log.utf8))
         try store.save([record] + store.records().filter { $0.id != id })
         return record
