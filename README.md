@@ -81,6 +81,25 @@ lazyxcode test --json                             # one JSON document for tools
 - The exit status is 0 on success, 1 when the build, tests, or run fail, 2 for a usage error, and 130 when interrupted before the app starts.
 - If no destination is saved and none is given, the command lists the available destinations and exits with status 2. Choose one with `--destination`, or once in lazyxcode.
 
+### Read results and app output from a shell
+
+These commands read the project's Activity history, so they see what lazyxcode and the commands above ran. Use them to get a build's errors or a test run's failures again without rerunning it.
+
+```sh
+lazyxcode last                     # the latest build, run, or test: diagnostics, failed tests, paths
+lazyxcode last --kind test --json  # the latest test run as JSON
+lazyxcode activities               # recent activities with their IDs, newest first
+lazyxcode last --id 1875FC7F       # one activity, by ID or the start of one
+lazyxcode logs --lines 50          # the end of the latest run's app console output
+lazyxcode logs --follow            # stream the running app's output until it exits
+```
+
+- `last` shows the activity's kind, scheme, destination, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
+- `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is its current phase, such as `building`, and `exitCode` means something only once it finishes.
+- `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, destination, times, and paths.
+- `logs` prints the last `--lines` lines (100 by default) of the latest run's app console. `logs --follow` attaches to the app that's running now, whether lazyxcode or `lazyxcode run` started it. If the run is still building, it waits for the app to start. It exits when the app exits. A Mac app that lazyxcode opens runs on its own, so lazyxcode doesn't capture its output; use `lazyxcode run` for one.
+- When nothing matches, such as `last --kind test` before any test run or `logs --follow` with no running app, the command prints why and exits with status 1. With `--json`, it prints `{"status": "not_found", ...}`. A usage error exits with status 2.
+
 ### Simulators and devices
 
 Press `d` to open the Devices window. It lists every simulator and physical device Xcode knows about.

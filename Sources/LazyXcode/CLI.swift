@@ -8,6 +8,9 @@ enum CLI {
     static let help = """
         Usage: lazyxcode [--help | --version | --snapshot]
                lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json]
+               lazyxcode last [--kind build|run|test] [--id <id>] [--json]
+               lazyxcode activities [--limit <n>] [--json]
+               lazyxcode logs [--lines <n>] [--follow]
                lazyxcode cache [status | prune | clear [--all]]
 
         Run from a directory containing an Xcode project or workspace.
@@ -19,6 +22,9 @@ enum CLI {
           build       Build without the TUI, using the saved scheme and destination. See lazyxcode build --help.
           run         Build, run, and stream the app's output. See lazyxcode run --help.
           test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
+          last        Show the latest build, run, or test result. See lazyxcode last --help.
+          activities  List recent builds, runs, and tests with their IDs.
+          logs        Print or follow the app's console output. See lazyxcode logs --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
 
         Keys: b build, r run, t tests, m cloud, : actions, ? help, q quit.
@@ -43,6 +49,12 @@ enum EntryPoint {
                 directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             ) { print($0) }
             exit(status)
+        }
+        if let name = arguments.first.flatMap(HistoryCommand.Name.init(rawValue:)) {
+            exit(
+                await HistoryCommand.run(
+                    name, Array(arguments.dropFirst()),
+                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
         }
         if let name = arguments.first, let operation = ActivityCommand.operations[name] {
             let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

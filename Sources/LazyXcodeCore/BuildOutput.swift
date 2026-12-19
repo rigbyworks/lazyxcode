@@ -56,6 +56,9 @@ public struct BuildOutput: Sendable {
     private var consoleLimited = false
     public init() {}
 
+    /// Whether a run's app started, so the rest of the output is its console.
+    public var appStarted: Bool { running }
+
     /// Returns timing records to persist alongside the original bytes.
     @discardableResult
     public mutating func append(_ data: Data, at now: Date = Date()) -> Data {

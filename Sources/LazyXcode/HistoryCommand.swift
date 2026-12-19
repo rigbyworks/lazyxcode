@@ -1,0 +1,303 @@
+import Foundation
+import LazyXcodeCore
+
+/// `lazyxcode last | activities | logs`: read the project's Activity history and follow a running app's output,
+/// for scripts and coding agents. Reading is done by LazyXcodeCore's `ActivityHistory`.
+enum HistoryCommand {
+    enum Name: String, CaseIterable {
+        case last, activities, logs
+    }
+
+    static func help(_ name: Name) -> String {
+        let lines: [String] =
+            switch name {
+            case .last:
+                [
+                    "Usage: lazyxcode last [--kind build|run|test] [--id <id>] [--json]",
+                    "",
+                    "Show the most recent build, run, or test of the project in this directory: its scheme,",
+                    "destination, status, duration, diagnostics, and failed tests with their failure messages.",
+                    "",
+                    "  --kind build|run|test   Show the most recent activity of this kind",
+                    "  --id <id>               Show this activity. A unique start of the ID is enough.",
+                    "  --json                  Print one JSON document, in the format of lazyxcode build --json",
+                    "",
+                    "While an activity is still in progress, its status is its current phase, such as building.",
+                    "Its exitCode in JSON means something only once it has finished.",
+                    "Exit status: 0 when the activity is found, whatever its result, 1 when none matches,",
+                    "2 usage error.",
+                ]
+            case .activities:
+                [
+                    "Usage: lazyxcode activities [--limit <n>] [--json]",
+                    "",
+                    "List the project's recent builds, runs, and tests, newest first, with their IDs.",
+                    "",
+                    "  --limit <n>   List at most n activities. The default is 20.",
+                    "  --json        Print one JSON document",
+                    "",
+                    "Exit status: 0 success, 1 when there are no activities, 2 usage error.",
+                ]
+            case .logs:
+                [
+                    "Usage: lazyxcode logs [--lines <n>] [--follow]",
+                    "",
+                    "Print the end of the app console output from the project's most recent run, whether",
+                    "lazyxcode or lazyxcode run started it.",
+                    "",
+                    "  --lines <n>   Print the last n lines. The default is 100.",
+                    "  --follow, -f  Print the last lines of the running app, then stream its output until",
+                    "                the app exits. Waits while the run is still building.",
+                    "",
+                    "Exit status: 0 success, 1 when no run has started the app, no app is running, or the",
+                    "followed run failed, 2 usage error.",
+                ]
+            }
+        return lines.joined(separator: "\n")
+    }
+
+    struct Options: Equatable {
+        var kind: LazyXcodeCore.Operation?
+        var id: String?
+        var limit = 20
+        var lines = 100
+        var follow = false
+        var json = false
+        var help = false
+    }
+
+    typealias UsageError = ActivityCommand.UsageError
+
+    static func parse(_ name: Name, _ arguments: [String]) throws(UsageError) -> Options {
+        var options = Options()
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            var flag = arguments[index]
+            var inline: String?
+            index += 1
+            if flag.hasPrefix("--"), let equals = flag.firstIndex(of: "=") {
+                inline = String(flag[flag.index(after: equals)...])
+                flag = String(flag[..<equals])
+            }
+            func value() throws(UsageError) -> String {
+                let value: String
+                if let inline {
+                    value = inline
+                } else {
+                    guard index < arguments.endIndex, !arguments[index].hasPrefix("--") else {
+                        throw UsageError("\(flag) needs a value")
+                    }
+                    value = arguments[index]
+                    index += 1
+                }
+                let trimmed = value.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { throw UsageError("\(flag) needs a value") }
+                return trimmed
+            }
+            func count() throws(UsageError) -> Int {
+                let text = try value()
+                guard let number = Int(text), number > 0 else {
+                    throw UsageError("\(flag) needs a positive number, not \(text)")
+                }
+                return number
+            }
+            switch (name, flag) {
+            case (.last, "--kind"):
+                let text = try value()
+                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind != .discoverTests else {
+                    throw UsageError("--kind must be build, run, or test, not \(text)")
+                }
+                options.kind = kind
+            case (.last, "--id"): options.id = try value()
+            case (.activities, "--limit"): options.limit = try count()
+            case (.logs, "--lines"), (.logs, "-n"): options.lines = try count()
+            case (.logs, "--follow") where inline == nil, (.logs, "-f"): options.follow = true
+            case (.last, "--json") where inline == nil, (.activities, "--json") where inline == nil:
+                options.json = true
+            case (_, "--help") where inline == nil, (_, "-h"): options.help = true
+            default: throw UsageError("unknown option \(arguments[index - 1])")
+            }
+        }
+        return options
+    }
+
+    /// Runs the command and returns the exit status.
+    static func run(
+        _ name: Name, _ arguments: [String], directory: URL, client: XcodeClient = XcodeClient(),
+        stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
+        output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200)
+    ) async -> Int32 {
+        let options: Options
+        do { options = try parse(name, arguments) } catch {
+            output.error("lazyxcode \(name.rawValue): \(error.message)\n\n\(help(name))")
+            return 2
+        }
+        if options.help {
+            output.standard(help(name))
+            return 0
+        }
+        func fail(_ error: any Error, status: Int32) -> Int32 {
+            if options.json {
+                output.standard(failureJSON(error, status: status))
+            } else {
+                output.error("lazyxcode \(name.rawValue): \(error.localizedDescription)")
+            }
+            return status
+        }
+        do {
+            let resolver = ActivityResolver(
+                client: client, preferences: try Preferences.load(root: stateRoot), stateRoot: stateRoot,
+                cacheRoot: cacheRoot)
+            let container = try resolver.container(in: directory)
+            let history = ActivityHistory(
+                store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot), client: client)
+            switch name {
+            case .last:
+                let record = try history.find(kind: options.kind, id: options.id)
+                let report = await history.report(record, findProduct: options.json)
+                output.standard(options.json ? report.json : lastText(report, record: record))
+                return 0
+            case .activities:
+                let records = try history.activities()
+                guard !records.isEmpty else {
+                    throw ActivityNotFound(
+                        "No activities yet for \(container.name). Run lazyxcode build, run, or test first.")
+                }
+                let listings = records.prefix(options.limit).map(ActivityListing.init)
+                output.standard(options.json ? activitiesJSON(project: container.path, listings) : table(listings))
+                return 0
+            case .logs:
+                return try await logs(history, options: options, output: output, pollInterval: pollInterval)
+            }
+        } catch let error as ActivityUsageError {
+            return fail(error, status: 2)
+        } catch is CancellationError {
+            return fail(AppError("Cancelled"), status: 130)
+        } catch {
+            return fail(error, status: 1)
+        }
+    }
+
+    private static func logs(
+        _ history: ActivityHistory, options: Options, output: ActivityCommand.Output, pollInterval: Duration
+    ) async throws -> Int32 {
+        let runs = try history.activities().filter { $0.operation == .run }
+        let project = history.store.container.name
+        if options.follow {
+            guard let run = runs.first(where: \.phase.active) else {
+                throw ActivityNotFound(
+                    "No app is running for \(project). Start one with lazyxcode run or in lazyxcode.")
+            }
+            let (record, started) = try await history.follow(
+                run, tail: options.lines, interval: pollInterval,
+                waiting: { phase in output.error("Waiting for the app to start (\(phase.rawValue))...") },
+                output: { output.console($0, false) })
+            switch (record.phase, started) {
+            case (.cancelled, _) where record.error == ProjectStore.orphanedError:
+                output.error(
+                    "The lazyxcode process running the app exited before the run finished. "
+                        + "The app may still be running, but its output is no longer recorded.")
+                return 1
+            case (.succeeded, true), (.cancelled, true):
+                output.error("App exited.")
+                return 0
+            case (_, true):
+                output.error("The app's run failed: \(firstLine(record.error) ?? record.phase.rawValue)")
+                return 1
+            default:
+                output.error(
+                    "The run ended before the app started: \(record.phase.rawValue)"
+                        + (firstLine(record.error).map { " (\($0))" } ?? "")
+                        + ". See lazyxcode last --id \(record.id).")
+                return 1
+            }
+        }
+        guard !runs.isEmpty else {
+            throw ActivityNotFound("No app has run for \(project) yet. Start one with lazyxcode run or in lazyxcode.")
+        }
+        for (index, run) in runs.enumerated() {
+            guard let console = try? history.console(of: run, lines: options.lines), console.started else { continue }
+            if index > 0 {
+                output.error(
+                    "The latest run (\(runs[0].id)) didn't start the app. "
+                        + "Showing the output of an earlier run (\(run.id)).")
+            }
+            for line in console.lines { output.console(line, false) }
+            return 0
+        }
+        throw ActivityNotFound(
+            "No app console output yet for \(project). The latest run (\(runs[0].id)) is "
+                + "\(runs[0].phase.rawValue).")
+    }
+
+    /// `lazyxcode last`: which activity this is, then the result as `lazyxcode build | run | test` prints it,
+    /// without the build phase rows.
+    static func lastText(_ report: ActivityReport, record: BuildRecord) -> String {
+        var report = report
+        report.steps = []
+        let header = [
+            report.operation.rawValue.capitalized, record.scheme, record.simulator.label,
+            "started " + timestamp(report.startedAt), "ID " + report.id,
+        ].joined(separator: " · ")
+        return header + "\n\n" + report.conciseText()
+    }
+
+    static func table(_ listings: [ActivityListing]) -> String {
+        let rows =
+            [["ID", "KIND", "STATUS", "SCHEME", "DESTINATION", "STARTED", "DURATION"]]
+            + listings.map {
+                [
+                    String($0.id.prefix(8)), $0.operation.rawValue, $0.status.rawValue, $0.scheme,
+                    $0.destination.os.isEmpty ? $0.destination.name : "\($0.destination.name) (\($0.destination.os))",
+                    timestamp($0.startedAt), BuildOutput.duration($0.durationSeconds),
+                ]
+            }
+        let widths = rows[0].indices.map { column in rows.map { $0[column].count }.max() ?? 0 }
+        let lines = rows.map { row in
+            row.enumerated().map { column, cell in
+                column == row.count - 1 ? cell : cell.padding(toLength: widths[column], withPad: " ", startingAt: 0)
+            }.joined(separator: "  ")
+        }
+        return (lines + ["", "Show one with lazyxcode last --id <id>."]).joined(separator: "\n")
+    }
+
+    static func activitiesJSON(project: String, _ listings: [ActivityListing]) -> String {
+        struct Document: Encodable {
+            var project: String
+            var activities: [ActivityListing]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        let document = Document(project: project, activities: listings)
+        return String(decoding: (try? encoder.encode(document)) ?? Data("{}".utf8), as: UTF8.self)
+    }
+
+    /// Local time, such as `2026-12-18 10:42:03`.
+    static func timestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
+    private static func firstLine(_ text: String?) -> String? {
+        text?.split(whereSeparator: \.isNewline).first.map(String.init)
+    }
+
+    /// The `--json` document for a failure, like `lazyxcode build --json` prints. `not_found` means no activity
+    /// matched.
+    static func failureJSON(_ error: any Error, status: Int32) -> String {
+        struct Failure: Encodable {
+            var status: String
+            var exitCode: Int32
+            var error: String
+        }
+        let failure = Failure(
+            status: error is ActivityNotFound ? "not_found" : status == 2 ? "usage_error" : "error", exitCode: status,
+            error: error.localizedDescription)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: (try? encoder.encode(failure)) ?? Data("{}".utf8), as: UTF8.self)
+    }
+}
