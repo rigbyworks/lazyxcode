@@ -85,7 +85,7 @@ lazyxcode test --json                             # one JSON document for tools
 
 If lazyxcode is open in the same directory, `build`, `run`, and `test` run inside it instead of on their own. You can watch an agent's build, read its output, and stop it from your own window, and the two of you never build the same scheme and destination at once.
 
-- The activity appears live in Activity, marked `[cli]`. The command still prints the same output, or `--json` document, and exits with the same status.
+- The activity appears live in Activity, marked `[cli]`, or `[mcp]` for the `build`, `run`, and `test` tools of `lazyxcode mcp`. The command still prints the same output, or `--json` document, and exits with the same status.
 - Press `x` on the activity to cancel it. The command then exits with status 130, or 0 for a `run` whose app had started. Ctrl-C in the command cancels the activity in the window, too.
 - Quitting lazyxcode cancels the activities that commands started in it.
 - While Cloud mode is showing, the activity runs out of sight. Press `m` to return to it.

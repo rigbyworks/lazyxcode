@@ -256,3 +256,19 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     model.updateDestinationStatus()
     #expect(model.status == "Ready")
 }
+
+@Test @MainActor func mcpToolCallsRunInTheOpenWindow() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let window = try await OpenWindow(fixture)
+    let progress = Messages()
+    let result = try await fixture.call("build", progress: progress)
+    #expect(!result.isError)
+    let report = try #require(result.structured)
+    #expect(report["status"] == "succeeded")
+    #expect(progress.all.contains("Building App on iPhone 16 (18.4)"))
+    let record = try #require(window.manager.records.first { $0.id == report["id"].string })
+    #expect(record.requester == "mcp")
+    await window.close()
+}
