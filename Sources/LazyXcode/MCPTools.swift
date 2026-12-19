@@ -17,9 +17,11 @@ enum MCPTools {
     }
 
     static func all(_ context: Context) -> [MCPServer.Tool] {
-        [
-            activity(.build, context), activity(.run, context), activity(.test, context), last(context),
-            activities(context), schemes(context), destinations(context),
+        let lock = ActivityLock()
+        return [
+            activity(.build, context, lock: lock), activity(.run, context, lock: lock),
+            activity(.test, context, lock: lock), last(context), activities(context), schemes(context),
+            destinations(context),
         ]
     }
 
@@ -42,7 +44,9 @@ enum MCPTools {
                 + "\"iPhone 16 (18.4)\". List them with the destinations tool."),
     ])
 
-    static func activity(_ operation: LazyXcodeCore.Operation, _ context: Context) -> MCPServer.Tool {
+    static func activity(_ operation: LazyXcodeCore.Operation, _ context: Context, lock: ActivityLock)
+        -> MCPServer.Tool
+    {
         var properties: [String: JSONValue] = ["scheme": schemeProperty, "destination": destinationProperty]
         let title: String
         let description: String
@@ -63,10 +67,10 @@ enum MCPTools {
             description =
                 "Build the scheme, install and launch the app, and wait until it exits, like `lazyxcode run --json`. "
                 + "Pass stopAfter to quit the app that many seconds after it starts; a run you stop counts as "
-                + "success. Cancelling the call also quits the app. Returns the run's JSON document, then the end of "
-                + "the app's console output."
+                + "success. Cancelling the call also quits the app. Returns the run's JSON document with the end of "
+                + "the app's console output added as console."
             properties["stopAfter"] = .object([
-                "type": "number", "exclusiveMinimum": 0,
+                "type": "number", "exclusiveMinimum": 0, "maximum": 86_400,
                 "description": "Quit the app this many seconds after it starts, and return.",
             ])
         default:
@@ -90,7 +94,8 @@ enum MCPTools {
             } catch {
                 return usage(error)
             }
-            return await perform(operation, options, context: context, progress: progress, stopAfter: stopAfter)
+            return await perform(
+                operation, options, context: context, lock: lock, progress: progress, stopAfter: stopAfter)
         }
     }
 
@@ -205,12 +210,20 @@ enum MCPTools {
     // MARK: - Running commands
 
     /// Runs a build, run, or test, reporting progress while it works. Cancelling the call stops the activity and
-    /// waits for it to end.
+    /// waits for it to end. One runs at a time, so two calls can't build into or launch on the same destination at
+    /// once the way the TUI prevents.
     @MainActor
     private static func perform(
         _ operation: LazyXcodeCore.Operation, _ options: ActivityCommand.Options, context: Context,
-        progress: MCPServer.Progress, stopAfter: Double?
+        lock: ActivityLock, progress: MCPServer.Progress, stopAfter: Double?
     ) async -> MCPServer.ToolResult {
+        if !lock.tryAcquire() {
+            progress("Waiting for the build, run, or test that's running to finish")
+            guard await lock.acquire() else {
+                return result(status: 130, text: ActivityCommand.failureJSON(AppError("Cancelled"), status: 130))
+            }
+        }
+        defer { lock.release() }
         let console = ConsoleTail()
         let ticker = ProgressTicker(operation, progress: progress)
         let command = Mutex<Task<Int32, Never>?>(nil)
@@ -247,10 +260,19 @@ enum MCPTools {
             task.cancel()
         }
         ticking?.cancel()
-        ticker.flush()
+        ticker.flush(final: true)
         stopper.withLock { $0?.cancel() }
         var result = result(status: status, text: standard.withLock { $0 })
-        if operation == .run, let tail = console.text() { result.more.append(tail) }
+        if operation == .run, let tail = console.lines() {
+            result.more.append(
+                (tail.truncated ? "App console (last \(tail.lines.count) lines):\n" : "App console:\n")
+                    + tail.lines.joined(separator: "\n"))
+            // For clients that read only structured content.
+            if case .object(var document) = result.structured {
+                document["console"] = .string(tail.lines.joined(separator: "\n"))
+                result.structured = .object(document)
+            }
+        }
         return result
     }
 
@@ -297,7 +319,8 @@ enum MCPTools {
         func string(_ key: String) throws(UsageError) -> String? {
             switch values[key] ?? .null {
             case .null: return nil
-            case .string(let text) where !text.trimmingCharacters(in: .whitespaces).isEmpty: return text
+            case .string(let text) where !text.trimmingCharacters(in: .whitespaces).isEmpty:
+                return text.trimmingCharacters(in: .whitespaces)
             default: throw UsageError("\(key) must be a non-empty string")
             }
         }
@@ -311,7 +334,7 @@ enum MCPTools {
                     guard case .string(let text) = item, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
                         throw UsageError("\(key) must be an array of non-empty strings")
                     }
-                    return text
+                    return text.trimmingCharacters(in: .whitespaces)
                 }
             default: throw UsageError("\(key) must be an array of non-empty strings")
             }
@@ -328,7 +351,7 @@ enum MCPTools {
             switch values[key] ?? .null {
             case .null: return nil
             case .number(let number) where number > 0 && number <= 86_400: return number
-            default: throw UsageError("\(key) must be a number of seconds greater than 0")
+            default: throw UsageError("\(key) must be a number of seconds greater than 0 and at most 86400")
             }
         }
     }
@@ -347,19 +370,17 @@ enum MCPTools {
                 }
             }
         }
-        /// The last lines, headed so the agent can tell them apart from the JSON, or nil when the app printed nothing.
-        func text() -> String? {
+        /// The last lines, and whether earlier ones were left out, or nil when the app printed nothing.
+        func lines() -> (lines: [String], truncated: Bool)? {
             let (data, dropped) = state.withLock { ($0.data, $0.dropped) }
-            var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-                .map { $0.hasSuffix("\r") ? String($0.dropLast()) : String($0) }
+            var lines = String(decoding: data, as: UTF8.self).split(
+                omittingEmptySubsequences: false, whereSeparator: \.isNewline
+            ).map(String.init)
             if lines.last == "" { lines.removeLast() }
             // The oldest kept line was probably cut.
             if dropped, lines.count > 1 { lines.removeFirst() }
             guard !lines.isEmpty else { return nil }
-            let truncated = dropped || lines.count > Self.maximumLines
-            lines = Array(lines.suffix(Self.maximumLines))
-            return (truncated ? "App console (last \(lines.count) lines):\n" : "App console:\n")
-                + lines.joined(separator: "\n")
+            return (Array(lines.suffix(Self.maximumLines)), dropped || lines.count > Self.maximumLines)
         }
     }
 
@@ -368,7 +389,7 @@ enum MCPTools {
     final class ProgressTicker: Sendable {
         private struct State {
             var status: String
-            var console = ""
+            var console = Data()
             var lastReport = ContinuousClock.now
         }
         private let progress: MCPServer.Progress
@@ -395,7 +416,7 @@ enum MCPTools {
 
         func console(_ data: Data) {
             guard progress.enabled else { return }
-            state.withLock { $0.console += String(decoding: data, as: UTF8.self) }
+            state.withLock { $0.console.append(data) }
         }
 
         /// Sends pending app output every second, and the status after `interval` with nothing sent.
@@ -415,21 +436,79 @@ enum MCPTools {
             }
         }
 
-        /// Sends app output that hasn't been sent yet.
-        func flush() {
-            let console = state.withLock { state in
-                defer { state.console = "" }
-                return state.console
+        /// Sends app output that hasn't been sent yet. Until the `final` flush, a character split between two
+        /// chunks waits for the rest of it.
+        func flush(final: Bool = false) {
+            let bytes = state.withLock { state in
+                let end = final ? state.console.count : Self.completeUTF8Length(state.console)
+                defer { state.console = Data(state.console.dropFirst(end)) }
+                return Data(state.console.prefix(end))
             }
+            let console = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines)
             guard !console.isEmpty else { return }
             // Keep notifications small. The result has the end of the output anyway.
-            let text = console.count > 4000 ? "…" + console.suffix(4000) : console
-            report(text.trimmingCharacters(in: .newlines))
+            report(console.count > 4000 ? "…" + console.suffix(4000) : console)
+        }
+
+        /// The length of `data` without a UTF-8 sequence that is cut off at its end.
+        static func completeUTF8Length(_ data: Data) -> Int {
+            let bytes = [UInt8](data.suffix(4))
+            for (offset, byte) in bytes.enumerated().reversed() where byte & 0b1100_0000 != 0b1000_0000 {
+                let length = byte < 0xC0 ? 1 : byte < 0xE0 ? 2 : byte < 0xF0 ? 3 : 4
+                let cut = bytes.count - offset < length
+                return data.count - (cut ? bytes.count - offset : 0)
+            }
+            return data.count
         }
 
         private func report(_ message: String) {
             state.withLock { $0.lastReport = .now }
             progress(message)
         }
+    }
+}
+
+/// Lets one build, run, or test call run at a time. Later calls wait their turn, in order.
+@MainActor
+final class ActivityLock {
+    private var busy = false
+    private var waiters: [(id: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var nextID = 0
+
+    func tryAcquire() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        return true
+    }
+
+    /// Waits for the lock. Returns false, without the lock, if the calling task is cancelled while it waits.
+    func acquire() async -> Bool {
+        if tryAcquire() { return true }
+        nextID += 1
+        let id = nextID
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    waiters.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.abandon(id) }
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().continuation.resume(returning: true)
+        }
+    }
+
+    private func abandon(_ id: Int) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(returning: false)
     }
 }

@@ -129,7 +129,8 @@ For other agents, add it to the MCP configuration. Use `--directory` when the ag
 
 - `build`, `run`, and `test` take optional `scheme` and `destination` arguments, like `--scheme` and `--destination`. `test` takes `only`, a list of test targets, classes, or tests. `last` takes `kind` or `id`, and `activities` takes `limit`.
 - While they work, `build`, `run`, and `test` send progress notifications with the current step and the app's output. Cancelling a call stops the build, run, or test, the way Ctrl-C does.
-- `run` waits until the app exits. Pass `stopAfter` with a number of seconds to quit the app that long after it starts. Its result ends with the end of the app's console output.
+- `run` waits until the app exits. Pass `stopAfter` with a number of seconds to quit the app that long after it starts. Its result adds the end of the app's console output, as `console` and as a second text block.
+- The server runs one `build`, `run`, or `test` at a time. A second call waits until the first finishes.
 - A failed build or test, or a usage error, sets `isError` on the result. The JSON says what went wrong.
 
 ### Simulators and devices

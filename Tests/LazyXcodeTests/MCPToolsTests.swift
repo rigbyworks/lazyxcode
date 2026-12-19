@@ -12,12 +12,13 @@ extension CommandFixture {
             heartbeat: .milliseconds(1))
     }
 
-    /// Calls a tool directly, collecting its progress messages.
+    /// Calls a tool directly, collecting its progress messages. Pass `tools` to share one server's tools.
     @MainActor
-    func call(_ name: String, _ arguments: [String: JSONValue] = [:], progress: Messages? = nil) async throws
-        -> MCPServer.ToolResult
-    {
-        let tool = try #require(MCPTools.all(mcpContext).first { $0.name == name })
+    func call(
+        _ name: String, _ arguments: [String: JSONValue] = [:], progress: Messages? = nil,
+        tools: [MCPServer.Tool]? = nil
+    ) async throws -> MCPServer.ToolResult {
+        let tool = try #require((tools ?? MCPTools.all(mcpContext)).first { $0.name == name })
         let reporter =
             progress.map { messages in
                 MCPServer.Progress(enabled: true) { message in messages.list.withLock { $0.append(message) } }
@@ -111,7 +112,7 @@ private func stable(_ report: JSONValue) -> JSONValue {
         ("build", ["only": ["A"]], "unknown argument only"),
         ("build", ["scheme": 3], "scheme must be a non-empty string"),
         ("test", ["only": [1]], "only must be an array of non-empty strings"),
-        ("run", ["stopAfter": 0], "stopAfter must be a number of seconds greater than 0"),
+        ("run", ["stopAfter": 0], "stopAfter must be a number of seconds greater than 0 and at most 86400"),
         ("last", ["kind": "deploy"], "kind must be build, run, or test, not deploy"),
         ("activities", ["limit": 1.5], "limit must be a positive integer"),
         ("schemes", ["scheme": "App"], "unknown argument scheme"),
@@ -143,6 +144,7 @@ private func stable(_ report: JSONValue) -> JSONValue {
     #expect(report["appLaunched"] == true)
     #expect(report["exitCode"] == 0)
     #expect(result.more == ["App console:\nhello from the app"])
+    #expect(report["console"] == "hello from the app")
     let messages = progress.all
     #expect(messages.contains("The app is running"))
     #expect(messages.contains("hello from the app"))
@@ -187,7 +189,8 @@ private func stable(_ report: JSONValue) -> JSONValue {
     #expect(last.structured?["operation"] == "build")
     let id = try #require(last.structured?["id"].string)
     #expect(
-        try await fixture.call("last", ["id": .string(String(id.prefix(8)))]).structured?["id"] == JSONValue.string(id))
+        try await fixture.call("last", ["id": .string(" " + id.prefix(8) + " ")]).structured?["id"]
+            == JSONValue.string(id))
 
     let activities = try await fixture.call("activities", ["limit": 1])
     #expect(activities.text + "\n" == (await fixture.history(.activities, ["--limit", "1", "--json"])).output)
@@ -243,4 +246,69 @@ private func stable(_ report: JSONValue) -> JSONValue {
     #expect(usage.errors.contains("Usage: lazyxcode schemes"))
     #expect(
         try DiscoveryCommand.parse(.destinations, ["--scheme=Other", "--json"]) == .init(scheme: "Other", json: true))
+}
+
+@Test @MainActor func activityCallsRunOneAtATime() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.keepAppRunning()
+    let tools = MCPTools.all(fixture.mcpContext)
+    let run = Task { try await fixture.call("run", tools: tools) }
+    let deadline = Date().addingTimeInterval(60)
+    while await !fixture.xcode.launched && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(await fixture.xcode.launched)
+
+    let progress = Messages()
+    let build = Task { try await fixture.call("build", progress: progress, tools: tools) }
+    while progress.all.isEmpty && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(progress.all == ["Waiting for the build, run, or test that's running to finish"])
+    // A call can be cancelled while it waits.
+    let test = Task { try await fixture.call("test", tools: tools) }
+    try await Task.sleep(for: .milliseconds(50))
+    test.cancel()
+    let cancelled = try await test.value
+    #expect(cancelled.structured?["status"] == "cancelled")
+    #expect(cancelled.structured?["exitCode"] == 130)
+    #expect(try fixture.history().count == 1)
+
+    run.cancel()
+    #expect(try await run.value.structured?["status"] == "cancelled")
+    let built = try await build.value
+    #expect(built.structured?["status"] == "succeeded")
+    #expect(progress.all.contains("Building App on iPhone 16 (18.4)"))
+    #expect(try fixture.history().map(\.operation) == [.build, .run])
+}
+
+@Test func progressWaitsForTheRestOfASplitCharacter() {
+    let text = Data("ok 🙂".utf8)
+    #expect(MCPTools.ProgressTicker.completeUTF8Length(text) == text.count)
+    for cut in 1...3 {
+        #expect(MCPTools.ProgressTicker.completeUTF8Length(text.dropLast(cut)) == text.count - 4)
+    }
+    #expect(MCPTools.ProgressTicker.completeUTF8Length(Data()) == 0)
+    let messages = Messages()
+    let ticker = MCPTools.ProgressTicker(
+        .run, progress: MCPServer.Progress(enabled: true) { message in messages.list.withLock { $0.append(message) } })
+    ticker.console(text.dropLast(2))
+    ticker.flush()
+    ticker.console(text.suffix(2) + Data("\n\n".utf8))
+    ticker.flush()
+    // Blank output sends nothing.
+    ticker.console(Data("\n".utf8))
+    ticker.flush(final: true)
+    #expect(messages.all == ["ok ", "🙂"])
+}
+
+@Test func consoleTailKeepsTheLastLines() throws {
+    let tail = MCPTools.ConsoleTail()
+    #expect(tail.lines() == nil)
+    tail.append(Data("one\r\ntwo\n".utf8))
+    #expect(tail.lines()?.lines == ["one", "two"])
+    #expect(tail.lines()?.truncated == false)
+    for number in 0..<MCPTools.ConsoleTail.maximumLines { tail.append(Data("line \(number)\n".utf8)) }
+    let lines = try #require(tail.lines())
+    #expect(lines.truncated)
+    #expect(lines.lines.count == MCPTools.ConsoleTail.maximumLines)
+    #expect(lines.lines.last == "line \(MCPTools.ConsoleTail.maximumLines - 1)")
 }

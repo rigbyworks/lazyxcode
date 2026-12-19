@@ -164,6 +164,10 @@ final class MCPServer {
     }
 
     private func call(_ id: RequestID, _ params: JSONValue) {
+        // Answering with the running call's ID would give that ID two responses.
+        guard calls[id] == nil else {
+            return reply(nil, error: .invalidRequest, "A request with id \(id.json.pretty) is still running.")
+        }
         guard case .string(let name) = params["name"], let tool = tools.first(where: { $0.name == name }) else {
             let name = params["name"].string
             return reply(
@@ -175,9 +179,6 @@ final class MCPServer {
         case .object(let values): arguments = values
         case .null: arguments = [:]
         default: return reply(id, error: .invalidParams, "Tool arguments must be an object.")
-        }
-        guard calls[id] == nil else {
-            return reply(id, error: .invalidRequest, "A request with this id is still running.")
         }
         let channel = ProgressChannel(token: params["_meta"]["progressToken"], send: send)
         calls[id] = Task { [weak self] in

@@ -117,6 +117,16 @@ enum MCPCommand {
             while true {
                 let count = chunk.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
                 if count < 0 && errno == EINTR { continue }
+                if count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    // A non-blocking stdin inherited from the client. Wait until there's more.
+                    var request = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+                    _ = poll(&request, 1, -1)
+                    continue
+                }
+                if count < 0 {
+                    let message = String(cString: strerror(errno))
+                    FileHandle.standardError.write(Data("lazyxcode mcp: can't read stdin: \(message)\n".utf8))
+                }
                 guard count > 0 else { break }
                 for line in buffer.append(Data(chunk[0..<count])) { input.yield(line) }
             }
@@ -127,7 +137,8 @@ enum MCPCommand {
         thread.start()
     }
 
-    /// Shuts down cleanly on the first SIGINT or SIGTERM, like end of input. A second one exits at once.
+    /// Shuts down cleanly on the first SIGINT or SIGTERM, like end of input. A third one exits at once, like
+    /// `lazyxcode build` does.
     @MainActor
     private static func stopOnSignals(_ stop: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
         var received = 0
@@ -136,8 +147,15 @@ enum MCPCommand {
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
                 received += 1
-                if received > 1 { exit(130) }
-                stop()
+                switch received {
+                case 1: stop()
+                case 2:
+                    // Exiting before builds stop would leave xcodebuild writing into DerivedData that another
+                    // build could then lease.
+                    FileHandle.standardError.write(
+                        Data("lazyxcode mcp: still stopping. Send the signal again to exit now.\n".utf8))
+                default: exit(130)
+                }
             }
             source.resume()
             return source
