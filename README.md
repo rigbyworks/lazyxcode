@@ -88,9 +88,10 @@ If lazyxcode is open in the same directory, `build`, `run`, and `test` run insid
 - The activity appears live in Activity, marked `[cli]`. The command still prints the same output, or `--json` document, and exits with the same status.
 - Press `x` on the activity to cancel it. The command then exits with status 130, or 0 for a `run` whose app had started. Ctrl-C in the command cancels the activity in the window, too.
 - Quitting lazyxcode cancels the activities that commands started in it.
+- While Cloud mode is showing, the activity runs out of sight. Press `m` to return to it.
 - `--standalone` runs the command on its own even when lazyxcode is open. With no window open, or one that has crashed or is suspended, the command runs on its own without an error.
 
-Commands reach the window through a Unix socket that only your user can read or write, under `$XDG_STATE_HOME/lazyxcode/sockets`.
+Commands reach the window through a Unix socket that only your user can read or write, under `$XDG_STATE_HOME/lazyxcode/sockets`. A socket path is limited to 103 bytes, so when that directory is too deep, the socket goes in `lazyxcode-<uid>` in your temporary directory instead (`getconf DARWIN_USER_TEMP_DIR`).
 
 ### Read results and app output from a shell
 

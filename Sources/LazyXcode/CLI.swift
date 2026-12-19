@@ -125,7 +125,7 @@ enum EntryPoint {
             // Lets `lazyxcode build | run | test` from other terminals and agents run here, in view.
             let control = ControlService(model: model)
             do { try await control.start(directory: URL(fileURLWithPath: currentDirectory)) } catch {
-                model.status = "Agent commands won't show here: \(error.localizedDescription)"
+                model.startupNotice = "Commands from other shells won't run here: \(error.localizedDescription)"
             }
             terminalSession.reportResume()
             terminalSession.startObservingContinueSignal { [weak model] in model?.syncTerminalStatus(force: true) }

@@ -160,3 +160,55 @@ private func answers(_ url: URL) -> Bool {
     second.stop()
     #expect(!FileManager.default.fileExists(atPath: fixture.url.path))
 }
+
+@Test func windowsOpeningAtOnceLeaveOneServerAndRefuseTheOther() throws {
+    let fixture = SocketFixture()
+    defer { fixture.remove() }
+    let servers = Mutex<[ControlServer]>([])
+    let refusals = Mutex(0)
+    DispatchQueue.concurrentPerform(iterations: 4) { _ in
+        do {
+            let server = try ControlServer(url: fixture.url, directory: "/Projects/App") { $0.close() }
+            servers.withLock { $0.append(server) }
+        } catch is ControlServer.InUse {
+            refusals.withLock { $0 += 1 }
+        } catch {}
+    }
+    #expect(servers.withLock { $0.count } == 1)
+    #expect(refusals.withLock { $0 } == 3)
+    #expect(answers(fixture.url))
+    for server in servers.withLock({ $0 }) { server.stop() }
+}
+
+@Test func consoleOutputForAClientThatStoppedReadingIsBounded() async throws {
+    let fixture = SocketFixture()
+    defer { fixture.remove() }
+    let inbox = Inbox()
+    let server = try ControlServer(url: fixture.url, directory: "/Projects/App") { inbox.accept($0) }
+    defer { server.stop() }
+    // A client that connects and then reads nothing, like a command whose stdout is blocked.
+    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    try #require(ControlSocket.withAddress(fixture.url.path) { connect(descriptor, $0, $1) } == 0)
+    var serverSide: ControlConnection?
+    let deadline = Date().addingTimeInterval(10)
+    while serverSide == nil && Date() < deadline {
+        serverSide = inbox.connections.withLock { $0.first }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let connection = try #require(serverSide)
+    let chunk = Data(repeating: 0x41, count: 64 * 1024)
+    for _ in 0..<320 { connection.send(.console(chunk)) }
+    connection.send(.failure(ActivityFailure(CancellationError())))
+    connection.close()
+    // Reading now gets the output that fit, then the result, which is never dropped.
+    let client = ControlConnection(descriptor: descriptor)
+    var console = 0
+    var last: ControlMessage.Kind?
+    for await message in client.messages {
+        if message.type == .console { console += message.data?.count ?? 0 }
+        last = message.type
+    }
+    #expect(last == .failure)
+    #expect(console > 0)
+    #expect(console < 320 * chunk.count / 2)
+}

@@ -223,8 +223,9 @@ enum ActivityCommand {
         reporter: Reporter
     ) async -> Int32 {
         connection.send(.start(request, requester: requester, includeProduct: json))
-        // Not a child task, so Ctrl-C doesn't end the loop before the cancelled result arrives.
-        let session = Task { @MainActor in
+        // Not a child task, so Ctrl-C doesn't end the loop before the cancelled result arrives. Off the main actor,
+        // so a stdout that blocks can't keep the signal handlers on the main queue from running.
+        let session = Task.detached {
             defer { connection.close() }
             for await message in connection.messages {
                 switch message.type {

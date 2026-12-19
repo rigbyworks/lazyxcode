@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import Foundation
+import Synchronization
 
 /// A per-user Unix domain socket through which other processes start builds, runs, and tests in an open lazyxcode,
 /// so the activity shows live in its Activity pane and either side can cancel it. The command line uses it, and the
@@ -166,8 +167,13 @@ public final class ControlConnection: @unchecked Sendable {
     private var source: (any DispatchSourceRead)?
     private var buffer: Data
     private var closed = false
+    /// Bytes sent but not yet written. Only `send` and the writes on `queue` change it.
+    private let pending = Mutex(0)
     /// A longer line is a broken or hostile peer, and closes the connection.
     static let maximumLineBytes = 64 * 1024 * 1024
+    /// Console output is dropped while this much waits for a client that has stopped reading, so a stalled client
+    /// can't grow the window's memory. The activity's log in the window keeps all of it.
+    static let maximumPendingBytes = 4 * 1024 * 1024
 
     /// Takes ownership of a connected socket. `buffered` holds bytes already read from it.
     init(descriptor: Int32, buffered: Data = Data()) {
@@ -232,7 +238,14 @@ public final class ControlConnection: @unchecked Sendable {
 
     public func send(_ message: ControlMessage) {
         guard let data = message.encoded() else { return }
+        let accepted = pending.withLock { bytes in
+            guard message.type != .console || bytes + data.count <= Self.maximumPendingBytes else { return false }
+            bytes += data.count
+            return true
+        }
+        guard accepted else { return }
         queue.async { [self] in
+            defer { pending.withLock { $0 -= data.count } }
             guard !closed else { return }
             let written = data.withUnsafeBytes { bytes -> Bool in
                 var offset = 0
@@ -252,6 +265,16 @@ public final class ControlConnection: @unchecked Sendable {
 
     /// Closes the connection after the messages already sent, and ends `messages`.
     public func close() { queue.async { [self] in finish() } }
+
+    /// Closes the connection like `close`, and returns once the messages already sent are written.
+    public func closeAfterSending() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                finish()
+                done.resume()
+            }
+        }
+    }
 
     private func receive() {
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
@@ -303,23 +326,31 @@ public final class ControlServer: Sendable {
         guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
             chmod(folder.path, 0o700) == 0
         else { throw AppError("Can't use \(folder.path) for the control socket") }
-        if let (existing, _) = ControlConnection.connect(to: url, timeout: .milliseconds(500)) {
-            existing.close()
-            throw InUse()
-        }
-        unlink(url.path)
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw AppError("Can't create the control socket: \(ControlSocket.errorText())") }
-        _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
-        guard ControlSocket.withAddress(url.path, { bind(descriptor, $0, $1) }) == 0,
-            chmod(url.path, 0o600) == 0, listen(descriptor, 16) == 0, lstat(url.path, &info) == 0
-        else {
-            let reason = ControlSocket.errorText()
-            Darwin.close(descriptor)
+        // Two windows opening at once must not both find no server and then unlink each other's socket.
+        let (descriptor, socketInfo) = try Store.withLock(Self.lockURL(url)) { () throws -> (Int32, stat) in
+            if let (existing, _) = ControlConnection.connect(to: url, timeout: .milliseconds(500)) {
+                existing.close()
+                throw InUse()
+            }
             unlink(url.path)
-            throw AppError("Can't listen on \(url.path): \(reason)")
+            let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard descriptor >= 0 else {
+                throw AppError("Can't create the control socket: \(ControlSocket.errorText())")
+            }
+            _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+            var info = stat()
+            guard ControlSocket.withAddress(url.path, { bind(descriptor, $0, $1) }) == 0,
+                chmod(url.path, 0o600) == 0, listen(descriptor, 16) == 0, lstat(url.path, &info) == 0
+            else {
+                let reason = ControlSocket.errorText()
+                Darwin.close(descriptor)
+                unlink(url.path)
+                throw AppError("Can't listen on \(url.path): \(reason)")
+            }
+            return (descriptor, info)
         }
+        info = socketInfo
         device = info.st_dev
         inode = info.st_ino
         let source = DispatchSource.makeReadSource(
@@ -354,7 +385,11 @@ public final class ControlServer: Sendable {
     /// Connections already accepted stay open.
     public func stop() {
         source.cancel()
-        var info = stat()
-        if lstat(url.path, &info) == 0, info.st_dev == device, info.st_ino == inode { unlink(url.path) }
+        _ = try? Store.withLock(Self.lockURL(url)) {
+            var info = stat()
+            if lstat(url.path, &info) == 0, info.st_dev == device, info.st_ino == inode { unlink(url.path) }
+        }
     }
+
+    static func lockURL(_ url: URL) -> URL { url.appendingPathExtension("lock") }
 }

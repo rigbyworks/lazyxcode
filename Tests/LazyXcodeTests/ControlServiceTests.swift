@@ -244,3 +244,15 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     #expect(result.output.contains("Build cancelled after "))
     #expect(!FileManager.default.fileExists(atPath: socket.path))
 }
+
+@Test @MainActor func startupNoticeReplacesTheFirstReadyStatusOnly() {
+    let model = WorkspaceModel(containers: [Container(kind: .project, name: "App.xcodeproj", path: "/App.xcodeproj")])
+    model.startupNotice = "Commands from other shells won't run here"
+    model.destinations = [Destination(id: "SIM-1", name: "iPhone 16")]
+    model.status = "Loading schemes..."
+    model.updateDestinationStatus()
+    #expect(model.status == "Commands from other shells won't run here")
+    model.status = "Refreshing destinations..."
+    model.updateDestinationStatus()
+    #expect(model.status == "Ready")
+}

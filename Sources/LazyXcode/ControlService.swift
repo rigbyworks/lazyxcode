@@ -51,7 +51,7 @@ final class ControlService {
             case .start where work == nil:
                 work = Task {
                     await perform(message, on: connection)
-                    connection.close()
+                    await connection.closeAfterSending()
                 }
             case .cancel: work?.cancel()
             default: break
@@ -59,7 +59,8 @@ final class ControlService {
         }
         work?.cancel()
         await work?.value
-        connection.close()
+        // Lets `stop` return only once the client has its result, even when lazyxcode is quitting.
+        await connection.closeAfterSending()
     }
 
     private func perform(_ message: ControlMessage, on connection: ControlConnection) async {
