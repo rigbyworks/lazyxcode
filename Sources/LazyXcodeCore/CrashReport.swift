@@ -321,7 +321,13 @@ struct CrashReport {
         let bundle = URL(fileURLWithPath: appPath).lastPathComponent
         guard let range = reported.range(of: "/" + bundle + "/", options: .backwards) else { return false }
         let reportedBundle = String(reported[..<range.lowerBound]) + "/" + bundle
-        let resolved = URL(fileURLWithPath: appPath).resolvingSymlinksInPath().path
+        // A process's path has symlinks resolved, such as /private/tmp for /tmp, when Launch Services opened it.
+        // `resolvingSymlinksInPath()` would drop /private again.
+        var resolved = appPath
+        if let real = realpath(appPath, nil) {
+            resolved = String(cString: real)
+            free(real)
+        }
         // Each `*` stands for any part of the path, and `USER` for the home folder's name.
         let pattern =
             "^"

@@ -121,6 +121,17 @@ private let mac = Destination(id: "mac", name: "My Mac", platform: "macOS")
     #expect(!CrashReport.path("/tmp/*/Smoke.app/Contents/MacOS/Smoke", matches: "/Users/someone/Smoke.app"))
     #expect(!CrashReport.path("/tmp/*/Smoke.app/Contents/MacOS/Smoke", matches: "/tmp/build/Other.app"))
     #expect(!CrashReport.path("/Applications/Smoke.app/Contents/MacOS/Smoke", matches: "/tmp/build/Smoke.app"))
+    // A Mac app that Launch Services opened from /tmp runs from /private/tmp.
+    let app = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)/Smoke.app")
+    try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+    let linked = "/tmp/lazyxcode-crash-\(UUID().uuidString)"
+    try FileManager.default.createSymbolicLink(
+        atPath: linked, withDestinationPath: app.deletingLastPathComponent().path)
+    defer { try? FileManager.default.removeItem(atPath: linked) }
+    let real = try #require(realpath(app.path, nil).map { String(cString: $0) })
+    #expect(real.hasPrefix("/private/"))
+    #expect(CrashReport.path(real + "/Contents/MacOS/Smoke", matches: linked + "/Smoke.app"))
     let report = try CrashFixture.mac.report()
     let launched = try CrashFixture.mac.launched()
     let product = Product(appPath: "/tmp/checkout/Build/Products/Debug/Smoke.app", bundleID: CrashFixture.bundleID)
