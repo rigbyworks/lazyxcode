@@ -12,9 +12,10 @@ final class Captured: Sendable {
 }
 
 extension CommandFixture {
-    func history(_ name: HistoryCommand.Name, _ arguments: [String] = [], captured: Captured = Captured()) async -> (
-        status: Int32, output: String, errors: String
-    ) {
+    func history(
+        _ name: HistoryCommand.Name, _ arguments: [String] = [], captured: Captured = Captured(),
+        startTimeout: Duration = .milliseconds(300)
+    ) async -> (status: Int32, output: String, errors: String) {
         let status = await HistoryCommand.run(
             name, arguments, directory: project, client: XcodeClient(runner: xcode), stateRoot: state,
             cacheRoot: cache,
@@ -22,8 +23,32 @@ extension CommandFixture {
                 standard: { line in captured.standard.withLock { $0 += line + "\n" } },
                 error: { line in captured.errors.withLock { $0 += line + "\n" } },
                 console: { data, _ in captured.standard.withLock { $0 += String(decoding: data, as: UTF8.self) } }),
-            pollInterval: .milliseconds(10))
+            pollInterval: .milliseconds(10), startTimeout: startTimeout)
         return (status, captured.standard.withLock { $0 }, captured.errors.withLock { $0 })
+    }
+
+    /// Saves a run of this test process, so it reads as in progress, with `log` as its activity log.
+    @discardableResult
+    func saveRun(_ id: String, phase: Phase = .running, startedAt: Date = Date(), log: String) throws -> BuildRecord {
+        let store = ProjectStore(container: try container, stateRoot: state, cacheRoot: cache)
+        var record = BuildRecord(
+            container: try container, scheme: "App",
+            destination: Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator"),
+            operation: .run, derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: id).path)
+        record.id = id
+        record.phase = phase
+        record.startedAt = startedAt
+        try ActivityLog(url: store.logURL(id: id)).append(Data(log.utf8))
+        try store.save([record] + store.records().filter { $0.id != id })
+        return record
+    }
+}
+
+/// Waits until `captured` has printed `text`, for up to 30 seconds.
+func wait(for text: String, in captured: Captured) async throws {
+    let deadline = Date().addingTimeInterval(30)
+    while !captured.standard.withLock({ $0.contains(text) }) && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(10))
     }
 }
 
@@ -277,4 +302,179 @@ extension CommandFixture {
 
 private struct ProjectStoreHistory: Decodable {
     var builds: [BuildRecord]
+}
+
+@Test @MainActor func lastReportsAnActivityInProgressAsRunningWithNoExitCode() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.blockBuilds()
+    let build = Task { await fixture.run(.build) }
+    let deadline = Date().addingTimeInterval(30)
+    while (try? fixture.history().first?.phase) != .building && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let output = await fixture.history(.last, ["--json"]).output
+    let json = try JSONValue.decode(Data(output.utf8))
+    #expect(json["status"] == "running")
+    #expect(json["phase"] == "building")
+    #expect(json.object["exitCode"] == .some(.null))
+    #expect(await fixture.history(.last).output.contains("Build still in progress (building) after"))
+    // The MCP tool returns the same document.
+    let tool = try await fixture.call("last")
+    #expect(!tool.isError)
+    #expect(tool.structured?["status"] == "running")
+    #expect(tool.structured?.object["exitCode"] == .some(.null))
+    let listing = try JSONValue.decode(Data(await fixture.history(.activities, ["--json"]).output.utf8))
+    #expect(listing["activities"].array.first?["status"] == "running")
+    #expect(listing["activities"].array.first?["phase"] == "building")
+    #expect(await fixture.history(.activities).output.split(separator: "\n")[1].contains("  build  building  "))
+    build.cancel()
+    #expect(await build.value.status == 130)
+    // A finished activity keeps its exit code.
+    let finished = try JSONValue.decode(Data(await fixture.history(.last, ["--json"]).output.utf8))
+    #expect(finished["status"] == "cancelled")
+    #expect(finished["exitCode"].number == 130)
+    #expect(finished.object["phase"] == nil)
+}
+
+@Test @MainActor func logsFollowWaitsForARunThatStartsAfterIt() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    // An earlier run that has finished is never followed.
+    #expect(await fixture.run(.run).status == 0)
+    await fixture.xcode.keepAppRunning()
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(captured.errors.withLock { $0 } == "Waiting for a run to start...\n")
+    #expect(captured.standard.withLock { $0 }.isEmpty)
+    let run = Task { await fixture.run(.run) }
+    try await wait(for: "hello from the app\n", in: captured)
+    await fixture.xcode.appPrints("second line\n")
+    try await wait(for: "second line\n", in: captured)
+    run.cancel()
+    #expect(await run.value.status == 0)
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(result.output == "hello from the app\nsecond line\n")
+    #expect(result.errors.contains("App exited."))
+}
+
+@Test func logsFollowSkipsARunThatHasFinishedBeforeTheHistorySaysSo() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    // The run wrote its last phase line, but hasn't saved the history yet.
+    try fixture.saveRun(
+        "ENDED", startedAt: Date().addingTimeInterval(-60),
+        log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\nold output\n\n[lazyxcode 2026-12-18T10:00:05Z] succeeded\n")
+    let result = await fixture.history(.logs, ["--follow"])
+    #expect(result.status == 1)
+    #expect(result.output.isEmpty)
+    #expect(result.errors.contains("No app is running for App.xcodeproj."))
+    // A run whose build failed ended too, though its app never started.
+    let history = ActivityHistory(
+        store: ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache))
+    let failed = try fixture.saveRun(
+        "FAILED", startedAt: Date().addingTimeInterval(-60),
+        log: "\n[lazyxcode 2026-12-18T10:00:00Z] building\nerror\n\n[lazyxcode 2026-12-18T10:00:05Z] build_failed: "
+            + "xcodebuild exited 65:\nerror\n[lazyxcode:step] done 1 2 Compile\n")
+    #expect(try history.hasEnded(failed))
+    let building = try fixture.saveRun("BUILDING", log: "\n[lazyxcode 2026-12-18T10:00:00Z] building\nCompile\n")
+    #expect(try !history.hasEnded(building))
+}
+
+@Test @MainActor func logsFollowMovesToTheRunThatReplacedTheOneItFollowed() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.keepAppRunning()
+    let first = Task { await fixture.run(.run) }
+    let deadline = Date().addingTimeInterval(30)
+    while await !fixture.xcode.launched && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    try await wait(for: "hello from the app\n", in: captured)
+    // Starting a run on the same scheme and destination cancels the one in progress.
+    first.cancel()
+    #expect(await first.value.status == 0)
+    try await Task.sleep(for: .milliseconds(200))
+    let second = Task { await fixture.run(.run) }
+    try await wait(for: "hello from the app\nhello from the app\n", in: captured)
+    #expect(captured.errors.withLock { $0 }.contains("A new run started"))
+    second.cancel()
+    #expect(await second.value.status == 0)
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(result.output == "hello from the app\nhello from the app\n")
+    #expect(result.errors.contains("App exited."))
+}
+
+@Test @MainActor func logsFollowEndsSoonAfterTheAppIsStoppedWithoutANewRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.keepAppRunning()
+    let run = Task { await fixture.run(.run) }
+    let deadline = Date().addingTimeInterval(30)
+    while await !fixture.xcode.launched && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(60)) }
+    try await wait(for: "hello from the app\n", in: captured)
+    let stopped = Date()
+    run.cancel()
+    #expect(await run.value.status == 0)
+    let result = await follow.value
+    // It waits a few seconds for a run that replaces this one, not the whole start timeout.
+    #expect(Date().timeIntervalSince(stopped) < 10)
+    #expect(result.status == 0)
+    #expect(result.output == "hello from the app\n")
+    #expect(result.errors.contains("App exited."))
+    #expect(!result.errors.contains("A new run started"))
+}
+
+@Test @MainActor func logsFollowMovesToARunThatStartsSoonAfterIt() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    // Another app is running, such as one on another destination.
+    try fixture.saveRun("OTHER", log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\nother app\n")
+    await fixture.xcode.keepAppRunning()
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    try await wait(for: "other app\n", in: captured)
+    // `lazyxcode run &` saves its run after the follow has started.
+    let run = Task { await fixture.run(.run) }
+    try await wait(for: "hello from the app\n", in: captured)
+    #expect(captured.errors.withLock { $0 }.contains("A new run started"))
+    run.cancel()
+    #expect(await run.value.status == 0)
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(result.output == "other app\nhello from the app\n")
+    #expect(result.errors.contains("App exited."))
+}
+
+@Test func logsFollowNeverMovesBackToAnOlderNewRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let captured = Captured()
+    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    try await Task.sleep(for: .milliseconds(100))
+    // Two runs start between polls.
+    let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+    try fixture.saveRun("OLDER", startedAt: started, log: "\n[lazyxcode 2026-12-18T10:00:00Z] running\nolder\n")
+    try fixture.saveRun(
+        "NEWER", startedAt: started.addingTimeInterval(1), log: "\n[lazyxcode 2026-12-18T10:00:01Z] running\nnewer\n")
+    try await wait(for: "newer\n", in: captured)
+    // Following checks for a newer run once a second.
+    try await Task.sleep(for: .milliseconds(1500))
+    try fixture.saveRun(
+        "NEWER", phase: .succeeded, startedAt: started.addingTimeInterval(1),
+        log: "\n[lazyxcode 2026-12-18T10:00:09Z] succeeded\n")
+    let result = await follow.value
+    #expect(result.status == 0)
+    #expect(result.output == "newer\n")
+    #expect(!result.errors.contains("A new run started"))
 }

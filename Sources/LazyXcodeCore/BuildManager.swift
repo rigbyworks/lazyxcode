@@ -111,7 +111,11 @@ public final class BuildManager {
                 }
                 try Task.checkCancellation()
                 setPhase(record.id, .running)
-                try await client.launch(product, on: record.simulator, log: log, console: console)
+                try await client.launch(
+                    product, on: record.simulator, log: log, console: console,
+                    onOpen: { [weak self] in
+                        Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
+                    })
             }
             try Task.checkCancellation()
             setPhase(record.id, .succeeded)
@@ -124,7 +128,8 @@ public final class BuildManager {
                 : current == .testing
                     ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
                     : current == .building ? .buildFailed : .runFailed
-            setPhase(record.id, phase, error: phase == .cancelled ? "Cancelled" : error.localizedDescription)
+            let message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
+            setPhase(record.id, phase, error: message)
         }
         log.finish()
         if let error = log.snapshot().error { lastError = "Could not persist complete log: \(error)" }
@@ -135,7 +140,7 @@ public final class BuildManager {
         records[index].error = error
         if !phase.active { records[index].finishedAt = Date() }
         // An installed app no longer needs DerivedData, so another build may use the slot.
-        // A Mac app opens from DerivedData, so its lease is kept until the launch finishes.
+        // A Mac app opens from DerivedData, so its lease is kept until it has opened, or while it runs attached.
         if !phase.active || phase == .running && !records[index].simulator.isMac {
             leases.removeValue(forKey: id)?.release()
         }

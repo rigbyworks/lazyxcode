@@ -93,15 +93,35 @@ public struct ActivityHistory: Sendable {
         return (Array(lines.suffix(max(0, count))), reader.started)
     }
 
+    /// Whether a run's log already has its last phase line. A run writes it just before it saves the history, so
+    /// the history can still show a run that has finished as in progress.
+    public func hasEnded(_ record: BuildRecord) throws -> Bool {
+        let file = try FileHandle(forReadingFrom: try logURL(record))
+        defer { try? file.close() }
+        // The last phase line is followed only by its error, a few KB of command output at most, and step markers.
+        let end = try file.seekToEnd()
+        try file.seek(toOffset: end - min(end, 256 * 1024))
+        let text = String(decoding: try file.readToEnd() ?? Data(), as: UTF8.self)
+        let last = text.split(whereSeparator: \.isNewline).last {
+            $0.range(of: #"^\[lazyxcode [^\]]+\] [a-z_]+(:|$)"#, options: .regularExpression) != nil
+        }
+        guard let last, let name = last.split(separator: "] ", maxSplits: 1).last?.prefix(while: { $0 != ":" }),
+            let phase = Phase(rawValue: String(name))
+        else { return false }
+        return !phase.active
+    }
+
     /// Streams a run's app console from its log, starting with the last `tail` lines, until the run ends. The run
     /// may belong to any lazyxcode process, such as the TUI or `lazyxcode run`. Returns the run as it ended.
     ///
     /// - Parameters:
     ///   - waiting: Called with each phase the run passes through before its app starts.
     ///   - interval: How often to look for new output.
+    ///   - stop: Checked once a second. Returning true stops following a run that is still in progress, which it
+    ///     returns as it is.
     public func follow(
         _ record: BuildRecord, tail: Int, interval: Duration = .milliseconds(200),
-        waiting: (Phase) -> Void = { _ in }, output: (Data) -> Void
+        waiting: (Phase) -> Void = { _ in }, stop: () -> Bool = { false }, output: (Data) -> Void
     ) async throws -> (record: BuildRecord, started: Bool) {
         let file = try FileHandle(forReadingFrom: try logURL(record))
         defer { try? file.close() }
@@ -132,6 +152,7 @@ public struct ActivityHistory: Sendable {
                 if let chunk = try file.readToEnd() { for line in reader.feed(chunk) { output(line) } }
                 break
             }
+            if stop() { break }
         }
         for line in reader.finish() { output(line) }
         if reader.ended, let latest = try? store.records().first(where: { $0.id == record.id }) { current = latest }
@@ -167,7 +188,10 @@ public struct ActivityNotFound: LocalizedError, Sendable {
 public struct ActivityListing: Codable, Sendable {
     public var id: String
     public var operation: Operation
+    /// As in `ActivityReport`: the final phase, or `running` while the activity is in progress.
     public var status: Phase
+    /// The current phase while the activity is in progress.
+    public var phase: Phase?
     public var scheme: String
     public var destination: ActivityReport.Target
     public var startedAt: Date
@@ -180,7 +204,8 @@ public struct ActivityListing: Codable, Sendable {
     public init(_ record: BuildRecord) {
         id = record.id
         operation = record.operation ?? .build
-        status = record.phase
+        status = record.phase.active ? .running : record.phase
+        phase = record.phase.active ? record.phase : nil
         scheme = record.scheme
         destination = ActivityReport.Target(record.simulator)
         startedAt = record.startedAt

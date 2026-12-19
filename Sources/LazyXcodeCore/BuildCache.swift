@@ -395,23 +395,7 @@ public struct BuildCache: Sendable {
     /// True when a running process's executable is inside `directory`, such as a Mac app opened from DerivedData.
     /// Deleting its bundle would break the resources it loads later.
     static func isRunning(from directory: URL) -> Bool {
-        // The kernel reports executable paths with symlinks resolved, such as /private/var for /var.
-        guard let resolved = realpath(directory.path, nil) else { return false }
-        let prefix = String(cString: resolved) + "/"
-        free(resolved)
-        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
-        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
-        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        for pid in pids.prefix(Int(max(count, 0))) where pid > 0 {
-            let length = proc_pidpath(pid, &path, UInt32(path.count))
-            if length > 0,
-                String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                    .hasPrefix(prefix)
-            {
-                return true
-            }
-        }
-        return false
+        !RunningProcesses.inside(directory.path).isEmpty
     }
 
     /// Moves a directory out of the cache in one step, so no build can find it half-deleted, then deletes it.

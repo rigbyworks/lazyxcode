@@ -132,3 +132,139 @@ func simulatorTestsBootAndOpenDeviceBeforeXcodebuild(operation: LazyXcodeCore.Op
     let data = try await CommandRunner().run("/bin/sh", ["-c", "echo warning >&2; echo '{\"devices\":{}}'"])
     #expect(try JSONValue.decode(data)["devices"] == .object([:]))
 }
+
+/// A Mac app with a real executable that waits to be quit, built into `directory`, and an `open` that starts it the
+/// way Launch Services does.
+private actor OpenedMacApp: CommandRunning {
+    let directory: URL
+    var app: Process?
+    var opened: [String]?
+    var output: URL?
+    init(directory: URL) { self.directory = directory }
+    nonisolated var appPath: String { directory.appendingPathComponent("App.app").path }
+    nonisolated var executable: String { appPath + "/Contents/MacOS/App" }
+
+    func build() async throws {
+        let contents = directory.appendingPathComponent("App.app/Contents")
+        try FileManager.default.createDirectory(
+            at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "App", "CFBundleIdentifier": "com.example.App"], format: .xml,
+            options: 0
+        ).write(to: contents.appendingPathComponent("Info.plist"))
+        let source = directory.appendingPathComponent("app.c")
+        try "#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n".write(
+            to: source, atomically: true, encoding: .utf8)
+        try await CommandRunner().run("xcrun", ["clang", "-o", executable, source.path])
+    }
+
+    /// Starts a copy of the app outside any run.
+    func start() throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        try process.run()
+        return process
+    }
+
+    func prints(_ text: String) throws {
+        let file = try FileHandle(forWritingTo: try #require(output))
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data(text.utf8))
+    }
+
+    func quit() {
+        app?.terminate()
+        app?.waitUntilExit()
+    }
+
+    func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        if arguments.contains("-showBuildSettings") {
+            let settings = [
+                "WRAPPER_EXTENSION": "app", "PRODUCT_BUNDLE_IDENTIFIER": "com.example.App",
+                "FULL_PRODUCT_NAME": "App.app", "TARGET_BUILD_DIR": directory.path,
+            ]
+            return try JSONSerialization.data(withJSONObject: [["buildSettings": settings]])
+        }
+        guard executable == "open" else { return Data() }
+        opened = arguments
+        self.output = URL(fileURLWithPath: arguments[try #require(arguments.firstIndex(of: "--stdout")) + 1])
+        try prints("hello\n")
+        app = try start()
+        return Data()
+    }
+}
+
+@Test @MainActor func macAppsOpenedOnTheirOwnRecordTheirOutputUntilTheyQuit() async throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let app = OpenedMacApp(directory: fixture.root)
+    try await app.build()
+    // A copy that an earlier run left open would only be brought forward by `open`.
+    let previous = try await app.start()
+    let manager = try BuildManager(store: fixture.store, client: XcodeClient(runner: app))
+    let mac = Destination(id: "mac", name: "My Mac", platform: "macOS")
+    let id = try await manager.start(container: fixture.container, scheme: "App", destination: mac, operation: .run)
+    let deadline = Date().addingTimeInterval(20)
+    while await app.app == nil && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(!previous.isRunning)
+    // The app opens through Launch Services, with both streams in one file and unbuffered `print` output.
+    let opened = try #require(await app.opened)
+    #expect(opened == ["--env", "NSUnbufferedIO=YES", "--stdout", opened[3], "--stderr", opened[3], app.appPath])
+    // Once the app has opened, its DerivedData slot is free for other builds while it runs.
+    var lease: SlotLease?
+    while lease == nil && Date() < deadline {
+        lease = try SlotLease.acquire(fixture.store.derivedData(slot: 0), recordsUse: false)
+        if lease == nil { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    #expect(lease != nil)
+    lease?.release()
+    // The run lasts as long as the app.
+    try await app.prints("second\n")
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(manager.records.first?.phase == .running)
+    try await app.prints("last\n")
+    await app.quit()
+    await manager.wait(id)
+    let record = try #require(manager.records.first)
+    #expect(record.phase == .succeeded)
+    let history = ActivityHistory(store: fixture.store, client: XcodeClient(runner: app))
+    let console = try history.console(of: record, lines: 10)
+    #expect(console.lines.map { String(decoding: $0, as: UTF8.self) } == ["hello\n", "second\n", "last\n"])
+    #expect(!FileManager.default.fileExists(atPath: opened[3]))
+}
+
+@Test @MainActor func stoppingAMacAppRunLeavesTheAppOpenAndKeepsItsOutput() async throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let app = OpenedMacApp(directory: fixture.root)
+    try await app.build()
+    let manager = try BuildManager(store: fixture.store, client: XcodeClient(runner: app))
+    let mac = Destination(id: "mac", name: "My Mac", platform: "macOS")
+    let id = try await manager.start(container: fixture.container, scheme: "App", destination: mac, operation: .run)
+    let deadline = Date().addingTimeInterval(20)
+    while await app.app == nil && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try await app.prints("second\n")
+    try await Task.sleep(for: .milliseconds(300))
+    manager.cancel(id)
+    await manager.wait(id)
+    #expect(await app.app?.isRunning == true)
+    // The app keeps writing to its output file. What was recorded is freed, and the file stays where it can be seen.
+    let file = XcodeClient.macOutputFile(app.appPath)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int == 0)
+    try await app.prints("after\n")
+    #expect(try String(contentsOf: file, encoding: .utf8) == "after\n")
+    await app.quit()
+    let record = try #require(manager.records.first)
+    #expect(record.phase == .cancelled)
+    // The app is still open, so the run doesn't say it stopped.
+    #expect(record.error == MacAppLeftOpen.message)
+    let history = ActivityHistory(store: fixture.store, client: XcodeClient(runner: app))
+    let console = try history.console(of: record, lines: 10)
+    #expect(console.lines.map { String(decoding: $0, as: UTF8.self) } == ["hello\n", "second\n"])
+    let report = await history.report(record)
+    #expect(report.exitCode == 0)
+    #expect(report.conciseText().contains("Stopped recording the app after "))
+    #expect(!report.conciseText().contains("App stopped"))
+}
