@@ -262,8 +262,10 @@ private struct CommandFixture {
     try fixture.savePreferences(destination: "SIM-1")
     await fixture.xcode.keepAppRunning()
     let command = Task { await fixture.run(.run, ["--json"]) }
-    let deadline = Date().addingTimeInterval(5)
+    // Parallel tests can slow the build steps before launch, so allow plenty of time.
+    let deadline = Date().addingTimeInterval(60)
     while await !fixture.xcode.launched && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(await fixture.xcode.launched)
     command.cancel()
     let result = await command.value
     #expect(result.status == 0)
@@ -301,4 +303,17 @@ private struct CommandFixture {
     let before = await fixture.xcode.calls.count
     #expect(await fixture.run(.build).status == 0)
     #expect(!(await fixture.xcode.calls.dropFirst(before).contains { $0.contains("-showdestinations") }))
+}
+
+@Test @MainActor func destinationNamesAskXcodeRatherThanTheCache() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    // An older list from before the iPhone 16 with iOS 18.4 was installed.
+    DiscoveryCache(store: store).saveDestinations(
+        [Destination(id: "SIM-OLD", name: "iPhone 16", os: "17.5", platform: "iOS Simulator")], scheme: "App")
+    #expect(await fixture.run(.build, ["--destination", "iPhone 16"]).status == 0)
+    let build = try #require(await fixture.xcode.calls.first { $0.last == "build" })
+    #expect(build.contains("id=SIM-1"))
 }

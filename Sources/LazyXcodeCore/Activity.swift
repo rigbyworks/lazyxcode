@@ -124,9 +124,12 @@ public struct ActivityResolver: Sendable {
     ) async throws -> Destination {
         let saved = preferences.simulators[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
         let wanted = requested ?? saved
-        // The TUI's last list for this scheme avoids a slow query to Xcode in the common case. A simulator
-        // deleted since then is caught here. A physical device may have been unplugged, so Xcode checks those.
-        if let wanted, let match = Self.match(wanted, in: cache.destinations(scheme: scheme) ?? []) {
+        // For a UDID, such as a saved choice, the TUI's last list for this scheme avoids a slow query to Xcode.
+        // A simulator deleted since then is caught here. A physical device may have been unplugged, so Xcode
+        // checks those. A name always asks Xcode, since a newer OS may have been installed since.
+        if let wanted, let match = Self.match(wanted, in: cache.destinations(scheme: scheme) ?? []),
+            match.id.caseInsensitiveCompare(wanted.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        {
             if match.isMac { return match }
             if match.isSimulator, (try? await client.availableSimulators().contains(match.id)) == true { return match }
         }
