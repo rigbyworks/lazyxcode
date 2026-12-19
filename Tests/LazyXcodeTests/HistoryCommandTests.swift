@@ -197,6 +197,7 @@ extension CommandFixture {
         }
         lines += reader.finish()
         #expect(reader.started && reader.ended)
+        #expect(reader.endPhase == .cancelled && reader.endError == "Cancelled")
         #expect(
             lines.map { String(decoding: $0, as: UTF8.self) } == [
                 "first\n", "[lazyxcode] not a phase line\n", "\n", "partial\n",
@@ -211,4 +212,41 @@ extension CommandFixture {
     _ = open.feed(Data("[lazyxcode] App console\nno newline".utf8))
     #expect(open.finish() == [Data("no newline\n".utf8)])
     #expect(!open.ended)
+}
+
+@Test func aRunWhoseProcessDiedReadsAsCancelledWithAStableDuration() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    var record = BuildRecord(
+        container: try fixture.container, scheme: "App",
+        destination: Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator"),
+        operation: .run, derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: "ORPHAN").path)
+    record.id = "ORPHAN"
+    record.phase = .running
+    record.processID = 0
+    // The history saves whole seconds.
+    record.startedAt = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 60).rounded(.down))
+    let log = try ActivityLog(url: store.logURL(id: "ORPHAN"))
+    log.append(Data("\n[lazyxcode 2026-12-18T10:00:00Z] running\nhello\n".utf8))
+    try store.save([record])
+    try FileManager.default.setAttributes(
+        [.modificationDate: record.startedAt.addingTimeInterval(5)], ofItemAtPath: record.logPath)
+
+    let first = await fixture.history(.last)
+    #expect(first.output.contains("Run cancelled after 5.0s\nlazyxcode exited before the activity completed"))
+    try await Task.sleep(for: .milliseconds(1100))
+    #expect(await fixture.history(.last).output == first.output)
+    let json = try JSONValue.decode(Data(await fixture.history(.last, ["--json"]).output.utf8))
+    #expect(json["appLaunched"] == .bool(false))
+    #expect(json["exitCode"].number == 130)
+    // Reading never writes the history.
+    #expect(try store.records().first?.phase == .cancelled)
+    #expect(
+        try Store.read(ProjectStoreHistory.self, from: store.state.appendingPathComponent("builds.json")).builds.first?
+            .phase == .running)
+}
+
+private struct ProjectStoreHistory: Decodable {
+    var builds: [BuildRecord]
 }

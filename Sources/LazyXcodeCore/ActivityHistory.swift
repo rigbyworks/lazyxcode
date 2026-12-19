@@ -54,13 +54,18 @@ public struct ActivityHistory: Sendable {
         {
             tests = try? await client.testResults(path)
         }
+        // A later activity in the same DerivedData may have replaced the app since.
         if findProduct, record.operation ?? .build == .build, record.phase == .succeeded, record.product == nil,
+            let records = try? store.records(),
+            !records.contains(where: { $0.derivedDataKey == record.derivedDataKey && $0.startedAt > record.startedAt }),
             let product = try? await client.product(record),
             FileManager.default.fileExists(atPath: product.appPath)
         {
             record.product = product
         }
-        return ActivityReport(record: record, summary: summary, tests: tests, appLaunched: summary.appStarted)
+        // A run whose lazyxcode process died didn't end because someone stopped the app.
+        let stopped = summary.appStarted && record.error != ProjectStore.orphanedError
+        return ActivityReport(record: record, summary: summary, tests: tests, appLaunched: stopped)
     }
 
     /// Replays the activity's log into the summary the TUI shows.
@@ -117,11 +122,8 @@ public struct ActivityHistory: Sendable {
                 waiting(current.phase)
             }
             try await Task.sleep(for: interval)
-            if let chunk = try file.readToEnd(), !chunk.isEmpty {
-                for line in reader.feed(chunk) { output(line) }
-                continue
-            }
-            guard clock.now - checked >= .seconds(1) else { continue }
+            if let chunk = try file.readToEnd() { for line in reader.feed(chunk) { output(line) } }
+            guard !reader.ended, clock.now - checked >= .seconds(1) else { continue }
             checked = clock.now
             // The history notices a run whose process exited without writing its last phase to the log.
             guard let latest = try store.records().first(where: { $0.id == record.id }) else { break }
@@ -133,6 +135,12 @@ public struct ActivityHistory: Sendable {
         }
         for line in reader.finish() { output(line) }
         if reader.ended, let latest = try? store.records().first(where: { $0.id == record.id }) { current = latest }
+        // The run writes its last phase to the log just before it saves the history.
+        if current.phase.active, let phase = reader.endPhase {
+            current.phase = phase
+            current.error = reader.endError
+            current.finishedAt = Date()
+        }
         return (current, reader.started)
     }
 
@@ -190,6 +198,9 @@ public struct AppConsole: Sendable {
     public private(set) var started = false
     /// Whether the run's last phase line has been read, so the console is complete.
     public private(set) var ended = false
+    /// The run's last phase and error, from its last phase line.
+    public private(set) var endPhase: Phase?
+    public private(set) var endError: String?
     private var pending = Data()
     /// Blank lines wait for the next line, since the run's last phase line starts with a newline of its own.
     private var blanks = 0
@@ -234,6 +245,10 @@ public struct AppConsole: Sendable {
         let text = Self.text(line)
         if Self.isEnd(text) {
             ended = true
+            let outcome = text[text.index(after: text.firstIndex(of: "]")!)...].trimmingCharacters(in: .whitespaces)
+            let parts = outcome.split(separator: ":", maxSplits: 1)
+            endPhase = parts.first.flatMap { Phase(rawValue: String($0)) }
+            endError = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : nil
             return []
         }
         if line.isEmpty {

@@ -22,6 +22,8 @@ enum HistoryCommand {
                     "  --id <id>               Show this activity. A unique start of the ID is enough.",
                     "  --json                  Print one JSON document, in the format of lazyxcode build --json",
                     "",
+                    "While an activity is still in progress, its status is its current phase, such as building.",
+                    "Its exitCode in JSON means something only once it has finished.",
                     "Exit status: 0 when the activity is found, whatever its result, 1 when none matches,",
                     "2 usage error.",
                 ]
@@ -47,8 +49,8 @@ enum HistoryCommand {
                     "  --follow, -f  Print the last lines of the running app, then stream its output until",
                     "                the app exits. Waits while the run is still building.",
                     "",
-                    "Exit status: 0 success, 1 when there is no output or no running app, or the run failed,",
-                    "2 usage error.",
+                    "Exit status: 0 success, 1 when no run has started the app, no app is running, or the",
+                    "followed run failed, 2 usage error.",
                 ]
             }
         return lines.joined(separator: "\n")

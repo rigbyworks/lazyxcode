@@ -213,8 +213,17 @@ public struct ProjectStore: Sendable {
     /// `lazyxcode last`, which shouldn't write while another process runs an activity.
     public func records() throws -> [BuildRecord] {
         guard FileManager.default.fileExists(atPath: historyURL.path) else { return [] }
-        return try Store.read(History.self, from: historyURL).builds.map(Self.endingIfOrphaned)
-            .sorted { $0.startedAt > $1.startedAt }
+        return try Store.read(History.self, from: historyURL).builds.map { record in
+            var ended = Self.endingIfOrphaned(record)
+            // Nothing saves the end time, so use the log's last write rather than now, which changes on every read.
+            if record.phase.active, !ended.phase.active,
+                let modified = try? FileManager.default.attributesOfItem(atPath: record.logPath)[.modificationDate]
+                    as? Date
+            {
+                ended.finishedAt = max(modified, record.startedAt)
+            }
+            return ended
+        }.sorted { $0.startedAt > $1.startedAt }
     }
     /// Replaces the whole history.
     public func save(_ records: [BuildRecord]) throws {
@@ -234,6 +243,8 @@ public struct ProjectStore: Sendable {
             return try write(records.filter { owned.contains($0.id) } + others)
         }
     }
+    /// The error of an activity whose lazyxcode process exited while it ran.
+    public static let orphanedError = "lazyxcode exited before the activity completed"
     /// Marks an active activity cancelled when the lazyxcode process running it has exited.
     private static func endingIfOrphaned(_ record: BuildRecord) -> BuildRecord {
         guard record.phase.active else { return record }
@@ -241,7 +252,7 @@ public struct ProjectStore: Sendable {
         var record = record
         record.phase = .cancelled
         record.finishedAt = Date()
-        record.error = "lazyxcode exited before the activity completed"
+        record.error = orphanedError
         return record
     }
     private func write(_ records: [BuildRecord]) throws -> [BuildRecord] {

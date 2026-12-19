@@ -95,7 +95,7 @@ lazyxcode logs --follow            # stream the running app's output until it ex
 ```
 
 - `last` shows the activity's kind, scheme, destination, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
-- `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path.
+- `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is its current phase, such as `building`, and `exitCode` means something only once it finishes.
 - `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, destination, times, and paths.
 - `logs` prints the last `--lines` lines (100 by default) of the latest run's app console. `logs --follow` attaches to the app that's running now, whether lazyxcode or `lazyxcode run` started it. If the run is still building, it waits for the app to start. It exits when the app exits. A Mac app that lazyxcode opens runs on its own, so lazyxcode doesn't capture its output; use `lazyxcode run` for one.
 - When nothing matches, such as `last --kind test` before any test run or `logs --follow` with no running app, the command prints why and exits with status 1. With `--json`, it prints `{"status": "not_found", ...}`. A usage error exits with status 2.
