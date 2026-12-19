@@ -14,6 +14,7 @@ enum CLI {
                lazyxcode schemes [--json]
                lazyxcode destinations [--scheme <name>] [--json]
                lazyxcode mcp [--directory <path>]
+               lazyxcode lsp setup [--force]
                lazyxcode cache [status | prune | clear [--all]]
 
         Run from a directory containing an Xcode project or workspace.
@@ -33,6 +34,7 @@ enum CLI {
           destinations
                       List the destinations Xcode offers for a scheme, with their UDIDs.
           mcp         Serve build, run, test, and results to coding agents over MCP. See lazyxcode mcp --help.
+          lsp setup   Give sourcekit-lsp in your editor the selected scheme's compiler arguments. See lazyxcode lsp --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
 
         When lazyxcode is open in this directory, build, run, and test run in it and show live in its
@@ -82,6 +84,12 @@ enum EntryPoint {
             exit(
                 await MCPCommand.run(
                     Array(arguments.dropFirst()),
+                    currentDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
+        }
+        if let name = arguments.first, name == "lsp" || name == "bsp" {
+            exit(
+                await LSPCommand.run(
+                    name, Array(arguments.dropFirst()),
                     currentDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
         }
         if let name = arguments.first, let operation = ActivityCommand.operations[name] {

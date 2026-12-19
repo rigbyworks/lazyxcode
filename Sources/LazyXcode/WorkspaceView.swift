@@ -757,6 +757,10 @@ extension WorkspaceModel {
                     self.closeMenu()
                     self.requestClearCache()
                 },
+                MenuItem("Set up editor completion (buildServer.json)") {
+                    self.closeMenu()
+                    self.setUpEditor()
+                },
                 MenuItem("Reload schemes and destinations") {
                     self.closeMenu()
                     self.reload()
