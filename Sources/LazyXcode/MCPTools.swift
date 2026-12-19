@@ -117,7 +117,9 @@ enum MCPTools {
                 "The latest build, run, or test of the project, whether lazyxcode, the command line, or this server "
                 + "ran it, like `lazyxcode last --json`. Same document as build, run, and test return. While one is "
                 + "still in progress, status is running, phase is its current phase, such as building, and exitCode is "
-                + "null.",
+                + "null. When a run's app crashed, status is crashed and crash has the exception type, termination "
+                + "reason, the crashed thread's frames (inApp marks the app's own, with file and line), and the crash "
+                + "report's path.",
             inputSchema: schema(properties), readOnly: true
         ) { arguments, _ in
             var options = HistoryCommand.Options(json: true)

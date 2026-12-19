@@ -944,6 +944,19 @@ final class WorkspaceModel {
         NSPasteboard.general.clearContents()
         status = NSPasteboard.general.setString(text, forType: .string) ? "Copied output" : "Copy failed"
     }
+    /// Copies where the selected run's crash report is, to open it in Console or attach it to a bug.
+    func copyCrashReportPath() {
+        guard let record = selectedRecord, record.phase == .crashed else {
+            status = "The selected activity didn't crash"
+            return
+        }
+        guard let path = record.crash?.reportPath else {
+            status = "No crash report was found for this run"
+            return
+        }
+        NSPasteboard.general.clearContents()
+        status = NSPasteboard.general.setString(path, forType: .string) ? "Copied \(path)" : "Copy failed"
+    }
     func information() {
         if showingDevices {
             showingDevices = false
@@ -958,6 +971,7 @@ final class WorkspaceModel {
         }
         showDetail(
             "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
+                + (selectedRecord?.crash.map { "\nCrash report: \($0.reportPath ?? "None found")" } ?? "")
         )
     }
     func shutdown() async {

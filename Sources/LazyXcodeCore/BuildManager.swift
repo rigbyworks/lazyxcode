@@ -90,6 +90,7 @@ public final class BuildManager {
             leases.removeValue(forKey: record.id)?.release()
             trimHistory()
         }
+        var crash: CrashSummary?
         do {
             try Task.checkCancellation()
             if (record.operation == .test || record.operation == .discoverTests) && record.simulator.isSimulator {
@@ -111,14 +112,28 @@ public final class BuildManager {
                 }
                 try Task.checkCancellation()
                 setPhase(record.id, .running)
-                try await client.launch(
+                let launchedAt = Date()
+                let ending = try await client.launch(
                     product, on: record.simulator, log: log, console: console,
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })
+                try Task.checkCancellation()
+                if client.crashReports.directory != nil,
+                    XcodeClient.mightHaveCrashed(on: record.simulator, ending: ending)
+                {
+                    log.append(Data("\n\(AppConsole.appExitedLine)\n".utf8))
+                    crash = try await client.crash(
+                        of: product, on: record.simulator, launchedAt: launchedAt, ending: ending)
+                    log.append(Data(crash?.logText.utf8 ?? "[lazyxcode] No crash report found.\n".utf8))
+                }
             }
             try Task.checkCancellation()
-            setPhase(record.id, .succeeded)
+            if let crash {
+                setPhase(record.id, .crashed, error: crash.headline, crash: crash)
+            } else {
+                setPhase(record.id, .succeeded)
+            }
         } catch {
             let current = records.first { $0.id == record.id }?.phase
             // `xcodebuild test` builds first, so a test activity can fail to build before any test runs.
@@ -134,10 +149,11 @@ public final class BuildManager {
         log.finish()
         if let error = log.snapshot().error { lastError = "Could not persist complete log: \(error)" }
     }
-    private func setPhase(_ id: String, _ phase: Phase, error: String? = nil) {
+    private func setPhase(_ id: String, _ phase: Phase, error: String? = nil, crash: CrashSummary? = nil) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         records[index].phase = phase
         records[index].error = error
+        if let crash { records[index].crash = crash }
         if !phase.active { records[index].finishedAt = Date() }
         // An installed app no longer needs DerivedData, so another build may use the slot.
         // A Mac app opens from DerivedData, so its lease is kept until it has opened, or while it runs attached.

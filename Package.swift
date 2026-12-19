@@ -17,7 +17,10 @@ let package = Package(
                 "LazyXcodeCore", .product(name: "SwiftTUI", package: "swift-tui"),
                 .product(name: "SwiftTUICLI", package: "swift-tui"),
             ]),
-        .testTarget(name: "LazyXcodeCoreTests", dependencies: ["LazyXcodeCore", "ZIPFoundation"]),
+        .testTarget(
+            name: "LazyXcodeCoreTests", dependencies: ["LazyXcodeCore", "ZIPFoundation"],
+            // Real crash reports, read by path.
+            exclude: ["Fixtures"]),
         .testTarget(name: "LazyXcodeTests", dependencies: ["LazyXcode"]),
     ]
 )

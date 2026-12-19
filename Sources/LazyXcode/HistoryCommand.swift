@@ -23,6 +23,8 @@ enum HistoryCommand {
                     "  --id <id>               Show this activity. A unique start of the ID is enough.",
                     "  --json                  Print one JSON document, in the format of lazyxcode build --json",
                     "",
+                    "A run whose app crashed shows the exception, the crashed thread's stack with the app's own",
+                    "frames marked ▸, and the crash report's path. JSON has them under crash.",
                     "While an activity is still in progress, its JSON status is running, phase is its current",
                     "phase, such as building, and exitCode is null.",
                     "Exit status: 0 when the activity is found, whatever its result, 1 when none matches,",
@@ -339,6 +341,11 @@ enum HistoryCommand {
         case (.succeeded, true), (.cancelled, true):
             output.error("App exited.")
             return 0
+        case (.crashed, true):
+            output.error(
+                "The app crashed: \(firstLine(record.error) ?? "unknown reason"). "
+                    + "See lazyxcode last --id \(record.id.prefix(8)).")
+            return 1
         case (_, true):
             output.error("The app's run failed: \(firstLine(record.error) ?? record.phase.rawValue)")
             return 1
@@ -458,6 +465,11 @@ enum HistoryCommand {
             case .succeeded, .cancelled:
                 output.error("App exited.")
                 return 0
+            case .crashed:
+                output.error(
+                    "The app crashed: \(firstLine(run.error) ?? "unknown reason"). "
+                        + "See lazyxcode last --id \(run.id.prefix(8)).")
+                return 1
             default:
                 output.error("The app's run failed: \(firstLine(run.error) ?? run.phase.rawValue)")
                 return 1

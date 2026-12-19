@@ -67,6 +67,8 @@ public struct Destination: Codable, Hashable, Identifiable, Sendable {
 
 public enum Phase: String, Codable, Sendable {
     case queued, building, testing, booting, installing, launching, running, succeeded, cancelled
+    /// A run whose app crashed: a crash report was found for it, or a signal stopped it.
+    case crashed
     case buildFailed = "build_failed"
     case testFailed = "test_failed"
     case runFailed = "run_failed"
@@ -107,6 +109,8 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var product: Product? = nil
     /// Who started the activity from outside the TUI, such as `cli`. The Activity pane shows it next to the activity.
     public var requester: String? = nil
+    /// Why and where a run's app crashed.
+    public var crash: CrashSummary? = nil
     public init(
         id: String = UUID().uuidString, container: Container, scheme: String,
         destination: Destination, operation: Operation, derivedData: String, logPath: String

@@ -354,6 +354,9 @@ extension WorkspaceModel {
         case .runFailed:
             unseenTerminalOutcome = ProgramStatus.Report(
                 state: .error, msg: "Run failed · \(record.scheme) (\(duration))")
+        case .crashed:
+            unseenTerminalOutcome = ProgramStatus.Report(
+                state: .error, msg: "App crashed · \(record.scheme) (\(duration))")
         default:
             break
         }

@@ -59,6 +59,11 @@ public struct BuildOutput: Sendable {
     private var buildCommandFailed = false
     private var summaryLimited = false
     private var consoleLimited = false
+    /// The crash section a crashed run records after the app's console output, as the Output pane shows it.
+    private var crash: [String]?
+    private var crashingNote: String?
+    /// The source locations of the app's stack frames in the crash section, by the line that shows each one.
+    public private(set) var crashLocations: [String: CodeLocation] = [:]
     public init() {}
 
     /// Whether a run's app started, so the rest of the output is its console.
@@ -141,8 +146,18 @@ public struct BuildOutput: Sendable {
             }
             return ""
         }
+        if line.hasPrefix(CrashSummary.logMarker) {
+            crash = ["  " + line.dropFirst(CrashSummary.logMarker.count).trimmingCharacters(in: .whitespaces)]
+            crashingNote = nil
+            return ""
+        }
+        if line == AppConsole.appExitedLine {
+            crashingNote = "App exited. Looking for a crash report..."
+            return ""
+        }
         if line.hasPrefix("[lazyxcode ") || line.hasPrefix("[lazyxcode]") {
             endFailedCommands()
+            crashingNote = nil
             if line.contains("] running") || line == "[lazyxcode] App console" {
                 let marker = finishStep(at: now)
                 running = true
@@ -150,7 +165,7 @@ public struct BuildOutput: Sendable {
             }
             if line.contains("] testing") { testing = true }
             if line.contains("] succeeded") || line.contains("] cancelled") || line.contains("] build_failed")
-                || line.contains("] test_failed") || line.contains("] run_failed")
+                || line.contains("] test_failed") || line.contains("] run_failed") || line.contains("] crashed")
             {
                 finished = true
                 return finishStep(at: now)
@@ -161,6 +176,13 @@ public struct BuildOutput: Sendable {
                 if deployment.count < 8 { deployment.append(line) }
                 return finishStep(at: now)
             }
+            return ""
+        }
+        if crash != nil {
+            // Frame lines keep their alignment.
+            var kept = Substring(plain)
+            while let last = kept.last, last.isWhitespace { kept = kept.dropLast() }
+            recordCrash(String(kept))
             return ""
         }
         if running {
@@ -213,6 +235,22 @@ public struct BuildOutput: Sendable {
         currentStep = index
         return marker
             + "[lazyxcode:step] start \(Int(now.timeIntervalSince1970 * 1000)) \(index) \(Self.definitions[index].0)\n"
+    }
+
+    /// A line of the crash section. A stack frame shows only its file's name, and links to the full path.
+    private mutating func recordCrash(_ line: String) {
+        guard crash!.count < 200, !line.isEmpty else { return }
+        guard let at = line.range(of: " at /", options: .backwards),
+            let colon = line[at.upperBound...].lastIndex(of: ":"),
+            let number = Int(line[line.index(after: colon)...]), number > 0
+        else {
+            crash!.append("  " + line)
+            return
+        }
+        let file = String(line[line.index(before: at.upperBound)..<colon])
+        let shown = "  " + line[..<at.lowerBound] + " at " + URL(fileURLWithPath: file).lastPathComponent + ":\(number)"
+        crash!.append(shown)
+        crashLocations[shown] = CodeLocation(file: file, line: number)
     }
 
     /// Compiler and linker errors usually say what failed. When none did, the failed commands are the only clue.
@@ -418,10 +456,15 @@ public struct BuildOutput: Sendable {
             if consoleLimited || longLine {
                 lines.append("[Earlier console output omitted; browse the complete log with [ / ].]")
             }
+            var console = console[...]
+            // The blank line before lazyxcode's look for a crash report isn't the app's.
+            if crash != nil || crashingNote != nil { while console.last?.isEmpty == true { console.removeLast() } }
             lines += console
             if !pending.isEmpty { lines.append(String(decoding: pending, as: UTF8.self)) }
-            if console.isEmpty && pending.isEmpty { lines.append("  Waiting for app output...") }
+            if console.isEmpty && pending.isEmpty && crash == nil { lines.append("  Waiting for app output...") }
         }
+        if let crashingNote, phase?.active != false { lines += ["", crashingNote] }
+        if let crash { lines += ["", "CRASH"] + crash }
         return lines.isEmpty
             ? "Waiting for build activity..." : lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
     }

@@ -43,7 +43,13 @@ enum ActivityCommand {
             "Flags apply to this command only. They don't change the saved choices.",
             "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted or cancelled.",
         ]
-        if operation == .run { lines.append("Stopping a running app with Ctrl-C or SIGTERM counts as success.") }
+        if operation == .run {
+            lines += [
+                "Stopping a running app with Ctrl-C or SIGTERM counts as success.",
+                "When the app crashes on a simulator or the Mac, the status is crashed, with the exception, the",
+                "crashed thread's stack, and the crash report's path. JSON has them under crash.",
+            ]
+        }
         return lines.joined(separator: "\n")
     }
 

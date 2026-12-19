@@ -207,7 +207,9 @@ extension WorkspaceModel {
                 : showingUnifiedLog
                     ? ["[f] Filters", "[u] Output", "[G] Follow", "[y] Copy"]
                     : ["[v] \((cloudMode ? cloudRaw : raw) ? "Summary" : "Raw")"] + (cloudMode ? [] : ["[u] Log"])
-                        + ["[n] Next location", "[G] Follow", "[y] Copy", "[j/k] Scroll"]
+                        + ["[n] Next location"]
+                        + (!cloudMode && selectedRecord?.crash?.reportPath != nil ? ["[Y] Copy report path"] : [])
+                        + ["[G] Follow", "[y] Copy", "[j/k] Scroll"]
         } else if pane == 1 {
             hints =
                 cloudMode
@@ -241,6 +243,7 @@ extension BuildRecord {
         case .running: return "RUN"
         case .succeeded: return operation == .test ? "PASS" : "OK"
         case .cancelled: return "STOP"
+        case .crashed: return "CRASH"
         default: return "FAIL"
         }
     }

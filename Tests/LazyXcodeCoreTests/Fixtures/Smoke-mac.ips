@@ -1,0 +1,431 @@
+{"app_name":"Smoke","timestamp":"2026-12-19 03:09:12.00 -0600","app_version":"","slice_uuid":"4b352811-0fa7-3e6a-b989-70e4e0c46e04","build_version":"","platform":1,"bundleID":"com.rigbyworks.crash939.smoke","share_with_app_devs":1,"is_first_party":0,"bug_type":"309","os_version":"macOS 27.2 (26B8119)","roots_installed":0,"name":"Smoke","incident_id":"00000000-0000-0000-0000-000000000000"}
+{
+  "procRole": "Background",
+  "version": 2,
+  "deployVersion": 210,
+  "osVersion": {
+    "train": "macOS 27.2",
+    "build": "26B8119",
+    "releaseType": "User"
+  },
+  "captureTime": "2026-12-19 03:09:10.9912 -0600",
+  "pid": 9307,
+  "translated": false,
+  "cpuType": "ARM-64",
+  "procLaunch": "2026-12-19 03:09:08.7676 -0600",
+  "procName": "Smoke",
+  "procPath": "/tmp/*/Smoke.app/Contents/MacOS/Smoke",
+  "bundleInfo": {
+    "CFBundleIdentifier": "com.rigbyworks.crash939.smoke"
+  },
+  "parentProc": "lazyxcode",
+  "coalitionName": "com.apple.Terminal",
+  "responsibleProc": "Terminal",
+  "codeSigningID": "Smoke",
+  "codeSigningFlags": 570556929,
+  "codeSigningValidationCategory": 10,
+  "codeSigningTrustLevel": 4294967295,
+  "exception": {
+    "codes": "0x0000000000000001, 0x0000000191ce9d78",
+    "rawCodes": [
+      1,
+      6741204344
+    ],
+    "type": "EXC_BREAKPOINT",
+    "signal": "SIGTRAP"
+  },
+  "termination": {
+    "flags": 0,
+    "code": 5,
+    "namespace": "SIGNAL",
+    "indicator": "Trace/BPT trap: 5",
+    "byProc": "exc handler",
+    "byPid": 9307
+  },
+  "faultingThread": 0,
+  "threads": [
+    {
+      "triggered": true,
+      "id": 0,
+      "queue": "com.apple.main-thread",
+      "frames": [
+        {
+          "imageOffset": 1449336,
+          "symbol": "closure #1 in closure #1 in _assertionFailure(_:_:file:line:flags:)",
+          "symbolLocation": 412,
+          "imageIndex": 3
+        },
+        {
+          "imageOffset": 1448124,
+          "symbol": "_assertionFailure(_:_:file:line:flags:)",
+          "symbolLocation": 236,
+          "imageIndex": 3
+        },
+        {
+          "imageOffset": 6044,
+          "sourceLine": 9,
+          "sourceFile": "Smoke.swift",
+          "symbol": "closure #1 in crashSoon()",
+          "imageIndex": 1,
+          "symbolLocation": 340
+        },
+        {
+          "imageOffset": 6248,
+          "sourceFile": "/<compiler-generated>",
+          "symbol": "thunk for @escaping @callee_guaranteed () -> ()",
+          "symbolLocation": 48,
+          "imageIndex": 1
+        },
+        {
+          "imageOffset": 112032,
+          "symbol": "_dispatch_client_callout",
+          "symbolLocation": 16,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 25012,
+          "symbol": "_dispatch_continuation_pop",
+          "symbolLocation": 596,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 103080,
+          "symbol": "_dispatch_source_latch_and_call",
+          "symbolLocation": 392,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 98172,
+          "symbol": "_dispatch_source_invoke",
+          "symbolLocation": 848,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 235760,
+          "symbol": "_dispatch_main_queue_drain.cold.6",
+          "symbolLocation": 612,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 68364,
+          "symbol": "_dispatch_main_queue_drain",
+          "symbolLocation": 176,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 68172,
+          "symbol": "_dispatch_main_queue_callback_4CF",
+          "symbolLocation": 44,
+          "imageIndex": 4
+        },
+        {
+          "imageOffset": 780712,
+          "symbol": "__CFRUNLOOP_IS_SERVICING_THE_MAIN_DISPATCH_QUEUE__",
+          "symbolLocation": 16,
+          "imageIndex": 5
+        },
+        {
+          "imageOffset": 525880,
+          "symbol": "__CFRunLoopRun",
+          "symbolLocation": 1980,
+          "imageIndex": 5
+        },
+        {
+          "imageOffset": 1420304,
+          "symbol": "_CFRunLoopRunSpecificWithOptions",
+          "symbolLocation": 536,
+          "imageIndex": 5
+        },
+        {
+          "imageOffset": 767456,
+          "symbol": "RunCurrentEventLoopInMode",
+          "symbolLocation": 320,
+          "imageIndex": 6
+        },
+        {
+          "imageOffset": 780652,
+          "symbol": "ReceiveNextEventCommon",
+          "symbolLocation": 492,
+          "imageIndex": 6
+        },
+        {
+          "imageOffset": 2379192,
+          "symbol": "_BlockUntilNextEventMatchingListInMode",
+          "symbolLocation": 48,
+          "imageIndex": 6
+        },
+        {
+          "imageOffset": 3648520,
+          "symbol": "_DPSBlockUntilNextEventMatchingListInMode",
+          "symbolLocation": 292,
+          "imageIndex": 7
+        },
+        {
+          "imageOffset": 235256,
+          "symbol": "_DPSNextEvent",
+          "symbolLocation": 576,
+          "imageIndex": 7
+        },
+        {
+          "imageOffset": 8196888,
+          "symbol": "-[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]",
+          "symbolLocation": 832,
+          "imageIndex": 7
+        },
+        {
+          "imageOffset": 8195592,
+          "symbol": "-[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]",
+          "symbolLocation": 344,
+          "imageIndex": 7
+        },
+        {
+          "imageOffset": 182908,
+          "symbol": "-[NSApplication run]",
+          "symbolLocation": 396,
+          "imageIndex": 7
+        },
+        {
+          "imageOffset": 19692,
+          "symbol": "NSApplicationMain",
+          "symbolLocation": 880,
+          "imageIndex": 7
+        },
+        {
+          "imageOffset": 1291652,
+          "symbol": "specialized runApp(_:)",
+          "symbolLocation": 140,
+          "imageIndex": 8
+        },
+        {
+          "imageOffset": 5647140,
+          "symbol": "runApp<A>(_:)",
+          "symbolLocation": 108,
+          "imageIndex": 8
+        },
+        {
+          "imageOffset": 8626856,
+          "symbol": "static App.main()",
+          "symbolLocation": 224,
+          "imageIndex": 8
+        },
+        {
+          "imageOffset": 8032,
+          "sourceFile": "/<compiler-generated>",
+          "symbol": "static SmokeApp.$main()",
+          "symbolLocation": 40,
+          "imageIndex": 1
+        },
+        {
+          "imageOffset": 8200,
+          "sourceFile": "Smoke.swift",
+          "symbol": "__debug_main_executable_dylib_entry_point",
+          "symbolLocation": 12,
+          "imageIndex": 1
+        },
+        {
+          "imageOffset": 204156,
+          "symbol": "start",
+          "symbolLocation": 6652,
+          "imageIndex": 9
+        }
+      ]
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    },
+    {
+      "id": 0,
+      "frames": []
+    }
+  ],
+  "usedImages": [
+    {
+      "source": "P",
+      "arch": "arm64",
+      "base": 4298129408,
+      "CFBundleIdentifier": "com.rigbyworks.crash939.smoke",
+      "size": 16384,
+      "uuid": "4b352811-0fa7-3e6a-b989-70e4e0c46e04",
+      "path": "/private/tmp/*/Smoke.app/Contents/MacOS/Smoke",
+      "name": "Smoke"
+    },
+    {
+      "source": "P",
+      "arch": "arm64",
+      "base": 4298391552,
+      "size": 49152,
+      "uuid": "7a7f8079-754f-3b16-bb7d-34976ec7a413",
+      "path": "/private/tmp/*/Smoke.app/Contents/MacOS/Smoke.debug.dylib",
+      "name": "Smoke.debug.dylib"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 4305715200,
+      "size": 49152,
+      "uuid": "c7d2186b-cec3-36af-b45b-666f3843b773",
+      "path": "/usr/lib/libobjc-trampolines.dylib",
+      "name": "libobjc-trampolines.dylib"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6739755008,
+      "size": 5870928,
+      "uuid": "9b63e740-7777-3ea3-b388-3de1e10ad26b",
+      "path": "/usr/lib/swift/libswiftCore.dylib",
+      "name": "libswiftCore.dylib"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6822531072,
+      "size": 287200,
+      "uuid": "6f5e8225-ad67-3644-afef-25a4a43bf604",
+      "path": "/usr/lib/system/libdispatch.dylib",
+      "name": "libdispatch.dylib"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6807609344,
+      "CFBundleShortVersionString": "6.9",
+      "CFBundleIdentifier": "com.apple.CoreFoundation",
+      "size": 4797232,
+      "uuid": "a6174958-baf8-323a-b2fc-f063fbc2b115",
+      "path": "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+      "name": "CoreFoundation",
+      "CFBundleVersion": "5027.1.8"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6983409664,
+      "CFBundleShortVersionString": "2.1.1",
+      "CFBundleIdentifier": "com.apple.HIToolbox",
+      "size": 3049880,
+      "uuid": "f98fa68f-5c3e-3393-979a-3f92120ccbbe",
+      "path": "/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox",
+      "name": "HIToolbox"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6905012224,
+      "CFBundleShortVersionString": "6.9",
+      "CFBundleIdentifier": "com.apple.AppKit",
+      "size": 23944256,
+      "uuid": "2854cc34-1629-3e59-a862-b6ac997816dc",
+      "path": "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+      "name": "AppKit",
+      "CFBundleVersion": "2775.20.133"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 7174164480,
+      "CFBundleShortVersionString": "8.1.13.1.406",
+      "CFBundleIdentifier": "com.apple.SwiftUI",
+      "size": 25690848,
+      "uuid": "277c00f7-8dc2-32b8-bc08-76be230321ce",
+      "path": "/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI",
+      "name": "SwiftUI",
+      "CFBundleVersion": "8.1.13.1.406"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6738046976,
+      "size": 785540,
+      "uuid": "f0087ce2-5d8c-3b0e-a7ee-85e26a7ab037",
+      "path": "/usr/lib/dyld",
+      "name": "dyld"
+    },
+    {
+      "size": 0,
+      "source": "A",
+      "base": 0,
+      "uuid": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6738833408,
+      "size": 256604,
+      "uuid": "f2bceb9a-0fec-3c92-b6ea-8e37157050a8",
+      "path": "/usr/lib/system/libsystem_kernel.dylib",
+      "name": "libsystem_kernel.dylib"
+    },
+    {
+      "source": "P",
+      "arch": "arm64e",
+      "base": 6739091456,
+      "size": 51372,
+      "uuid": "d5e656b3-84b5-368d-a6e7-ccc1a736fb75",
+      "path": "/usr/lib/system/libsystem_pthread.dylib",
+      "name": "libsystem_pthread.dylib"
+    }
+  ],
+  "bug_type": "309"
+}
