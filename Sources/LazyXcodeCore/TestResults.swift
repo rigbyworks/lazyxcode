@@ -94,6 +94,19 @@ extension XcodeClient {
         let document = try JSONValue.decode(data)
         guard document["testNodes"] != .null else { throw AppError("Result bundle contains no test tree") }
         var tests: [TestCase] = []
+        /// Failure messages can sit below repetitions or device runs of a test case.
+        func failures(_ nodes: [JSONValue]) -> [Diagnostic] {
+            nodes.flatMap { node -> [Diagnostic] in
+                guard node["nodeType"].string == "Failure Message" else { return failures(node["children"].array) }
+                let location = node["sourceLocation"]
+                let line = Int(location["lineNumber"].number)
+                return [
+                    Diagnostic(
+                        file: location["filePath"].string.isEmpty ? nil : location["filePath"].string,
+                        line: line > 0 ? line : nil, severity: "error", message: node["name"].string)
+                ]
+            }
+        }
         func walk(_ nodes: [JSONValue], target: String) {
             for node in nodes {
                 var bundle = target
@@ -109,11 +122,12 @@ extension XcodeClient {
                         node["nodeIdentifierURL"].string.isEmpty
                         ? node["nodeIdentifier"].string : node["nodeIdentifierURL"].string
                     if !id.isEmpty {
-                        tests.append(
-                            TestCase(
-                                id: id, identifier: identifier,
-                                name: identifier.isEmpty ? node["name"].string : identifier,
-                                result: node["result"].string, duration: node["duration"].string))
+                        var test = TestCase(
+                            id: id, identifier: identifier,
+                            name: identifier.isEmpty ? node["name"].string : identifier,
+                            result: node["result"].string, duration: node["duration"].string)
+                        test.failures = failures(node["children"].array)
+                        tests.append(test)
                     }
                 } else {
                     walk(node["children"].array, target: bundle)

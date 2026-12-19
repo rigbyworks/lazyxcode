@@ -81,7 +81,7 @@ func resultArchiveRejectsUnsafePaths(_ path: String) throws {
     var summary = BuildOutput()
     summary.append(Data("App.swift:1: warning: retained\n".utf8))
     summary.append(Data(String(repeating: "CompileSwift App.swift\n", count: 20_000).utf8))
-    #expect(summary.text().contains("warning: Build — retained"))
+    #expect(summary.text().contains("warning: App.swift:1 — retained"))
     summary.append(Data("[lazyxcode time] running\n".utf8))
     summary.append(Data(String(repeating: "console output\n", count: 2500).utf8))
     #expect(summary.text().contains("APP CONSOLE"))

@@ -258,9 +258,21 @@ public struct XcodeClient: Sendable {
             : ["devicectl", "device", "install", "app", "--device", destination.id, product.appPath]
         try await runner.run("xcrun", arguments)
     }
-    public func launch(_ product: Product, on destination: Destination, log: ActivityLog) async throws {
+    /// Launches the app and returns when it exits. With a `console` observer, a Mac app runs attached so its
+    /// output streams and cancelling quits it. Otherwise it opens on its own and this returns at once.
+    public func launch(
+        _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil
+    ) async throws {
+        let output: @Sendable (Data) -> Void = { data in
+            log.append(data)
+            console?(data)
+        }
         if destination.isMac {
-            try await runner.run("open", [product.appPath])
+            if console != nil, let executable = Self.macExecutable(product.appPath) {
+                try await runner.run(executable, [], output: output)
+            } else {
+                try await runner.run("open", [product.appPath])
+            }
             return
         }
         let arguments =
@@ -270,6 +282,22 @@ public struct XcodeClient: Sendable {
                 "devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device",
                 destination.id, product.bundleID,
             ]
-        try await runner.run("xcrun", arguments, output: { log.append($0) })
+        try await runner.run("xcrun", arguments, output: output)
+    }
+    /// Quits an app that a run left on a simulator. A physical device's app quits when its console session ends,
+    /// and an attached Mac app when its process is stopped.
+    public func terminate(_ product: Product, on destination: Destination) async throws {
+        guard destination.isSimulator else { return }
+        try await runner.run("xcrun", ["simctl", "terminate", destination.id, product.bundleID])
+    }
+    /// The executable inside a macOS app bundle. iOS apps running on a Mac have no Contents folder and open instead.
+    static func macExecutable(_ appPath: String) -> String? {
+        let contents = URL(fileURLWithPath: appPath).appendingPathComponent("Contents")
+        guard let data = try? Data(contentsOf: contents.appendingPathComponent("Info.plist")),
+            let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let name = info["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/")
+        else { return nil }
+        let executable = contents.appendingPathComponent("MacOS/\(name)").path
+        return FileManager.default.isExecutableFile(atPath: executable) ? executable : nil
     }
 }

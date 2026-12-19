@@ -7,6 +7,7 @@ enum CLI {
     static var version: String { BuildVersion.value }
     static let help = """
         Usage: lazyxcode [--help | --version | --snapshot]
+               lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json]
                lazyxcode cache [status | prune | clear [--all]]
 
         Run from a directory containing an Xcode project or workspace.
@@ -15,6 +16,9 @@ enum CLI {
           --help, -h  Show this help
           --version   Show the installed version
           --snapshot  Render a sample workspace without Xcode or a terminal
+          build       Build without the TUI, using the saved scheme and destination. See lazyxcode build --help.
+          run         Build, run, and stream the app's output. See lazyxcode run --help.
+          test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
 
         Keys: b build, r run, t tests, m cloud, : actions, ? help, q quit.
@@ -38,6 +42,16 @@ enum EntryPoint {
                 Array(arguments.dropFirst()), cache: BuildCache(),
                 directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             ) { print($0) }
+            exit(status)
+        }
+        if let name = arguments.first, let operation = ActivityCommand.operations[name] {
+            let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let command = Task { @MainActor in
+                await ActivityCommand.run(operation, Array(arguments.dropFirst()), directory: directory)
+            }
+            let signals = ActivityCommand.cancelOnSignals(command)
+            let status = await command.value
+            for source in signals { source.cancel() }
             exit(status)
         }
         if !arguments.isEmpty && arguments != ["--snapshot"] {

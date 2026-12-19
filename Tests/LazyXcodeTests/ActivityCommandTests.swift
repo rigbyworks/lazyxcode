@@ -1,0 +1,284 @@
+import Foundation
+import LazyXcodeCore
+import Synchronization
+import Testing
+
+@testable import LazyXcode
+
+/// Answers the commands lazyxcode sends to Xcode, simctl, and xcresulttool for a project with schemes App and
+/// Other, a simulator, and a Mac.
+private actor FakeXcode: CommandRunning {
+    let developer: String
+    var calls: [[String]] = []
+    var buildOutput = "SwiftCompile normal arm64 /src/App.swift\nLd App\n** BUILD SUCCEEDED **\n"
+    var buildFails = false
+    /// Keeps the app running until the run is cancelled, like an app that doesn't quit by itself.
+    var appKeepsRunning = false
+    var launched = false
+    init(developer: String) { self.developer = developer }
+    func keepAppRunning() { appKeepsRunning = true }
+    func failBuild(_ output: String) {
+        buildOutput = output
+        buildFails = true
+    }
+    func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        calls.append([executable] + arguments)
+        switch executable {
+        case "xcode-select": return Data((developer + "\n").utf8)
+        case "xcrun" where arguments.starts(with: ["simctl", "list"]):
+            return Data(#"{"devices":{"iOS":[{"udid":"SIM-1","isAvailable":true,"state":"Shutdown"}]}}"#.utf8)
+        case "xcrun" where arguments.starts(with: ["simctl", "launch"]):
+            launched = true
+            output?(Data("hello from the app\n".utf8))
+            if appKeepsRunning { try await Task.sleep(for: .seconds(60)) }
+            return Data()
+        case "xcrun" where arguments.starts(with: ["xcresulttool"]):
+            return Data(
+                #"{"testNodes":[{"nodeType":"Unit test bundle","name":"AppTests","children":[{"nodeType":"Test Case","nodeIdentifier":"Suite/testA()","nodeIdentifierURL":"test://a","result":"Failed","children":[{"nodeType":"Failure Message","name":"XCTAssertTrue failed","sourceLocation":{"filePath":"/src/AppTests.swift","lineNumber":7}}]},{"nodeType":"Test Case","nodeIdentifier":"Suite/testB()","nodeIdentifierURL":"test://b","result":"Passed"}]}]}"#
+                    .utf8)
+        case "xcodebuild" where arguments.contains("-list"):
+            return Data(#"{"project":{"schemes":["App","Other"]}}"#.utf8)
+        case "xcodebuild" where arguments.contains("-showdestinations"):
+            return Data(
+                """
+                Available destinations for the scheme:
+                  { platform:iOS Simulator, id:SIM-1, OS:18.4, name:iPhone 16 }
+                  { platform:macOS, arch:arm64, id:MAC-1, name:My Mac }
+                """.utf8)
+        case "xcodebuild" where arguments.contains("-showBuildSettings"):
+            return Data(
+                #"[{"buildSettings":{"WRAPPER_EXTENSION":"app","PRODUCT_BUNDLE_IDENTIFIER":"com.example.app","FULL_PRODUCT_NAME":"App.app","TARGET_BUILD_DIR":"/build"}}]"#
+                    .utf8)
+        case "xcodebuild":
+            if let index = arguments.firstIndex(of: "-resultBundlePath") {
+                try FileManager.default.createDirectory(
+                    atPath: arguments[index + 1], withIntermediateDirectories: true)
+            }
+            output?(Data(buildOutput.utf8))
+            if buildFails { throw AppError("xcodebuild exited 65:\n" + buildOutput) }
+            return Data()
+        default: return Data()
+        }
+    }
+}
+
+/// A project directory, an Xcode for `checkEnvironment`, and lazyxcode state, all in a temporary directory.
+private struct CommandFixture {
+    let root: URL
+    let project: URL
+    let state: URL
+    let cache: URL
+    let xcode: FakeXcode
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        project = root.appendingPathComponent("App")
+        state = root.appendingPathComponent("state")
+        cache = root.appendingPathComponent("cache")
+        let developer = root.appendingPathComponent("Xcode.app/Contents/Developer")
+        try FileManager.default.createDirectory(
+            at: developer.appendingPathComponent("usr/bin"), withIntermediateDirectories: true)
+        FileManager.default.createFile(
+            atPath: developer.appendingPathComponent("usr/bin/xcodebuild").path, contents: nil)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleShortVersionString": "26.0"], format: .xml, options: 0
+        ).write(to: developer.deletingLastPathComponent().appendingPathComponent("Info.plist"))
+        try FileManager.default.createDirectory(
+            at: project.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+        xcode = FakeXcode(developer: developer.path)
+    }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+    var container: Container { get throws { try #require(try Container.discover(in: project).first) } }
+    func savePreferences(scheme: String? = "App", destination: String?) throws {
+        var preferences = Preferences()
+        let path = try container.path
+        preferences.schemes[path] = scheme
+        preferences.simulators[path + "\0App"] = destination
+        try preferences.save(root: state)
+    }
+    @MainActor
+    func run(_ operation: LazyXcodeCore.Operation, _ arguments: [String] = []) async -> (
+        status: Int32, output: String, errors: String
+    ) {
+        let standard = Mutex("")
+        let errors = Mutex("")
+        let status = await ActivityCommand.run(
+            operation, arguments, directory: project, client: XcodeClient(runner: xcode), stateRoot: state,
+            cacheRoot: cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in errors.withLock { $0 += line + "\n" } },
+                console: { data, _ in standard.withLock { $0 += String(decoding: data, as: UTF8.self) } }))
+        return (status, standard.withLock { $0 }, errors.withLock { $0 })
+    }
+    func history() throws -> [BuildRecord] {
+        try ProjectStore(container: container, stateRoot: state, cacheRoot: cache).load()
+    }
+}
+
+@Test func activityOptionsParse() throws {
+    let options = try ActivityCommand.parse(
+        .test,
+        ["--scheme", "App", "--destination=iPhone 16 (18.4)", "--only", "AppTests/A", "--only=AppTests/B", "--json"])
+    #expect(
+        options
+            == ActivityCommand.Options(
+                request: ActivityRequest(
+                    operation: .test, scheme: "App", destination: "iPhone 16 (18.4)",
+                    only: ["AppTests/A", "AppTests/B"]),
+                json: true))
+    #expect(try ActivityCommand.parse(.build, ["-h"]).help)
+    #expect(throws: ActivityCommand.UsageError("--only applies to lazyxcode test")) {
+        try ActivityCommand.parse(.build, ["--only", "AppTests"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--scheme needs a value")) {
+        try ActivityCommand.parse(.build, ["--scheme", "--json"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--destination needs a value")) {
+        try ActivityCommand.parse(.build, ["--destination="])
+    }
+    #expect(throws: ActivityCommand.UsageError("unknown option --verbose")) {
+        try ActivityCommand.parse(.run, ["--verbose"])
+    }
+}
+
+@Test @MainActor func buildUsesSavedChoicesAndPrintsConciseOutput() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let preferences = try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json"))
+    await fixture.xcode.failBuild(
+        "SwiftCompile normal arm64 /src/App.swift\n/src/App.swift:4:9: error: cannot find 'x' in scope\nerror: cannot find 'x' in scope\n"
+    )
+    let result = await fixture.run(.build)
+    #expect(result.status == 1)
+    #expect(result.output.hasPrefix("Building App on iPhone 16 (18.4)...\n✓ Compile sources"))
+    #expect(result.output.contains("\n\n/src/App.swift:4:9: error: cannot find 'x' in scope\n\nBuild failed in "))
+    #expect(!result.output.contains("xcodebuild exited"))
+    let build = try #require(await fixture.xcode.calls.first { $0.last == "build" })
+    #expect(build.contains("id=SIM-1"))
+    // Shares the project's first DerivedData slot with the TUI, so its builds are incremental.
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    #expect(build.contains(store.derivedData(slot: 0).path))
+    // Saved in the Activity history the TUI loads.
+    let history = try fixture.history()
+    #expect(history.map(\.phase) == [.buildFailed])
+    #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+}
+
+@Test @MainActor func flagsOverrideSavedChoicesForOneCommand() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let preferences = try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json"))
+    let result = await fixture.run(.build, ["--scheme", "Other", "--destination", "my mac", "--json"])
+    #expect(result.status == 0)
+    let report = try JSONValue.decode(Data(result.output.utf8))
+    #expect(report["status"].string == "succeeded")
+    #expect(report["scheme"].string == "Other")
+    #expect(report["destination"]["id"].string == "MAC-1")
+    #expect(report["appPath"].string == "/build/App.app")
+    #expect(report["steps"].array.map { $0["name"].string } == ["Compile sources", "Link"])
+    #expect(report["logPath"].string.hasSuffix(".log"))
+    #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+}
+
+@Test @MainActor func testReportsFailedTestsInJSON() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.failBuild("Test Case '-[AppTests.Suite testA]' failed (0.1 seconds).\n** TEST FAILED **\n")
+    let result = await fixture.run(.test, ["--only", "AppTests/Suite/testA()", "--json"])
+    #expect(result.status == 1)
+    let report = try JSONValue.decode(Data(result.output.utf8))
+    #expect(report["status"].string == "test_failed")
+    #expect(report["tests"]["failed"].number == 1)
+    #expect(report["tests"]["passed"].number == 1)
+    let failed = try #require(report["failedTests"].array.first)
+    #expect(failed["identifier"].string == "AppTests/Suite/testA()")
+    let failure = try #require(failed["failures"].array.first)
+    #expect(failure["file"].string == "/src/AppTests.swift")
+    #expect(failure["line"].number == 7)
+    #expect(report["resultBundlePath"].string.hasSuffix("TestResults.xcresult"))
+    let test = try #require(await fixture.xcode.calls.first { $0.last == "test" })
+    #expect(test.contains("-only-testing:AppTests/Suite/testA()"))
+    #expect(try fixture.history().first?.testScope == "Selected tests")
+}
+
+@Test @MainActor func missingDestinationListsTheAvailableOnes() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: nil)
+    let result = await fixture.run(.run)
+    #expect(result.status == 2)
+    #expect(result.errors.contains("No destination is saved for App."))
+    #expect(result.errors.contains("iPhone 16 (18.4)  Simulator  SIM-1"))
+    #expect(result.errors.contains("My Mac"))
+    let json = await fixture.run(.run, ["--json"])
+    #expect(json.status == 2)
+    let failure = try JSONValue.decode(Data(json.output.utf8))
+    #expect(failure["status"].string == "usage_error")
+    #expect(failure["destinations"].array.map { $0["id"].string } == ["SIM-1", "MAC-1"])
+    #expect(try fixture.history().isEmpty)
+}
+
+@Test @MainActor func unknownSchemeAndProjectAreUsageErrors() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let scheme = await fixture.run(.build, ["--scheme", "Missing"])
+    #expect(scheme.status == 2)
+    #expect(scheme.errors.contains("has no scheme named “Missing”"))
+    #expect(scheme.errors.contains("  Other"))
+    try FileManager.default.removeItem(at: fixture.project.appendingPathComponent("App.xcodeproj"))
+    let project = await fixture.run(.build)
+    #expect(project.status == 2)
+    #expect(project.errors.contains("No .xcworkspace or .xcodeproj"))
+    let usage = await fixture.run(.build, ["--bogus"])
+    #expect(usage.status == 2)
+    #expect(usage.errors.contains("Usage: lazyxcode build"))
+}
+
+@Test @MainActor func runStreamsTheAppConsoleUntilTheAppExits() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let result = await fixture.run(.run)
+    #expect(result.status == 0)
+    #expect(result.output.contains("✓ Link"))
+    #expect(result.output.contains("App console (Ctrl-C to stop):\nhello from the app\n"))
+    #expect(result.output.contains("Run succeeded in "))
+    #expect(result.output.contains("App: /build/App.app"))
+    // The build summary printed when the app started isn't repeated.
+    #expect(result.output.components(separatedBy: "✓ Link").count == 2)
+    let calls = await fixture.xcode.calls
+    #expect(calls.contains(["xcrun", "simctl", "install", "SIM-1", "/build/App.app"]))
+    #expect(calls.contains(["xcrun", "simctl", "terminate", "SIM-1", "com.example.app"]))
+    #expect(try fixture.history().first?.product?.bundleID == "com.example.app")
+}
+
+@Test @MainActor func interruptingARunQuitsTheAppAndSucceeds() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.keepAppRunning()
+    let command = Task { await fixture.run(.run, ["--json"]) }
+    let deadline = Date().addingTimeInterval(5)
+    while await !fixture.xcode.launched && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    command.cancel()
+    let result = await command.value
+    #expect(result.status == 0)
+    let report = try JSONValue.decode(Data(result.output.components(separatedBy: "hello from the app\n").last!.utf8))
+    #expect(report["status"].string == "cancelled")
+    #expect(report["appLaunched"] == .bool(true))
+    #expect(await fixture.xcode.calls.contains(["xcrun", "simctl", "terminate", "SIM-1", "com.example.app"]))
+    #expect(try fixture.history().first?.phase == .cancelled)
+}
+
+@Test @MainActor func interruptingABuildExits130() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let command = Task { await fixture.run(.build) }
+    command.cancel()
+    #expect(await command.value.status == 130)
+}
