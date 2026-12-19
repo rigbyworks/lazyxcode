@@ -209,6 +209,13 @@ public struct ProjectStore: Sendable {
             try write(Store.read(History.self, from: historyURL).builds.map(Self.endingIfOrphaned))
         }
     }
+    /// The history as `load()` returns it, newest first, but without saving it. For readers such as
+    /// `lazyxcode last`, which shouldn't write while another process runs an activity.
+    public func records() throws -> [BuildRecord] {
+        guard FileManager.default.fileExists(atPath: historyURL.path) else { return [] }
+        return try Store.read(History.self, from: historyURL).builds.map(Self.endingIfOrphaned)
+            .sorted { $0.startedAt > $1.startedAt }
+    }
     /// Replaces the whole history.
     public func save(_ records: [BuildRecord]) throws {
         try Store.withLock(historyLock) { _ = try write(records) }

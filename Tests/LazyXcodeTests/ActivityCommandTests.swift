@@ -7,7 +7,7 @@ import Testing
 
 /// Answers the commands lazyxcode sends to Xcode, simctl, and xcresulttool for a project with schemes App and
 /// Other, a simulator, and a Mac.
-private actor FakeXcode: CommandRunning {
+actor FakeXcode: CommandRunning {
     let developer: String
     var calls: [[String]] = []
     var buildOutput = "SwiftCompile normal arm64 /src/App.swift\nLd App\n** BUILD SUCCEEDED **\n"
@@ -15,7 +15,10 @@ private actor FakeXcode: CommandRunning {
     /// Keeps the app running until the run is cancelled, like an app that doesn't quit by itself.
     var appKeepsRunning = false
     var launched = false
+    /// The running app's console, for printing more output while it runs.
+    var appConsole: (@Sendable (Data) -> Void)?
     init(developer: String) { self.developer = developer }
+    func appPrints(_ text: String) { appConsole?(Data(text.utf8)) }
     func keepAppRunning() { appKeepsRunning = true }
     func failBuild(_ output: String) {
         buildOutput = output
@@ -29,6 +32,7 @@ private actor FakeXcode: CommandRunning {
             return Data(#"{"devices":{"iOS":[{"udid":"SIM-1","isAvailable":true,"state":"Shutdown"}]}}"#.utf8)
         case "xcrun" where arguments.starts(with: ["simctl", "launch"]):
             launched = true
+            appConsole = output
             output?(Data("hello from the app\n".utf8))
             if appKeepsRunning { try await Task.sleep(for: .seconds(60)) }
             return Data()
@@ -63,7 +67,7 @@ private actor FakeXcode: CommandRunning {
 }
 
 /// A project directory, an Xcode for `checkEnvironment`, and lazyxcode state, all in a temporary directory.
-private struct CommandFixture {
+struct CommandFixture {
     let root: URL
     let project: URL
     let state: URL

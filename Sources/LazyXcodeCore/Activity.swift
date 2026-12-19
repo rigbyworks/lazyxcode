@@ -330,7 +330,10 @@ public struct ActivityReport: Codable, Sendable {
         case .testFailed: return "Tests failed in \(time)\(counts)"
         case .runFailed: return "Run failed in \(time)"
         case .cancelled: return appLaunched == true ? "App stopped after \(time)" : "\(noun) cancelled after \(time)"
-        default: return "\(noun) \(status.rawValue) after \(time)"
+        default:
+            return status.active
+                ? "\(noun) still in progress (\(status.rawValue)) after \(time)"
+                : "\(noun) \(status.rawValue) after \(time)"
         }
     }
 }

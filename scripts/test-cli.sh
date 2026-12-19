@@ -11,6 +11,8 @@ cd "$work_dir"
 "$executable" --help | grep -q 'lazyxcode cache'
 "$executable" --help | grep -q 'lazyxcode build | run | test'
 "$executable" test --help | grep -q -- '--only <test>'
+"$executable" --help | grep -q 'lazyxcode last'
+"$executable" logs --help | grep -q -- '--follow'
 export XDG_CACHE_HOME="$work_dir/cache" XDG_STATE_HOME="$work_dir/state"
 "$executable" cache status | grep -q 'DerivedData in'
 "$executable" cache prune | grep -q 'Nothing to remove'
@@ -30,6 +32,10 @@ build_empty_status=$?
 run_empty_status=$?
 "$executable" build --only AppTests > build-only.txt 2>&1
 build_only_status=$?
+"$executable" last --json > last-empty.json 2>&1
+last_empty_status=$?
+"$executable" logs --bogus > logs-bogus.txt 2>&1
+logs_bogus_status=$?
 set -e
 test "$invalid_status" = 2
 test "$empty_status" = 1
@@ -44,3 +50,7 @@ test "$build_only_status" = 2
 grep -q 'No .xcworkspace or .xcodeproj' build-empty.txt
 grep -q '"status" : "usage_error"' run-empty.json
 grep -q -- '--only applies to lazyxcode test' build-only.txt
+test "$last_empty_status" = 2
+grep -q '"status" : "usage_error"' last-empty.json
+test "$logs_bogus_status" = 2
+grep -q 'unknown option --bogus' logs-bogus.txt
