@@ -58,6 +58,8 @@ final class UnifiedLogSession {
 
 extension WorkspaceModel {
     var showingUnifiedLog: Bool { unifiedLogShown && detailText == nil && !cloudMode }
+    /// Whether the selected run's unified log is streaming, such as for a Mac app that outlives its run.
+    var unifiedLogStreaming: Bool { selectedRecord.flatMap { unifiedSessions[$0.id] }?.live == true }
 
     func toggleUnifiedLog() {
         guard !cloudMode else {

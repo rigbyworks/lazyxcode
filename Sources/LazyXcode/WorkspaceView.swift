@@ -202,8 +202,10 @@ struct WorkspaceView: View {
             guard model.showingUnifiedLog else { return .ignored }
             model.openUnifiedLogFilters()
         case .character("y"): model.copyOutput()
-        case .character("["): model.logPage(older: true)
-        case .character("]"): model.logPage(older: false)
+        case .character("["), .character("]"):
+            // Raw log pages show the run's output, not its unified log.
+            if model.showingUnifiedLog { model.toggleUnifiedLog() }
+            model.logPage(older: press.key == .character("["))
         case .character("i"): model.information()
         case .character("?"): model.showDetail(Self.help)
         case .character("q") where press.modifiers.isEmpty:
@@ -519,8 +521,11 @@ private struct OutputPane: View {
         let empty =
             !model.cloudMode && model.selectedRecord == nil && model.detailText == nil && model.pausedOutput == nil
         let offset = empty ? 0 : model.follow ? end : min(end, model.outputOffset)
-        let active = model.cloudMode ? model.selectedCloud?.active == true : model.selectedRecord?.phase.active == true
         let unified = model.showingUnifiedLog
+        let active =
+            model.cloudMode
+            ? model.selectedCloud?.active == true
+            : model.selectedRecord?.phase.active == true || unified && model.unifiedLogStreaming
         let label =
             model.detailText != nil
             ? "Details"
