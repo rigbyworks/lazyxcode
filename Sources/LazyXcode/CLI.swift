@@ -88,7 +88,7 @@ enum EntryPoint {
         }
         if let name = arguments.first, name == "lsp" || name == "bsp" {
             exit(
-                await EditorCommand.run(
+                await LSPCommand.run(
                     name, Array(arguments.dropFirst()),
                     currentDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
         }

@@ -217,7 +217,7 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     func setup(_ arguments: [String]) async -> (status: Int32, output: String, errors: String) {
         let output = Mutex("")
         let errors = Mutex("")
-        let status = await EditorCommand.run(
+        let status = await LSPCommand.run(
             "lsp", arguments, currentDirectory: fixture.project, stateRoot: fixture.state, cacheRoot: fixture.cache,
             executable: "/opt/homebrew/bin/lazyxcode", output: { line in output.withLock { $0 += line + "\n" } },
             errorOutput: { line in errors.withLock { $0 += line + "\n" } })
@@ -252,12 +252,12 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     #expect(await setup(["setup", "--bogus"]).status == 2)
     #expect(await setup(["--help"]).output.contains("Usage: lazyxcode lsp setup"))
     var serverHelp = ""
-    let status = await EditorCommand.run(
+    let status = await LSPCommand.run(
         "bsp", ["--help"], currentDirectory: fixture.root, output: { serverHelp += $0 }, errorOutput: { _ in })
     #expect(status == 0)
     #expect(serverHelp.hasPrefix("Usage: lazyxcode bsp [--directory <path>]"))
     #expect(!serverHelp.contains("--force"))
-    let elsewhere = await EditorCommand.run(
+    let elsewhere = await LSPCommand.run(
         "lsp", ["setup"], currentDirectory: fixture.root, stateRoot: fixture.state, cacheRoot: fixture.cache,
         output: { _ in }, errorOutput: { _ in })
     #expect(elsewhere == 2)
@@ -271,8 +271,8 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     let binary = directory.appendingPathComponent("lazyxcode")
     FileManager.default.createFile(atPath: binary.path, contents: Data(), attributes: [.posixPermissions: 0o755])
     #expect(
-        EditorCommand.executablePath("lazyxcode", environment: ["PATH": "/nowhere:" + directory.path]) == binary.path)
-    #expect(EditorCommand.executablePath("/usr/local/bin/lazyxcode", environment: [:]) == "/usr/local/bin/lazyxcode")
+        LSPCommand.executablePath("lazyxcode", environment: ["PATH": "/nowhere:" + directory.path]) == binary.path)
+    #expect(LSPCommand.executablePath("/usr/local/bin/lazyxcode", environment: [:]) == "/usr/local/bin/lazyxcode")
 }
 
 @Test @MainActor func actionMenuSetsUpEditorCompletion() async throws {

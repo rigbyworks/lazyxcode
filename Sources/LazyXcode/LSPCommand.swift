@@ -5,7 +5,7 @@ import LazyXcodeCore
 
 /// `lazyxcode lsp setup` writes `buildServer.json`, and `lazyxcode bsp` is the build server it starts, so
 /// SourceKit-LSP in a terminal editor gets the selected scheme's compiler arguments.
-enum EditorCommand {
+enum LSPCommand {
     static let help = """
         Usage: lazyxcode lsp setup [--force] [--directory <path>]
 
@@ -185,7 +185,7 @@ extension WorkspaceModel {
     /// The `:` menu's way to run `lazyxcode lsp setup` for the open project.
     func setUpEditor(
         stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
-        executable: String = EditorCommand.executablePath()
+        executable: String = LSPCommand.executablePath()
     ) {
         let directory = URL(fileURLWithPath: container.path).deletingLastPathComponent()
         load("Setting up editor completion...") {
