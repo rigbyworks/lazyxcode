@@ -77,7 +77,8 @@ private func stable(_ report: JSONValue) -> JSONValue {
     #expect(try JSONValue.decode(Data(result.text.utf8)) == report)
     #expect(report["status"] == "succeeded")
     #expect(report["destination"]["id"] == "MAC-1")
-    #expect(progress.all.first == "Building App on My Mac")
+    // A loaded machine can send a heartbeat while the destination is still being chosen.
+    #expect(progress.all.first { !$0.hasPrefix("Choosing the scheme and destination") } == "Building App on My Mac")
 
     let cli = await fixture.run(.build, ["--destination", "My Mac", "--json"])
     #expect(cli.status == 0)

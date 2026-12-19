@@ -144,6 +144,8 @@ final class WorkspaceModel {
     /// Set while the first destination query for a newly chosen scheme runs with nothing to show yet.
     @ObservationIgnored var awaitingFirstDestinations = false
     @ObservationIgnored var retryInitialDestinations = false
+    /// Shown once in place of the first "Ready", which would otherwise replace it at once.
+    @ObservationIgnored var startupNotice: String?
 
     init(
         containers: [Container], preferences: Preferences = Preferences(), client: XcodeClient = XcodeClient(),
@@ -433,7 +435,8 @@ final class WorkspaceModel {
             status =
                 discoveryStatus
                 ?? (destinations.isEmpty
-                    ? "No compatible destinations. Install a simulator runtime or connect a device." : "Ready")
+                    ? "No compatible destinations. Install a simulator runtime or connect a device."
+                    : startupNotice.take() ?? "Ready")
         }
     }
     func chooseDestination(_ id: String) {

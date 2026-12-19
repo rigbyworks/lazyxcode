@@ -62,6 +62,42 @@ extension Destination {
     }
 }
 
+/// Why an activity couldn't start or finish, as `--json` and the control socket report it.
+public struct ActivityFailure: LocalizedError, Codable, Sendable {
+    /// `usage_error`, `cancelled`, or `error`.
+    public var status: String
+    /// 2 for a usage error, 130 when cancelled, otherwise 1.
+    public var exitCode: Int32
+    public var error: String
+    public var schemes: [String]?
+    public var destinations: [Destination]?
+
+    public init(_ error: any Error) {
+        if let failure = error as? ActivityFailure {
+            self = failure
+            return
+        }
+        let usage = error as? ActivityUsageError
+        let cancelled = error is CancellationError
+        status = usage != nil ? "usage_error" : cancelled ? "cancelled" : "error"
+        exitCode = usage != nil ? 2 : cancelled ? 130 : 1
+        self.error = usage?.message ?? (cancelled ? "Cancelled" : error.localizedDescription)
+        schemes = usage.flatMap { $0.schemes.isEmpty ? nil : $0.schemes }
+        destinations = usage.flatMap { $0.destinations.isEmpty ? nil : $0.destinations }
+    }
+
+    /// The message with any schemes or destinations to choose from.
+    public var errorDescription: String? {
+        ActivityUsageError(error, schemes: schemes ?? [], destinations: destinations ?? []).errorDescription
+    }
+
+    public var json: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: (try? encoder.encode(self)) ?? Data("{}".utf8), as: UTF8.self)
+    }
+}
+
 /// Turns a request into a plan, using the choices saved for the project the way the TUI does. It reads
 /// preferences but never changes them.
 public struct ActivityResolver: Sendable {
@@ -387,11 +423,14 @@ public struct ActivityRunner {
     /// Cancelling the calling task stops the activity. A run's app is quit when the run ends.
     ///
     /// - Parameters:
+    ///   - requester: Who asked for the activity, such as `cli`, shown with it in the Activity pane.
     ///   - console: Receives a run's app console output as it arrives.
     ///   - includeProduct: Also find the built app's path after a build. This asks Xcode for build settings.
+    ///   - onStart: Called with the activity's ID once it is in the Activity history.
     ///   - onLaunch: Called with the build summary when a run's app starts.
     public func perform(
-        _ plan: ActivityPlan, console: (@Sendable (Data) -> Void)? = nil, includeProduct: Bool = false,
+        _ plan: ActivityPlan, requester: String? = nil, console: (@Sendable (Data) -> Void)? = nil,
+        includeProduct: Bool = false, onStart: (@MainActor (String) -> Void)? = nil,
         onLaunch: (@MainActor (BuildOutput) -> Void)? = nil
     ) async throws -> ActivityReport {
         var launched = false
@@ -399,13 +438,14 @@ public struct ActivityRunner {
         let id = try await manager.start(
             container: plan.container, scheme: plan.scheme, destination: plan.destination,
             operation: plan.operation, targets: plan.targets, scope: plan.scope, coverage: plan.coverage,
-            console: console,
+            requester: requester, console: console,
             onPhase: { record in
                 guard record.phase == .running, !launched else { return }
                 launched = true
                 onLaunch?(log?.summary() ?? BuildOutput())
             })
         log = manager.log(id)
+        onStart?(id)
         let manager = manager
         await withTaskCancellationHandler {
             await manager.wait(id)

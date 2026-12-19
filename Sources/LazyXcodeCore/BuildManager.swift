@@ -28,9 +28,10 @@ public final class BuildManager {
     ///   - console: Receives the app's console output during a run, as it arrives. A Mac app then runs attached
     ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
     ///   - onPhase: Called after each phase change of this activity, including the last.
+    ///   - requester: Who started the activity from outside the TUI, such as `cli`.
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
-        targets: [String] = [], scope: String = "All tests", coverage: Bool = true,
+        targets: [String] = [], scope: String = "All tests", coverage: Bool = true, requester: String? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
@@ -50,6 +51,7 @@ public final class BuildManager {
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
             operation: operation, derivedData: lease.url.path, logPath: store.logURL(id: id).path)
+        record.requester = requester
         let log: ActivityLog
         do {
             if operation == .test || operation == .discoverTests {

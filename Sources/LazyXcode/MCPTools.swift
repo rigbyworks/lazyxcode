@@ -85,6 +85,7 @@ enum MCPTools {
             readOnly: false
         ) { arguments, progress in
             var options = ActivityCommand.Options(request: ActivityRequest(operation: operation), json: true)
+            options.requester = "mcp"
             let stopAfter: Double?
             do {
                 let arguments = try Arguments(arguments, allowed: Set(properties.keys))

@@ -16,6 +16,7 @@ cd "$work_dir"
 "$executable" --help | grep -q 'lazyxcode mcp'
 "$executable" destinations --help | grep -q -- '--scheme <name>'
 "$executable" mcp --help | grep -q 'claude mcp add lazyxcode'
+"$executable" build --help | grep -q -- '--standalone'
 export XDG_CACHE_HOME="$work_dir/cache" XDG_STATE_HOME="$work_dir/state"
 # Only protocol messages on stdout, one JSON-RPC response per request.
 printf '%s\n' \

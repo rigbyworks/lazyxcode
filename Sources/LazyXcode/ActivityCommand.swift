@@ -17,11 +17,13 @@ enum ActivityCommand {
             }
         var lines = [
             "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>]"
-                + (test ? " [--only <test>]..." : "") + " [--json]",
+                + (test ? " [--only <test>]..." : "") + " [--json] [--standalone]",
             "",
             summary,
             "Uses the scheme and destination saved for the project in this directory, and shares its DerivedData",
             "and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
+            "When lazyxcode is open in this directory, the \(operation.rawValue) runs there instead and shows live in its",
+            "Activity pane, where x cancels it. Output and exit status are the same.",
             "",
             "  --scheme <name>             Use this scheme instead of the saved one",
             "  --destination <udid|name>   Use this destination instead of the saved one, by UDID or by name,",
@@ -36,9 +38,10 @@ enum ActivityCommand {
         lines += [
             "  --json                      Print one JSON document instead of concise text"
                 + (operation == .run ? ". App output goes to stderr." : ""),
+            "  --standalone                Run here even when lazyxcode is open in this directory",
             "",
             "Flags apply to this command only. They don't change the saved choices.",
-            "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted.",
+            "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted or cancelled.",
         ]
         if operation == .run { lines.append("Stopping a running app with Ctrl-C or SIGTERM counts as success.") }
         return lines.joined(separator: "\n")
@@ -47,7 +50,10 @@ enum ActivityCommand {
     struct Options: Equatable {
         var request: ActivityRequest
         var json = false
+        var standalone = false
         var help = false
+        /// Shown next to the activity in lazyxcode's Activity pane, such as `cli` or `mcp`.
+        var requester = "cli"
     }
 
     struct UsageError: LocalizedError, Equatable {
@@ -88,6 +94,7 @@ enum ActivityCommand {
             case "--destination": options.request.destination = try value()
             case "--only" where operation == .test: options.request.only.append(try value())
             case "--json" where inline == nil: options.json = true
+            case "--standalone" where inline == nil: options.standalone = true
             case "--help" where inline == nil, "-h": options.help = true
             default:
                 throw UsageError(
@@ -117,7 +124,42 @@ enum ActivityCommand {
         case launched
     }
 
-    /// Runs the command and returns the exit status.
+    /// Prints an activity's progress and outcome the same way whether it runs here or in an open lazyxcode.
+    struct Reporter: Sendable {
+        let operation: LazyXcodeCore.Operation
+        let json: Bool
+        let output: Output
+
+        func started(scheme: String, destination: Destination) {
+            output.progress(.started(scheme: scheme, destination: destination))
+            guard !json else { return }
+            let verb = operation == .test ? "Testing" : operation == .run ? "Running" : "Building"
+            output.standard("\(verb) \(scheme) on \(destination.label)...")
+        }
+        func console(_ data: Data) { output.console(data, json) }
+        func launched(steps: [StepTiming], diagnostics: [Diagnostic]) {
+            output.progress(.launched)
+            guard !json else { return }
+            let build = ActivityReport.buildText(steps: steps, diagnostics: diagnostics)
+            output.standard((build.isEmpty ? "" : build + "\n\n") + "App console (Ctrl-C to stop):")
+        }
+        func finished(_ report: ActivityReport) -> Int32 {
+            let launched = report.appLaunched == true
+            output.standard(json ? report.json : (launched ? "\n" : "") + report.conciseText(includeBuild: !launched))
+            return report.exitCode
+        }
+        func failed(_ failure: ActivityFailure) -> Int32 {
+            if json {
+                output.standard(failure.json)
+            } else {
+                output.error("lazyxcode \(operation.rawValue): \(failure.localizedDescription)")
+            }
+            return failure.exitCode
+        }
+    }
+
+    /// Runs the command and returns the exit status. When lazyxcode is open in `directory`, the activity runs there
+    /// unless `--standalone` is given.
     @MainActor
     static func run(
         _ operation: LazyXcodeCore.Operation, _ arguments: [String], directory: URL,
@@ -145,13 +187,15 @@ enum ActivityCommand {
     ) async -> Int32 {
         let operation = options.request.operation
         let json = options.json
-        func fail(_ error: any Error, status: Int32) -> Int32 {
-            if json {
-                output.standard(failureJSON(error, status: status))
-            } else {
-                output.error("lazyxcode \(operation.rawValue): \(error.localizedDescription)")
+        let reporter = Reporter(operation: operation, json: json, output: output)
+        let socket = ControlSocket.url(for: directory, stateRoot: stateRoot)
+        // Checking for the file first keeps the usual case, with no window open, from waiting on another task.
+        if !options.standalone, FileManager.default.fileExists(atPath: socket.path) {
+            if let (connection, _) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value {
+                return await runInSession(
+                    options.request, requester: options.requester, json: json, connection: connection,
+                    reporter: reporter)
             }
-            return status
         }
         do {
             let resolver = ActivityResolver(
@@ -162,48 +206,58 @@ enum ActivityCommand {
             let plan = try await resolver.plan(options.request, container: container)
             let manager = try BuildManager(
                 store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot), client: client)
-            output.progress(.started(scheme: plan.scheme, destination: plan.destination))
-            if !json {
-                let verb = operation == .test ? "Testing" : operation == .run ? "Running" : "Building"
-                output.standard("\(verb) \(plan.scheme) on \(plan.destination.label)...")
-            }
+            reporter.started(scheme: plan.scheme, destination: plan.destination)
             let report = try await ActivityRunner(manager: manager).perform(
-                plan, console: { output.console($0, json) }, includeProduct: json,
-                onLaunch: { summary in
-                    output.progress(.launched)
-                    guard !json else { return }
-                    let build = ActivityReport.buildText(steps: summary.stepTimings(), diagnostics: summary.diagnostics)
-                    output.standard((build.isEmpty ? "" : build + "\n\n") + "App console (Ctrl-C to stop):")
-                })
-            let launched = report.appLaunched == true
-            output.standard(json ? report.json : (launched ? "\n" : "") + report.conciseText(includeBuild: !launched))
-            return report.exitCode
-        } catch let error as ActivityUsageError {
-            return fail(error, status: 2)
-        } catch is CancellationError {
-            return fail(AppError("Cancelled"), status: 130)
+                plan, requester: options.requester, console: reporter.console, includeProduct: json,
+                onLaunch: { reporter.launched(steps: $0.stepTimings(), diagnostics: $0.diagnostics) })
+            return reporter.finished(report)
         } catch {
-            return fail(error, status: 1)
+            return reporter.failed(ActivityFailure(error))
         }
     }
 
-    static func failureJSON(_ error: any Error, status: Int32) -> String {
-        struct Failure: Encodable {
-            var status: String
-            var exitCode: Int32
-            var error: String
-            var schemes: [String]?
-            var destinations: [Destination]?
+    /// Runs the request in the lazyxcode at the other end of `connection` and prints what it streams back.
+    /// Cancelling the calling task cancels the activity there, then still waits for its result.
+    @MainActor
+    static func runInSession(
+        _ request: ActivityRequest, requester: String, json: Bool, connection: ControlConnection,
+        reporter: Reporter
+    ) async -> Int32 {
+        connection.send(.start(request, requester: requester, includeProduct: json))
+        // Not a child task, so Ctrl-C doesn't end the loop before the cancelled result arrives. Off the main actor,
+        // so a stdout that blocks can't keep the signal handlers on the main queue from running.
+        let session = Task.detached {
+            defer { connection.close() }
+            for await message in connection.messages {
+                switch message.type {
+                case .started:
+                    if let scheme = message.scheme, let destination = message.destination {
+                        reporter.started(scheme: scheme, destination: destination)
+                    }
+                case .console: if let data = message.data { reporter.console(data) }
+                case .launched:
+                    reporter.launched(steps: message.steps ?? [], diagnostics: message.diagnostics ?? [])
+                case .result: if let report = message.report { return reporter.finished(report) }
+                case .failure: if let failure = message.failure { return reporter.failed(failure) }
+                default: break
+                }
+            }
+            return reporter.failed(
+                ActivityFailure(AppError("lazyxcode closed before the \(request.operation.rawValue) finished")))
         }
-        let usage = error as? ActivityUsageError
-        let failure = Failure(
-            status: status == 2 ? "usage_error" : status == 130 ? "cancelled" : "error", exitCode: status,
-            error: usage?.message ?? error.localizedDescription,
-            schemes: usage.flatMap { $0.schemes.isEmpty ? nil : $0.schemes },
-            destinations: usage.flatMap { $0.destinations.isEmpty ? nil : $0.destinations })
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: (try? encoder.encode(failure)) ?? Data("{}".utf8), as: UTF8.self)
+        return await withTaskCancellationHandler {
+            await session.value
+        } onCancel: {
+            connection.send(.cancel)
+        }
+    }
+
+    /// The `--json` document for a command that fails with `status` before an activity starts.
+    static func failureJSON(_ error: any Error, status: Int32) -> String {
+        var failure = ActivityFailure(error)
+        failure.exitCode = status
+        failure.status = status == 2 ? "usage_error" : status == 130 ? "cancelled" : "error"
+        return failure.json
     }
 
     /// Cancels `task` on the first Ctrl-C or SIGTERM, which stops the activity and quits a running app. A second

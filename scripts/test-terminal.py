@@ -121,6 +121,8 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
     )
     transcript = bytearray()
     screen = TerminalScreen(width, height)
+    # Command-line processes started beside the window, stopped in `finally` so none outlives a failure.
+    commands = []
     simulator_name = "lazyxcode QA " + uuid.uuid4().hex[:8] if os.environ.get("LAZYXCODE_DEVICE_SMOKE") == "1" else None
 
     def wait_until(predicate, description, offset=0, timeout=30):
@@ -256,6 +258,57 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         screen = TerminalScreen(width, height)
         os.kill(process.pid, signal.SIGWINCH)
+        # Commands from another shell, as a coding agent runs them, go through the open window: the activity shows
+        # live with a [cli] marker, and cancelling on either side stops both. Each starts a real xcodebuild, so it
+        # is cancelled long before it would finish.
+        def command(*arguments):
+            child = subprocess.Popen(
+                [str(executable), *arguments], cwd=directory, env=environment, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+            )
+            commands.append(child)
+            return child
+        def stop(child):
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+            return child.communicate(timeout=10)
+        def finish(child, description):
+            # Keep reading the window while the command finishes; a full PTY would stall the window.
+            try:
+                wait_until(lambda: child.poll() is not None, description, timeout=60)
+            except AssertionError as error:
+                output, errors = stop(child)
+                raise AssertionError(f"{error}\nCommand output: {output!r}\nCommand errors: {errors!r}") from None
+            return child.communicate(timeout=5)
+        def wait_for_row(text, child):
+            try:
+                wait_for(text, timeout=60)
+            except AssertionError as error:
+                output, errors = stop(child)
+                raise AssertionError(f"{error}\nCommand output: {output!r}\nCommand errors: {errors!r}") from None
+        print("Checking agent commands in the open window", flush=True)
+        # Narrow layouts show one pane at a time.
+        send(b"2", b"No activities yet")
+        build = command("build")
+        wait_for_row(b"[cli] Build", build)
+        os.write(master, b"x")
+        output, errors = finish(build, "lazyxcode build to stop after x in the window")
+        assert build.returncode == 130, f"build exited {build.returncode}: {output!r} {errors!r}"
+        assert output.startswith(b"Building SmokeAlt on ") and b"Build cancelled after" in output, output
+        wait_for(b"STOP [cli] Build")
+        print("PASS: x in the window cancels lazyxcode build", flush=True)
+        # A build rather than a test, which would boot a simulator that may outlive a failed check.
+        interrupted = command("build", "--json")
+        wait_until(lambda: screen.text().count("[cli] Build") == 2, "a second [cli] Build row", timeout=60)
+        interrupted.send_signal(signal.SIGINT)
+        output, errors = finish(interrupted, "lazyxcode build to stop after Ctrl-C")
+        assert interrupted.returncode == 130, f"build exited {interrupted.returncode}: {output!r} {errors!r}"
+        assert json.loads(output)["status"] == "cancelled", output
+        wait_until(lambda: screen.text().count("STOP [cli] Build") == 2, "both builds stopped", timeout=30)
+        print("PASS: Ctrl-C in lazyxcode build cancels it in the window", flush=True)
+        standalone = command("build", "--standalone", "--scheme", "Missing")
+        output, errors = finish(standalone, "lazyxcode build --standalone")
+        assert standalone.returncode == 2 and b"no scheme named" in errors, errors
         send(b"m", b"Cloud")
         # Let the missing-credentials message render before quitting.
         wait_for(b"LAZYXCODE_ASC_")
@@ -352,8 +405,12 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         clear_fields = dict(pair.split("=", 1) for pair in osc7577[-1].split(":"))
         assert clear_fields.get("clear") == "1"
 
-        print("PASS: startup focus, colour-scheme report redraw, scheme/target selection and focus redraws, cache confirmation, action search, help, compact resize and navigation, Cloud mode, SIGCONT, quit, terminal restoration, OSC 7501/7577")
+        print("PASS: startup focus, agent commands in the open window with cancellation both ways, colour-scheme report redraw, scheme/target selection and focus redraws, cache confirmation, action search, help, compact resize and navigation, Cloud mode, SIGCONT, quit, terminal restoration, OSC 7501/7577")
     finally:
+        for child in commands:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
         if process.poll() is None:
             process.terminate()
             try:
@@ -361,6 +418,11 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        # Anything the window started, such as xcodebuild, must not outlive it and keep CI waiting.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         os.close(master)
         os.close(slave)
         if simulator_name:
