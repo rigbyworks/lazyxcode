@@ -197,6 +197,7 @@ extension WorkspaceModel {
     }
     func toggleOutput() {
         pausedOutput = nil
+        outputHighlight = nil
         detailText = nil
         detailActions = []
         outputOffset = 0

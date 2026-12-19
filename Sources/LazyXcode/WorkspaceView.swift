@@ -186,6 +186,8 @@ struct WorkspaceView: View {
         case .end, .character("G"): model.jump(last: true)
         case .return: model.activate()
         case .escape: model.back()
+        case .character("n"): model.highlightLocation(1)
+        case .character("N"): model.highlightLocation(-1)
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
@@ -261,6 +263,10 @@ struct WorkspaceView: View {
           x               Cancel a download or result load
 
         Output
+          n / N           Highlight the next / previous file location
+          Enter           Open the highlighted location in $VISUAL,
+                          $EDITOR, or Xcode
+          Esc             Clear the highlight
           v               Concise / raw output
           u               Unified log (os_log and Logger) of the selected run
           f               Unified log filters: level, subsystem, category
@@ -542,13 +548,25 @@ private struct OutputPane: View {
             title: "[3] Output · " + label, caption: state + " · " + position,
             focused: model.pane == 2, width: width, height: height
         ) {
+            let highlight = model.highlightIndex(in: lines)
             ForEach(Array(lines.enumerated().dropFirst(offset).prefix(count)), id: \.offset) { index, line in
-                Text(line.text.isEmpty ? " " : line.text)
+                outputRow(line, location: unified ? nil : model.sourceLocation(forOutputLine: line.source))
                     .foregroundStyle(unified ? unifiedLogStyle(at: index, in: lines) : outputStyle(line.source))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        line.line == highlight ? SemanticShapeStyle.selection : SemanticShapeStyle.background)
             }
         }
+        .linkStyle(.plain)
+    }
+
+    /// A row naming a file location links to the file. SwiftTUI writes the OSC 8 hyperlink only in terminals that
+    /// support one, and plain text elsewhere.
+    private func outputRow(_ line: OutputLine, location: CodeLocation?) -> Text {
+        let text = line.text.isEmpty ? " " : line.text
+        guard let location else { return Text(text) }
+        return Text("\(Link(Text(text), destination: LinkDestination(location.url)))")
     }
 }
 
@@ -610,6 +628,8 @@ private struct MenuView: View {
 struct OutputLine: Equatable {
     var text: String
     var source: String
+    /// The index of the source line in the output.
+    var line = 0
 }
 
 extension OutputFormatter {
@@ -628,15 +648,15 @@ extension OutputFormatter {
     }
     static func wrappedLines(_ text: String, width: Int, limit: Int? = 2000) -> [OutputLine] {
         let width = max(1, width)
-        return lines(text, limit: limit).flatMap { line -> [OutputLine] in
-            guard !line.isEmpty else { return [OutputLine(text: "", source: "")] }
+        return lines(text, limit: limit).enumerated().flatMap { index, line -> [OutputLine] in
+            guard !line.isEmpty else { return [OutputLine(text: "", source: "", line: index)] }
             // Each printable ASCII byte occupies exactly one terminal cell.
             if line.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) {
                 let bytes = line.utf8
-                if bytes.count <= width { return [OutputLine(text: line, source: line)] }
+                if bytes.count <= width { return [OutputLine(text: line, source: line, line: index)] }
                 return stride(from: 0, to: bytes.count, by: width).map { start in
                     let row = bytes.dropFirst(start).prefix(width)
-                    return OutputLine(text: String(decoding: row, as: UTF8.self), source: line)
+                    return OutputLine(text: String(decoding: row, as: UTF8.self), source: line, line: index)
                 }
             }
             var current = ""
@@ -645,14 +665,14 @@ extension OutputFormatter {
             for character in line.replacingOccurrences(of: "\t", with: "    ") {
                 let next = cellWidth(character)
                 if cells + next > width && !current.isEmpty {
-                    result.append(OutputLine(text: current, source: line))
+                    result.append(OutputLine(text: current, source: line, line: index))
                     current = ""
                     cells = 0
                 }
                 current.append(character)
                 cells += next
             }
-            if !current.isEmpty { result.append(OutputLine(text: current, source: line)) }
+            if !current.isEmpty { result.append(OutputLine(text: current, source: line, line: index)) }
             return result
         }
     }

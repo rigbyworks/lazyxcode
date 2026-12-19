@@ -120,6 +120,17 @@ final class WorkspaceModel {
     @ObservationIgnored var lowSpaceAcknowledged = false
     @ObservationIgnored var wasActive = false
     @ObservationIgnored var wrappedCache: (text: String, width: Int, lines: [OutputLine])?
+    /// The output line with a file location that Enter opens, chosen with n and N.
+    var outputHighlight: OutputHighlight?
+    /// Paths of files that Swift Testing names only by file name. Nil where the project has no such file.
+    var sourceFiles: [String: String?] = [:]
+    @ObservationIgnored var sourceFileSearch: Task<Void, Never>?
+    @ObservationIgnored var diagnosticLinks: (diagnostics: [Diagnostic], links: [String: CodeLocation])?
+    @ObservationIgnored var foundLocations: [String: CodeLocation?] = [:]
+    @ObservationIgnored var editorEnvironment = ProcessInfo.processInfo.environment
+    /// Runs an editor and returns its exit status. Tests replace it.
+    @ObservationIgnored var launchEditor: @MainActor (EditorCommand) async throws -> Int32 = WorkspaceModel.runEditor
+    @ObservationIgnored var editing = false
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
@@ -551,6 +562,7 @@ final class WorkspaceModel {
                 outputVersion = snapshot.version
                 outputText = snapshot.text
                 outputSummary = log.summary()
+                findSourceFiles()
             }
         } else if outputVersion != Int.max {
             do { outputText = try manager?.store.logPage(record, size: 256 * 1024).text ?? "" } catch {
@@ -562,6 +574,7 @@ final class WorkspaceModel {
     }
     func resetOutput() {
         pausedOutput = nil
+        outputHighlight = nil
         historyLoad?.cancel()
         historyLoad = nil
         outputSummary = nil
@@ -600,6 +613,7 @@ final class WorkspaceModel {
                 }
                 guard !Task.isCancelled, selectedRecord?.id == record.id else { return }
                 outputSummary = summary
+                findSourceFiles()
             } catch { if !Task.isCancelled { status = "Could not read complete log: \(error.localizedDescription)" } }
         }
     }
@@ -687,6 +701,7 @@ final class WorkspaceModel {
                 end = newerPages.removeLast()
             }
             let page = try store.logPage(record, end: end)
+            outputHighlight = nil
             pageStart = page.start
             pageEnd = page.end
             outputText = page.text
@@ -733,6 +748,7 @@ final class WorkspaceModel {
     }
     func showDetail(_ text: String, actions: [MenuItem] = []) {
         pausedOutput = nil
+        outputHighlight = nil
         detailText = text
         detailActions = actions
         outputOffset = 0
@@ -769,6 +785,10 @@ final class WorkspaceModel {
         }
         if showingDevices {
             if deviceQuery.isEmpty && !filteringDevices { showingDevices = false } else { clearDeviceFilter() }
+            return
+        }
+        if outputHighlight != nil {
+            outputHighlight = nil
             return
         }
         guard detailText != nil else { return }
@@ -814,6 +834,8 @@ final class WorkspaceModel {
     func activate() {
         if showingDevices {
             openDeviceActions()
+        } else if pane == 2, let location = highlightedLocation {
+            openInEditor(file: location.file, line: location.line, column: location.column)
         } else if pane == 2, detailText != nil && !detailActions.isEmpty {
             showMenu("Result actions", detailActions)
         } else if pane == 0 {
@@ -938,7 +960,7 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation,
+                simulatorCreation, sourceFileSearch,
             ].compactMap { $0 }
             + Array(queuedRequests.values)
         for task in background { task.cancel() }
