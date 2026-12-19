@@ -145,6 +145,13 @@ public enum AppEnding: Hashable, Sendable {
     /// so only a crash report can tell whether it crashed.
     case unknown
 
+    /// Whether the exit status alone shows a crash: a signal other than the ones that quit apps, such as SIGTERM
+    /// from `kill` or another run replacing the app, and SIGKILL from Force Quit.
+    var crashed: Bool {
+        guard case .signaled(let signal) = self else { return false }
+        return ![SIGTERM, SIGKILL, SIGINT, SIGHUP].contains(signal)
+    }
+
     var exitStatus: String? {
         switch self {
         case .exited(let status): "exit \(status)"
@@ -298,12 +305,17 @@ struct CrashReport {
     }
 
     /// Whether this report is of the app a run launched at `launchedAt`: the same bundle ID, a process started
-    /// after the launch, and the app's executable on that destination. Other copies of an app, such as one built in
-    /// another checkout or run on another simulator, crash in other places.
-    func matches(_ product: Product, on destination: Destination, launchedAt: Date) -> Bool {
+    /// between the launch and `endedAt`, when the run saw the app end, and the app's executable on that
+    /// destination. Other copies of an app, such as one built in another checkout, run on another simulator, or
+    /// launched by a later run that replaced this run's copy, crash in other places or later.
+    func matches(_ product: Product, on destination: Destination, launchedAt: Date, endedAt: Date = .distantFuture)
+        -> Bool
+    {
         guard bundleID == product.bundleID,
             let started = launched ?? captured, started >= launchedAt.addingTimeInterval(-2)
         else { return false }
+        // The capture time is later than the launch, so only the launch time can rule out a later copy.
+        if let launched, launched > endedAt { return false }
         let bundle = URL(fileURLWithPath: product.appPath).lastPathComponent
         if destination.isSimulator {
             return processPath.contains("/Devices/\(destination.id)/") && processPath.contains("/\(bundle)/")
@@ -357,29 +369,32 @@ struct CrashReport {
 extension XcodeClient {
     /// Looks for the crash report of a run's app after the app exited, and symbolicates the app's frames in it.
     ///
-    /// Returns nil when the app exited normally, or when its exit status is unknown and no report appeared. When a
-    /// signal stopped the app and no report appeared, the summary has only the exit status.
+    /// Returns nil when the app exited normally, or when no report appeared and its exit status is unknown or a
+    /// signal that quits apps, such as Force Quit's SIGKILL. When another signal stopped the app and no report
+    /// appeared, the summary has only the exit status.
+    ///
+    /// - Parameter endedAt: When the run saw the app end. A copy of the app launched after that is another run's.
     public func crash(
-        of product: Product, on destination: Destination, launchedAt: Date, ending: AppEnding
+        of product: Product, on destination: Destination, launchedAt: Date, endedAt: Date, ending: AppEnding
     ) async throws -> CrashSummary? {
         guard Self.mightHaveCrashed(on: destination, ending: ending), let directory = crashReports.directory else {
             return nil
         }
-        let wait = ending == .unknown ? crashReports.unknownWait : crashReports.signaledWait
+        let wait = ending.crashed ? crashReports.signaledWait : crashReports.unknownWait
         let clock = ContinuousClock()
         let deadline = clock.now + wait
         var examined = Set<String>()
         while true {
             if let report = Self.findCrashReport(
-                in: directory, of: product, on: destination, launchedAt: launchedAt, examined: &examined)
+                in: directory, of: product, on: destination, launchedAt: launchedAt, endedAt: endedAt,
+                examined: &examined)
             {
                 return await summary(of: report, product: product, ending: ending)
             }
             guard clock.now < deadline else { break }
             try await Task.sleep(for: crashReports.pollInterval)
         }
-        guard case .signaled = ending else { return nil }
-        return CrashSummary(exitStatus: ending.exitStatus)
+        return ending.crashed ? CrashSummary(exitStatus: ending.exitStatus) : nil
     }
 
     /// Whether lazyxcode should look for a crash report. A physical device keeps its reports until it syncs.
@@ -392,7 +407,7 @@ extension XcodeClient {
     /// The newest report in `directory` of the app a run launched.
     static func findCrashReport(
         in directory: URL, of product: Product, on destination: Destination, launchedAt: Date,
-        examined: inout Set<String>
+        endedAt: Date = .distantFuture, examined: inout Set<String>
     ) -> CrashReport? {
         let since = launchedAt.addingTimeInterval(-2)
         guard
@@ -415,7 +430,7 @@ extension XcodeClient {
                 continue
             }
             examined.insert(url.path)
-            guard report.matches(product, on: destination, launchedAt: launchedAt) else { continue }
+            guard report.matches(product, on: destination, launchedAt: launchedAt, endedAt: endedAt) else { continue }
             if found == nil || (report.captured ?? .distantPast) > (found?.captured ?? .distantPast) { found = report }
         }
         return found

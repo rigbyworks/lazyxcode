@@ -99,6 +99,15 @@ private let mac = Destination(id: "mac", name: "My Mac", platform: "macOS")
     #expect(report.matches(product, on: simulator, launchedAt: launched.addingTimeInterval(-3)))
     // A crash of an earlier run of the same app.
     #expect(!report.matches(product, on: simulator, launchedAt: launched.addingTimeInterval(10)))
+    // A copy that a later run launched after replacing this run's.
+    #expect(
+        !report.matches(
+            product, on: simulator, launchedAt: launched.addingTimeInterval(-3),
+            endedAt: launched.addingTimeInterval(-1)))
+    #expect(
+        report.matches(
+            product, on: simulator, launchedAt: launched.addingTimeInterval(-3), endedAt: launched.addingTimeInterval(1)
+        ))
     // The same app on another simulator, or another app.
     #expect(!report.matches(product, on: Destination(id: "OTHER", name: "iPhone"), launchedAt: launched))
     #expect(
@@ -210,7 +219,8 @@ actor SymbolRunner: CommandRunning {
     )
     let product = Product(appPath: app.path, bundleID: CrashFixture.bundleID)
     let crash = try #require(
-        try await client.crash(of: product, on: simulator, launchedAt: launched, ending: .unknown))
+        try await client.crash(
+            of: product, on: simulator, launchedAt: launched, endedAt: .distantFuture, ending: .unknown))
     #expect(crash.reportPath == report.path)
     #expect(crash.exceptionType == "EXC_BREAKPOINT (SIGTRAP)")
     #expect(crash.exitStatus == nil)
@@ -264,18 +274,29 @@ actor SymbolRunner: CommandRunning {
     let client = XcodeClient(runner: SymbolRunner(uuid: "", source: ""), crashReports: settings)
     let product = Product(appPath: "/tmp/Smoke.app", bundleID: CrashFixture.bundleID)
     let crash = try #require(
-        try await client.crash(of: product, on: mac, launchedAt: Date(), ending: .signaled(SIGSEGV)))
+        try await client.crash(
+            of: product, on: mac, launchedAt: Date(), endedAt: .distantFuture, ending: .signaled(SIGSEGV)))
     #expect(crash.exitStatus == "signal 11 (SIGSEGV)")
     #expect(crash.reportPath == nil)
     #expect(crash.headline == "signal 11 (SIGSEGV)")
     #expect(crash.detailLines == ["No crash report found."])
     #expect(crash.logText == "[lazyxcode] App crashed: signal 11 (SIGSEGV)\nNo crash report found.\n")
     // An app that exited on its own, or with a status, didn't crash.
-    #expect(try await client.crash(of: product, on: simulator, launchedAt: Date(), ending: .unknown) == nil)
+    #expect(
+        try await client.crash(
+            of: product, on: simulator, launchedAt: Date(), endedAt: .distantFuture, ending: .unknown) == nil)
     let clock = ContinuousClock()
     let start = clock.now
-    #expect(try await client.crash(of: product, on: mac, launchedAt: Date(), ending: .exited(0)) == nil)
+    #expect(
+        try await client.crash(of: product, on: mac, launchedAt: Date(), endedAt: .distantFuture, ending: .exited(0))
+            == nil)
     #expect(clock.now - start < .milliseconds(100))
+    // Signals that quit an app, such as Force Quit's SIGKILL or SIGTERM from another run, aren't crashes.
+    for signal in [SIGTERM, SIGKILL, SIGINT, SIGHUP] {
+        #expect(
+            try await client.crash(
+                of: product, on: mac, launchedAt: Date(), endedAt: .distantFuture, ending: .signaled(signal)) == nil)
+    }
     #expect(
         !XcodeClient.mightHaveCrashed(on: Destination(id: "phone", name: "iPhone", physical: true), ending: .unknown))
 }

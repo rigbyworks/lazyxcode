@@ -118,13 +118,14 @@ public final class BuildManager {
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })
+                let endedAt = Date()
                 try Task.checkCancellation()
                 if client.crashReports.directory != nil,
                     XcodeClient.mightHaveCrashed(on: record.simulator, ending: ending)
                 {
                     log.append(Data("\n\(AppConsole.appExitedLine)\n".utf8))
                     crash = try await client.crash(
-                        of: product, on: record.simulator, launchedAt: launchedAt, ending: ending)
+                        of: product, on: record.simulator, launchedAt: launchedAt, endedAt: endedAt, ending: ending)
                     log.append(Data(crash?.logText.utf8 ?? "[lazyxcode] No crash report found.\n".utf8))
                 }
             }
