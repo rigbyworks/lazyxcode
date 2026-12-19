@@ -233,8 +233,9 @@ extension WorkspaceModel {
                 MenuItem("Use as build target") {
                     self.closeMenu()
                     // A recent destination query for this scheme needs no second query.
-                    if self.destinationRefresh == nil, Date().timeIntervalSince(self.lastDestinationRefresh) < 15,
-                        self.destinations.contains(where: { $0.id == device.id })
+                    if self.destinationRefresh == nil, let recent = self.recentDestinations[self.scheme],
+                        Date().timeIntervalSince(recent.refreshedAt) < 15,
+                        recent.destinations.contains(where: { $0.id == device.id })
                     {
                         self.useAsBuildTarget(device)
                         return
@@ -253,6 +254,7 @@ extension WorkspaceModel {
                             )
                         }
                         self.destinations = destinations
+                        self.retryInitialDestinations = false
                         self.lastDestinationRefresh = Date()
                         self.recentDestinations[scheme] = (destinations, self.lastDestinationRefresh)
                         self.discoveryCache?.saveDestinations(destinations, scheme: scheme)

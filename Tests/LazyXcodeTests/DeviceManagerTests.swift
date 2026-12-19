@@ -82,9 +82,14 @@ func managerDoesNotSelectStaleOrIncompatibleBuildTarget(discoveryFails: Bool) as
     await model.deviceRefresh?.value
     model.destinations = model.managedDevices
     model.destinationID = "current"
+    // A failed or empty startup lookup leaves the saved list visible during the retry delay.
+    model.refreshDestinations()
+    await model.destinationRefresh?.value
+    #expect(model.retryInitialDestinations)
     model.activate()
     model.activateMenu()
     await model.pending?.value
+    #expect(await runner.destinationCalls == 2)
     #expect(model.destinationID == "current")
     #expect(model.showingDevices)
     #expect(model.deviceStatus.contains(discoveryFails ? "Destination discovery failed" : "not available for scheme"))

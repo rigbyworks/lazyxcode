@@ -206,6 +206,7 @@ final class WorkspaceModel {
         cachePruning = Task { [policy] in
             while !Task.isCancelled {
                 let keeping = manager?.store
+                let measurement = cacheSizeTask
                 let prune = Task.detached(priority: .background) {
                     buildCache.prune(policy: policy, keeping: keeping)
                 }
@@ -218,7 +219,8 @@ final class WorkspaceModel {
                 if report.freedBytes > 0 {
                     status = "Freed \(Self.bytes(report.freedBytes)) of unused DerivedData"
                 }
-                refreshCacheSize(totalBytes: report.keptBytes)
+                // A build or cleanup during pruning may have changed an already measured slot.
+                refreshCacheSize(totalBytes: cacheSizeTask == measurement ? report.keptBytes : nil)
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
         }
@@ -298,9 +300,8 @@ final class WorkspaceModel {
         if !initial.isEmpty {
             schemes = initial
             let remembered = preferences.schemes[container.path] ?? ""
-            // Local files omit automatic and package schemes. Let Xcode validate the remembered choice.
-            let keepRemembered = !remembered.isEmpty && (cached.isEmpty || initial.contains(remembered))
-            chooseScheme(keepRemembered ? remembered : initial[0])
+            // Both local files and an older cache can omit the remembered scheme. Let Xcode validate it.
+            chooseScheme(remembered.isEmpty ? initial[0] : remembered)
         } else if scheme.isEmpty, let remembered = preferences.schemes[container.path], !remembered.isEmpty {
             // Start destination discovery while Xcode validates the remembered scheme.
             // The fresh scheme list below replaces it if the scheme was removed.
@@ -353,11 +354,12 @@ final class WorkspaceModel {
         retryInitialDestinations = false
         let recent = recentDestinations[value]
         destinations = value.isEmpty ? [] : recent?.destinations ?? discoveryCache?.destinations(scheme: value) ?? []
-        awaitingFirstDestinations = !value.isEmpty && destinations.isEmpty
         destinationID = preferences.simulators[container.path + "\0" + scheme] ?? ""
-        if !destinations.isEmpty, !destinations.contains(where: { $0.id == destinationID }) {
-            destinationID = destinations[0].id
+        // Only a live list can rule out a remembered device missing from the disk cache.
+        if let first = destinations.first, destinationID.isEmpty || (recent != nil && destination == nil) {
+            destinationID = first.id
         }
+        awaitingFirstDestinations = !value.isEmpty && destination == nil
         updateDestinationMenu()
         if preferences.schemes[container.path] != value {
             preferences.schemes[container.path] = value

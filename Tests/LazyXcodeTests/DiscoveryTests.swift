@@ -395,3 +395,92 @@ func emptyOrFailedStartupRetriesAutomaticallyOrWhenOpeningTarget(failure: Bool, 
         await model.shutdown()
     }
 }
+
+@Test(arguments: [false, true]) @MainActor
+func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async throws {
+    struct Runner: CommandRunning {
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if arguments.contains("-list") { return Data(#"{"project":{"schemes":["App","New"]}}"#.utf8) }
+            if executable == "xcrun" {
+                return Data(#"{"devices":{"iOS":[{"udid":"sim","isAvailable":true}]}}"#.utf8)
+            }
+            return Data(
+                """
+                Available destinations for the scheme:
+                  { platform:iOS, id:phone, name:Phone }
+                  { platform:iOS Simulator, id:sim, name:Simulator }
+                """.utf8)
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
+    let store = ProjectStore(container: container, stateRoot: root, cacheRoot: root)
+    let cache = DiscoveryCache(store: store)
+    cache.saveSchemes(["App"])
+    cache.saveDestinations([Destination(id: "phone", name: "Phone", platform: "iOS", physical: true)], scheme: "New")
+    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: Runner()))
+    model.manager = try BuildManager(store: store)
+    model.preferences.schemes[container.path] = "New"
+    model.preferences.simulators[container.path + "\0New"] = "sim"
+
+    model.reload(useCache: true)
+    #expect(model.scheme == "New")
+    #expect(model.destination == nil)
+    if selectPhone {
+        model.openBuildSetting(1)
+        model.activateMenu()
+    }
+    await model.discovery?.value
+    await model.destinationRefresh?.value
+    #expect(model.scheme == "New")
+    #expect(model.destination?.id == (selectPhone ? "phone" : "sim"))
+    await model.shutdown()
+}
+
+@Test @MainActor func testMenuRejectsReplacedDestination() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
+    let store = ProjectStore(container: container, stateRoot: root, cacheRoot: root)
+    let cache = DiscoveryCache(store: store)
+    cache.saveSchemes(["App"])
+    cache.saveDestinations([Destination(id: "cached", name: "Cached Mac", platform: "macOS")], scheme: "App")
+    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: DiscoveryRunner()))
+    model.manager = try BuildManager(store: store)
+    model.reload(useCache: true)
+    model.testMenu()
+    await model.discovery?.value
+    await model.destinationRefresh?.value
+    #expect(model.destination?.id == "live")
+    model.activateMenu()
+    #expect(model.queuedRequests.isEmpty)
+    #expect(model.status.contains("changed"))
+    await model.shutdown()
+}
+
+@Test @MainActor func testTargetLookupRejectsReplacedScheme() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("App.xcodeproj")
+    let directory = project.appendingPathComponent("xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let xml = """
+        <Scheme><TestAction><Testables><TestableReference>
+        <BuildableReference BlueprintName="AppTests"/>
+        </TestableReference></Testables></TestAction></Scheme>
+        """
+    try Data(xml.utf8).write(to: directory.appendingPathComponent("App.xcscheme"))
+    let container = Container(kind: .project, name: "App", path: project.path)
+    let model = WorkspaceModel(containers: [container])
+    model.scheme = "App"
+    model.testMenu()
+    model.menu?.index = 1
+    model.activateMenu()
+    model.scheme = "New"
+    await model.pending?.value
+    #expect(model.status.contains("changed"))
+    #expect(model.menu == nil)
+    await model.shutdown()
+}
