@@ -47,6 +47,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Unified log** of the running app: its `Logger` and `os_log` messages on a simulator or the Mac, filtered by level, subsystem, and category. Press `u`.
 - **Concise build output** with one row per build phase, timings, and deduplicated diagnostics. Press `v` for the raw log.
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
+- **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
@@ -88,6 +89,27 @@ Swift Testing names a failing file without its directory. lazyxcode looks for th
 
 In terminals that support OSC 8 hyperlinks, each location is also a link to the file, so you can Cmd-click it. lazyxcode writes links when `TERM` names a terminal with hyperlink support, such as `xterm-256color`, `xterm-ghostty`, `xterm-kitty`, `wezterm`, or `tmux-256color`, and plain text everywhere else.
 
+### When the app crashes
+
+When an app that lazyxcode runs on a simulator or the Mac crashes, the run shows as `CRASH` in Activity, and the Output pane adds a **CRASH** section after the app's console output:
+
+```
+CRASH
+  EXC_BREAKPOINT (SIGTRAP)
+  Termination: Namespace SIGNAL, Code 5, Trace/BPT trap: 5
+  Thread 0 crashed (com.apple.main-thread):
+    1  libswiftCore.dylib  _assertionFailure(_:_:file:line:flags:) + 196
+  ▸ 2  App.debug.dylib     closure #1 in ContentView.body.getter at ContentView.swift:9
+  Crash report: ~/Library/Logs/DiagnosticReports/App-2026-12-19-025934.ips
+```
+
+- Frames in your app's own binaries are marked `▸` and highlighted. When lazyxcode knows a frame's source line, `n` highlights it and Enter opens it in your editor, like a diagnostic.
+- Press `Y` to copy the crash report's path, to open it in Console or attach it to a bug. `i` shows it too.
+- After an app exits on its own, lazyxcode looks in `~/Library/Logs/DiagnosticReports` for a crash report of that run: the same bundle ID, a process started after the run launched it, and the app built for that simulator or Mac. A simulator doesn't report how its app exited, so lazyxcode waits up to 5 seconds for a report before it counts the exit as normal. When a signal stopped a Mac app that `lazyxcode run` started, it waits up to 10 seconds, and without a report it shows the signal, such as `signal 11 (SIGSEGV)`, and says that no report was found.
+- lazyxcode symbolicates your app's frames with `atos` against the build in DerivedData, or its dSYM, and only when the binary's UUID matches the one that crashed. Frames it can't resolve keep the names in the report.
+- An uncaught Objective-C exception shows its name and reason and the backtrace where it was thrown.
+- Stopping a run with `x` or Ctrl-C isn't a crash. Physical devices keep their crash reports until they sync with a Mac, so lazyxcode doesn't look for them.
+
 ### Unified log
 
 Apps that log with `Logger` or `os_log` print nothing to the console, so those messages don't appear in the app's output. Select a run in Activity and press `u` to see them in the Output pane instead. Press `u` or `v` to go back to the output.
@@ -116,6 +138,7 @@ lazyxcode test --json                             # one JSON document for tools
 - `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
 - When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.
 - When `run` ends, lazyxcode quits the app. Stopping a running app with Ctrl-C or SIGTERM counts as success.
+- When the app crashes, `run` prints the exception, the crashed thread's stack with your frames marked `▸` and their `path:line`, and the crash report's path, and exits with status 1. In JSON, `status` is `crashed` and `crash` has the details. See [When the app crashes](#when-the-app-crashes).
 - The exit status is 0 on success, 1 when the build, tests, or run fail, 2 for a usage error, and 130 when interrupted before the app starts.
 - If no destination is saved and none is given, the command lists the available destinations and exits with status 2. Choose one with `--destination`, or once in lazyxcode.
 
@@ -147,6 +170,7 @@ lazyxcode logs --follow --unified  # stream the running app's Logger and os_log 
 
 - `last` shows the activity's kind, scheme, destination, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
 - `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is `running`, `phase` is its current phase, such as `building`, and `exitCode` is `null`.
+- For a run whose app crashed, `status` is `crashed` and `crash` holds `exceptionType`, `exceptionSubtype`, `terminationReason`, `messages`, `crashedThread`, `threadName`, `frames` (each with `index`, `image`, `symbol`, and, when known, `file` and `line`; `inApp` marks your app's own), `reportPath`, and `exitStatus` when lazyxcode saw the signal. `reportPath` is missing when no report appeared.
 - `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, destination, times, and paths.
 - `logs` prints the last `--lines` lines (100 by default) of the latest run's app console. `logs --follow` attaches to the app that's running now, whether lazyxcode or `lazyxcode run` started it. If the run is still building, it waits for the app to start. It exits when the app exits. If no run is in progress, it waits up to 15 seconds for one to start, so `lazyxcode run & lazyxcode logs --follow` works, and it never follows an earlier run that has already finished. During those 15 seconds, a run that starts takes over from the one it follows. A Mac app that lazyxcode opens runs on its own as usual, and its output is recorded until it quits. Stopping the run in lazyxcode stops the recording and leaves the app open. Until the app quits or runs again, its later output goes to a `lazyxcode-app-*.log` file in your temporary directory. Running a macOS app again quits a copy that an earlier run left open from the same DerivedData, so the new build opens.
 - `logs --follow --unified` streams the running app's unified log, in the same format as the unified log view, from when the command starts until the app exits. It uses the project's saved filters. `--level <level>`, `--subsystem <name>`, and `--category <name>` override them for one command, and `all` clears a subsystem or category filter. It works on simulators and the Mac. For an app on a physical device, it says so and exits with status 1.
@@ -181,6 +205,7 @@ For other agents, add it to the MCP configuration. Use `--directory` when the ag
 
 - `build`, `run`, and `test` take optional `scheme` and `destination` arguments, like `--scheme` and `--destination`. `test` takes `only`, a list of test targets, classes, or tests. `last` takes `kind` or `id`, and `activities` takes `limit`.
 - While they work, `build`, `run`, and `test` send progress notifications with the current step and the app's output. Cancelling a call stops the build, run, or test, the way Ctrl-C does.
+- `run` and `last` report a crashed run's `crash`, as `lazyxcode run --json` and `last --json` do, so an agent can go straight to the crashing line.
 - `run` waits until the app exits. Pass `stopAfter` with a number of seconds to quit the app that long after it starts, counted from its first console output so a slow launch doesn't use up the time. Its result adds the end of the app's console output, as `console` and as a second text block.
 - The server runs one `build`, `run`, or `test` at a time. A second call waits until the first finishes.
 - A failed build or test, or a usage error, sets `isError` on the result. The JSON says what went wrong.
@@ -251,6 +276,7 @@ Press `?` in the app for the full list.
 | `u` | Unified log of the selected run |
 | `f` | Unified log filters |
 | `y` | Copy output |
+| `Y` | Copy the crash report path of a crashed run |
 | `[` / `]` | Older / newer raw log page |
 | `o` | Open the project in Xcode |
 | `i` | Show log, result, and project paths |
