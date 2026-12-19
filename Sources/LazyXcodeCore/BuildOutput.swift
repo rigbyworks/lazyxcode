@@ -36,8 +36,10 @@ public struct BuildOutput: Sendable {
     ]
     private var pending: [UInt8] = []
     private var longLine = false
-    private var diagnostics: [String] = []
+    /// Deduplicated compiler, linker, and test diagnostics in the order they first appeared.
+    public private(set) var diagnostics: [Diagnostic] = []
     private var seenDiagnostics = Set<String>()
+    private var locatedMessages = Set<String>()
     private var steps: [Int: Step] = [:]
     private var currentStep: Int?
     private var recordedProgress = false
@@ -159,14 +161,7 @@ public struct BuildOutput: Sendable {
             return ""
         }
         if let diagnostic = Self.diagnostic(line) {
-            if seenDiagnostics.insert(diagnostic).inserted {
-                if diagnostics.count < 256 {
-                    diagnostics.append(diagnostic)
-                } else {
-                    summaryLimited = true
-                    seenDiagnostics.remove(diagnostic)
-                }
-            }
+            record(diagnostic)
             summaryLimited = summaryLimited || longLine
         }
         if line.hasPrefix("** ") || line.hasPrefix("✔ Test run with") || line.hasPrefix("✘ Test run with") {
@@ -223,9 +218,33 @@ public struct BuildOutput: Sendable {
                 if match.count > 2 { suite.duration = Double(match[2]) ?? 0 }
             }
         } else if let match = Self.matches(#"^✘ Test .+ recorded an issue at (.+):(\d+):(\d+):\s+(.+)$"#, line) {
-            let diagnostic =
-                "error: \(URL(fileURLWithPath: match[0]).lastPathComponent):\(match[1]):\(match[2]) — \(match[3])"
-            if diagnostics.count < 256, seenDiagnostics.insert(diagnostic).inserted { diagnostics.append(diagnostic) }
+            record(
+                Diagnostic(
+                    file: match[0], line: Int(match[1]), column: Int(match[2]), severity: "error", message: match[3]),
+                limited: false)
+        }
+    }
+
+    /// Keeps the first copy of each diagnostic. Xcode repeats compiler errors without their location in its
+    /// summary, so a copy without a location adds nothing when one with a location has the same message.
+    private mutating func record(_ diagnostic: Diagnostic, limited: Bool = true) {
+        let message = diagnostic.severity + "\0" + diagnostic.message
+        if diagnostic.file == nil {
+            guard !locatedMessages.contains(message) else { return }
+        } else if locatedMessages.insert(message).inserted,
+            let index = diagnostics.firstIndex(where: {
+                $0.file == nil && $0.severity == diagnostic.severity
+                    && $0.message == diagnostic.message
+            })
+        {
+            seenDiagnostics.remove(diagnostics.remove(at: index).compilerStyle)
+        }
+        guard seenDiagnostics.insert(diagnostic.compilerStyle).inserted else { return }
+        if diagnostics.count < 256 {
+            diagnostics.append(diagnostic)
+        } else {
+            seenDiagnostics.remove(diagnostic.compilerStyle)
+            if limited { summaryLimited = true }
         }
     }
 
@@ -237,7 +256,7 @@ public struct BuildOutput: Sendable {
             Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
         }
     }
-    private static func diagnostic(_ line: String) -> String? {
+    private static func diagnostic(_ line: String) -> Diagnostic? {
         // The diagnostic keywords are ASCII. Skip Unicode substring searches and regex work
         // for ordinary build lines, including compiler flags such as -warnings-as-errors.
         var lower = line.lowercased()
@@ -251,25 +270,48 @@ public struct BuildOutput: Sendable {
         }
         guard candidate else { return nil }
         if let match = matches(#"^(.+):(\d+):(\d+):\s+(fatal error|error|warning):\s+(.+)$"#, line) {
-            return
-                "\(match[3]): \(URL(fileURLWithPath: match[0]).lastPathComponent):\(match[1]):\(match[2]) — \(match[4])"
+            return Diagnostic(
+                file: match[0], line: Int(match[1]), column: Int(match[2]), severity: match[3], message: match[4])
         }
-        if lower.hasPrefix("ld:") { return "error: Linker — \(line.dropFirst(3).trimmingCharacters(in: .whitespaces))" }
+        // XCTest reports assertion failures with a line but no column.
+        if let match = matches(#"^(.+):(\d+):\s+(fatal error|error|warning):\s+(.+)$"#, line) {
+            return Diagnostic(file: match[0], line: Int(match[1]), severity: match[2], message: match[3])
+        }
+        if lower.hasPrefix("ld:") {
+            var message = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+            var severity = "error"
+            for prefix in ["warning:", "error:"] where message.lowercased().hasPrefix(prefix) {
+                severity = String(prefix.dropLast())
+                message = message.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            }
+            return Diagnostic(severity: severity, message: message, source: "Linker")
+        }
         for fragment in [
             "undefined symbols for architecture", "duplicate symbol", "failed with a nonzero exit code",
             "the following build commands failed:",
         ] where lower.contains(fragment) {
-            return "error: Build — \(line)"
+            return Diagnostic(severity: "error", message: line, source: "Build")
         }
         for severity in ["fatal error", "error", "warning"] {
             if let range = lower.range(of: severity + ":"),
                 range.lowerBound == lower.startIndex
                     || [" ", ":"].contains(lower[lower.index(before: range.lowerBound)])
             {
-                return "\(severity): Build — \(line[range.upperBound...].trimmingCharacters(in: .whitespaces))"
+                return Diagnostic(
+                    severity: severity, message: line[range.upperBound...].trimmingCharacters(in: .whitespaces),
+                    source: "Build")
             }
         }
         return nil
+    }
+
+    /// One entry per build phase, in build order, including time spent so far in an unfinished phase.
+    public func stepTimings(now: Date = Date()) -> [StepTiming] {
+        steps.keys.sorted().map { index in
+            let step = steps[index]!
+            let elapsed = step.started.map { finished ? 0 : max(0, now.timeIntervalSince($0)) } ?? 0
+            return StepTiming(name: Self.definitions[index].0, seconds: step.duration + elapsed)
+        }
     }
 
     public static func duration(_ value: TimeInterval) -> String {
@@ -316,7 +358,9 @@ public struct BuildOutput: Sendable {
                 if !suite.current.isEmpty && !complete { lines.append("      ↳ \(suite.current)") }
             }
         }
-        if !diagnostics.isEmpty { lines += ["", "DIAGNOSTICS (\(diagnostics.count))"] + diagnostics.map { "  " + $0 } }
+        if !diagnostics.isEmpty {
+            lines += ["", "DIAGNOSTICS (\(diagnostics.count))"] + diagnostics.map { "  " + $0.summary }
+        }
         if !deployment.isEmpty { lines += ["", "DEPLOYMENT"] + deployment.map { "  " + $0 } }
         if !outcome.isEmpty { lines += ["", outcome] }
         if summaryLimited { lines.append("[Summary limit reached; see the complete log for remaining details.]") }
@@ -331,5 +375,53 @@ public struct BuildOutput: Sendable {
         }
         return lines.isEmpty
             ? "Waiting for build activity..." : lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
+    }
+}
+
+public struct StepTiming: Codable, Hashable, Sendable {
+    public var name: String
+    public var seconds: TimeInterval
+    public init(name: String, seconds: TimeInterval) {
+        self.name = name
+        self.seconds = seconds
+    }
+}
+
+/// A compiler, linker, or test failure from a build log.
+public struct Diagnostic: Codable, Hashable, Sendable {
+    /// The path as Xcode printed it, usually absolute. Nil for diagnostics without a source location.
+    public var file: String?
+    public var line: Int?
+    public var column: Int?
+    /// `error`, `warning`, or `fatal error`.
+    public var severity: String
+    public var message: String
+    /// What reported a diagnostic without a file, such as `Linker`. Shown in the TUI only.
+    var source: String?
+    enum CodingKeys: String, CodingKey { case file, line, column, severity, message }
+    public init(
+        file: String? = nil, line: Int? = nil, column: Int? = nil, severity: String, message: String,
+        source: String? = nil
+    ) {
+        self.file = file
+        self.line = line
+        self.column = column
+        self.severity = severity
+        self.message = message
+        self.source = source
+    }
+    /// `path:line:col: severity: message`, the format compilers and editors use, or `severity: message`.
+    public var compilerStyle: String {
+        guard let file else { return "\(severity): " + (source == "Linker" ? "ld: " : "") + message }
+        return [file, line.map(String.init), column.map(String.init)].compactMap { $0 }.joined(separator: ":")
+            + ": \(severity): \(message)"
+    }
+    /// The short form in the TUI's Output pane, which names only the file.
+    public var summary: String {
+        guard let file else { return "\(severity): \(source ?? "Build") — \(message)" }
+        let location = [
+            URL(fileURLWithPath: file).lastPathComponent, line.map(String.init), column.map(String.init),
+        ].compactMap { $0 }.joined(separator: ":")
+        return "\(severity): \(location) — \(message)"
     }
 }

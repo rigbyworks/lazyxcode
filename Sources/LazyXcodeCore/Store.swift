@@ -44,6 +44,32 @@ public enum Store {
         guard !result.isEmpty else { throw AppError("Invalid path component") }
         return result
     }
+    /// Runs `body` while holding an exclusive lock on `url`, a file kept only for locking because atomic writes
+    /// replace the files they protect. The kernel drops the lock if the process exits.
+    public static func withLock<T>(_ url: URL, _ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw AppError("Could not lock \(url.path): \(String(cString: strerror(errno)))") }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else {
+                throw AppError("Could not lock \(url.path): \(String(cString: strerror(errno)))")
+            }
+        }
+        return try body()
+    }
+    /// Whether the process that saved an activity is still running. A process that started after the activity
+    /// reuses the number of one that has exited.
+    static func isRunning(_ pid: Int32, startedBy date: Date) -> Bool {
+        guard pid > 0 else { return false }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return false }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+            <= date.addingTimeInterval(1)
+    }
     public static func contains(_ url: URL, in root: URL) -> Bool {
         url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(
             root.resolvingSymlinksInPath().standardizedFileURL.path + "/")
@@ -118,17 +144,7 @@ public struct DevicePins: Sendable {
     /// Locks a separate file, since the atomic write replaces the pins file and its inode.
     /// The kernel drops the lock if the process exits.
     private func withLock<T>(_ body: () throws -> T) throws -> T {
-        let lock = url.deletingPathExtension().appendingPathExtension("lock")
-        try FileManager.default.createDirectory(at: lock.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw AppError("Could not lock \(lock.path): \(String(cString: strerror(errno)))") }
-        defer { close(fd) }
-        while flock(fd, LOCK_EX) != 0 {
-            guard errno == EINTR else {
-                throw AppError("Could not lock \(lock.path): \(String(cString: strerror(errno)))")
-            }
-        }
-        return try body()
+        try Store.withLock(url.deletingPathExtension().appendingPathExtension("lock"), body)
     }
     /// Moves pinned devices above the rest, keeping the order within each group. Pins for devices that are
     /// missing from the list, such as an unplugged iPhone, are ignored.
@@ -183,22 +199,48 @@ public struct ProjectStore: Sendable {
         return url
     }
     public func logURL(id: String) -> URL { state.appendingPathComponent("logs/\(id).log") }
+    private var historyURL: URL { state.appendingPathComponent("builds.json") }
+    private var historyLock: URL { state.appendingPathComponent("builds.lock") }
+    /// Loads the history, marking activities whose lazyxcode process has exited as cancelled. Activities that
+    /// another running lazyxcode process owns, such as a command-line build, are left as they are.
     public func load() throws -> [BuildRecord] {
-        let url = state.appendingPathComponent("builds.json")
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        var records = try Store.read(History.self, from: url).builds
-        for index in records.indices where records[index].phase.active {
-            records[index].phase = .cancelled
-            records[index].finishedAt = Date()
-            records[index].error = "lazyxcode exited before the activity completed"
+        guard FileManager.default.fileExists(atPath: historyURL.path) else { return [] }
+        return try Store.withLock(historyLock) {
+            try write(Store.read(History.self, from: historyURL).builds.map(Self.endingIfOrphaned))
         }
-        try save(records)
-        return records
     }
+    /// Replaces the whole history.
     public func save(_ records: [BuildRecord]) throws {
+        try Store.withLock(historyLock) { _ = try write(records) }
+    }
+    /// Saves the activities in `owned` from `records` and keeps every other activity as it is on disk, so
+    /// lazyxcode processes sharing a project don't drop each other's activities. Returns the saved history.
+    @discardableResult
+    public func save(_ records: [BuildRecord], owned: Set<String>) throws -> [BuildRecord] {
+        try Store.withLock(historyLock) {
+            var saved: [BuildRecord]? = []
+            if FileManager.default.fileExists(atPath: historyURL.path) {
+                saved = try? Store.read(History.self, from: historyURL).builds
+            }
+            // An unreadable file would otherwise lose every other activity. Keep the ones this process knows.
+            let others = (saved ?? records).filter { !owned.contains($0.id) }.map(Self.endingIfOrphaned)
+            return try write(records.filter { owned.contains($0.id) } + others)
+        }
+    }
+    /// Marks an active activity cancelled when the lazyxcode process running it has exited.
+    private static func endingIfOrphaned(_ record: BuildRecord) -> BuildRecord {
+        guard record.phase.active else { return record }
+        if let pid = record.processID, Store.isRunning(pid, startedBy: record.startedAt) { return record }
+        var record = record
+        record.phase = .cancelled
+        record.finishedAt = Date()
+        record.error = "lazyxcode exited before the activity completed"
+        return record
+    }
+    private func write(_ records: [BuildRecord]) throws -> [BuildRecord] {
         let sorted = records.sorted { $0.startedAt > $1.startedAt }
         let kept = sorted.enumerated().filter { $0.offset < 100 || $0.element.phase.active }.map(\.element)
-        try Store.write(History(builds: kept), to: state.appendingPathComponent("builds.json"))
+        try Store.write(History(builds: kept), to: historyURL)
         for record in sorted where !kept.contains(where: { $0.id == record.id }) {
             let log = URL(fileURLWithPath: record.logPath)
             if Store.contains(log, in: state.appendingPathComponent("logs")) {
@@ -208,6 +250,7 @@ public struct ProjectStore: Sendable {
                 try? FileManager.default.removeItem(at: state.appendingPathComponent("results/\(record.id)"))
             }
         }
+        return kept
     }
     public func logPage(_ record: BuildRecord, end: UInt64? = nil, size: Int = 64 * 1024) throws -> (
         text: String, start: UInt64, end: UInt64

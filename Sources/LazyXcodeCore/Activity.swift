@@ -1,0 +1,396 @@
+import Foundation
+
+/// A build, run, or test that something outside the TUI asked for: the command line, and later the control socket
+/// or the MCP server. Nil choices fall back to the ones saved for the project.
+public struct ActivityRequest: Codable, Hashable, Sendable {
+    public var operation: Operation
+    public var scheme: String?
+    /// A destination UDID or name. A name matches `Destination.label`, such as `iPhone 16 (18.4)`, or the name alone.
+    public var destination: String?
+    /// Test identifiers for `-only-testing`, such as `AppTests/LoginTests/testSignIn()`. Tests only.
+    public var only: [String]
+    public init(operation: Operation, scheme: String? = nil, destination: String? = nil, only: [String] = []) {
+        self.operation = operation
+        self.scheme = scheme
+        self.destination = destination
+        self.only = only
+    }
+}
+
+/// Everything needed to start an activity, after saved choices and names are resolved.
+public struct ActivityPlan: Sendable {
+    public var container: Container
+    public var scheme: String
+    public var destination: Destination
+    public var operation: Operation
+    public var targets: [String]
+    public var scope: String
+    public var coverage: Bool
+}
+
+/// A request that can't start as given. The command line exits with status 2.
+public struct ActivityUsageError: LocalizedError, Sendable {
+    public var message: String
+    /// Choices to offer instead, when the problem is a missing or unknown scheme or destination.
+    public var schemes: [String] = []
+    public var destinations: [Destination] = []
+    public init(_ message: String, schemes: [String] = [], destinations: [Destination] = []) {
+        self.message = message
+        self.schemes = schemes
+        self.destinations = destinations
+    }
+    public var errorDescription: String? {
+        var text = message
+        if !schemes.isEmpty { text += "\n\nSchemes:\n" + schemes.map { "  " + $0 }.joined(separator: "\n") }
+        if !destinations.isEmpty {
+            let width = destinations.map(\.label.count).max() ?? 0
+            text +=
+                "\n\nAvailable destinations:\n"
+                + destinations.map {
+                    "  " + $0.label.padding(toLength: width, withPad: " ", startingAt: 0) + "  "
+                        + $0.kindLabel.padding(toLength: 9, withPad: " ", startingAt: 0) + "  " + $0.id
+                }.joined(separator: "\n")
+        }
+        return text
+    }
+}
+
+/// Turns a request into a plan, using the choices saved for the project the way the TUI does. It reads
+/// preferences but never changes them.
+public struct ActivityResolver: Sendable {
+    public var client: XcodeClient
+    public var preferences: Preferences
+    public var stateRoot: URL
+    public var cacheRoot: URL
+    public init(
+        client: XcodeClient = XcodeClient(), preferences: Preferences, stateRoot: URL = Store.stateRoot,
+        cacheRoot: URL = Store.cacheRoot
+    ) {
+        self.client = client
+        self.preferences = preferences
+        self.stateRoot = stateRoot
+        self.cacheRoot = cacheRoot
+    }
+
+    /// The project the TUI opens in `directory`: the one chosen there before, or else the first workspace or project.
+    public func container(in directory: URL) throws -> Container {
+        let containers = try Container.discover(in: directory)
+        guard let first = containers.first else {
+            throw ActivityUsageError("No .xcworkspace or .xcodeproj in the current directory.")
+        }
+        let key = URL(fileURLWithPath: first.path).deletingLastPathComponent().path
+        return containers.first { $0.path == preferences.containers[key] } ?? first
+    }
+
+    public func plan(_ request: ActivityRequest, container: Container) async throws -> ActivityPlan {
+        guard request.operation != .discoverTests else { throw ActivityUsageError("Unsupported operation.") }
+        guard request.only.isEmpty || request.operation == .test else {
+            throw ActivityUsageError("--only applies to lazyxcode test.")
+        }
+        let cache = DiscoveryCache(
+            store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot))
+        let scheme = try await scheme(request.scheme, container: container, cache: cache)
+        let destination = try await destination(request.destination, scheme: scheme, container: container, cache: cache)
+        return ActivityPlan(
+            container: container, scheme: scheme, destination: destination, operation: request.operation,
+            targets: request.only, scope: request.only.isEmpty ? "All tests" : "Selected tests",
+            coverage: preferences.coverageDisabled[container.path] != true)
+    }
+
+    private func scheme(_ requested: String?, container: Container, cache: DiscoveryCache) async throws -> String {
+        // The TUI checked the saved scheme when it was chosen. Xcode reports one deleted since as a build failure.
+        if requested == nil, let saved = preferences.schemes[container.path], !saved.isEmpty { return saved }
+        var schemes = cache.schemes() ?? []
+        if let requested, schemes.contains(requested) { return requested }
+        // Like the TUI, a project with one scheme needs no choice.
+        if requested != nil || schemes.count != 1 {
+            schemes = try await client.schemes(container)
+            cache.saveSchemes(schemes)
+        }
+        if let requested {
+            if schemes.contains(requested) { return requested }
+            throw ActivityUsageError("\(container.name) has no scheme named “\(requested)”.", schemes: schemes)
+        }
+        if schemes.count == 1 { return schemes[0] }
+        throw ActivityUsageError(
+            schemes.isEmpty
+                ? "\(container.name) has no shared schemes. Share a scheme in Xcode."
+                : "No scheme is saved for \(container.name). Pass --scheme, or choose one in lazyxcode.",
+            schemes: schemes)
+    }
+
+    private func destination(
+        _ requested: String?, scheme: String, container: Container, cache: DiscoveryCache
+    ) async throws -> Destination {
+        let saved = preferences.simulators[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
+        let wanted = requested ?? saved
+        // For a UDID, such as a saved choice, the TUI's last list for this scheme avoids a slow query to Xcode.
+        // A simulator deleted since then is caught here. A physical device may have been unplugged, so Xcode
+        // checks those. A name always asks Xcode, since a newer OS may have been installed since.
+        if let wanted, let match = Self.match(wanted, in: cache.destinations(scheme: scheme) ?? []),
+            match.id.caseInsensitiveCompare(wanted.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        {
+            if match.isMac { return match }
+            if match.isSimulator, (try? await client.availableSimulators().contains(match.id)) == true { return match }
+        }
+        let available: [Destination]
+        do {
+            available = try await client.destinations(container, scheme: scheme)
+            if !available.isEmpty { cache.saveDestinations(available, scheme: scheme) }
+        } catch {
+            guard wanted == nil else { throw error }
+            throw ActivityUsageError(
+                "No destination is saved for \(scheme), and Xcode could not list destinations: "
+                    + error.localizedDescription)
+        }
+        if let wanted, let match = Self.match(wanted, in: available) { return match }
+        let message =
+            requested != nil
+            ? "No available destination matches “\(requested!)” for \(scheme)."
+            : saved != nil
+                ? "The destination saved for \(scheme) is no longer available. Pass --destination, or choose one in lazyxcode."
+                : "No destination is saved for \(scheme). Pass --destination with a UDID or name, or choose one in lazyxcode."
+        throw ActivityUsageError(
+            available.isEmpty
+                ? message + " Xcode lists no destinations. Install a simulator runtime or connect a device." : message,
+            destinations: available)
+    }
+
+    /// Matches a UDID, then a label such as `iPhone 16 (18.4)`, then a name. A name shared by several OS versions
+    /// picks the newest.
+    public static func match(_ value: String, in destinations: [Destination]) -> Destination? {
+        let value = value.trimmingCharacters(in: .whitespaces)
+        func same(_ text: String) -> Bool { text.caseInsensitiveCompare(value) == .orderedSame }
+        if let destination = destinations.first(where: { same($0.id) }) { return destination }
+        if let destination = destinations.first(where: { same($0.label) }) { return destination }
+        return destinations.filter { same($0.name) }.max {
+            $0.os.compare($1.os, options: .numeric) == .orderedAscending
+        }
+    }
+}
+
+/// The outcome of an activity, for scripts and agents. The command line prints it as concise text or JSON.
+public struct ActivityReport: Codable, Sendable {
+    public struct Target: Codable, Sendable {
+        public var id: String
+        public var name: String
+        public var os: String
+        public var platform: String
+    }
+    public struct TestCounts: Codable, Sendable {
+        public var passed = 0
+        public var failed = 0
+        public var skipped = 0
+        public var total = 0
+    }
+    public struct FailedTest: Codable, Sendable {
+        public var identifier: String
+        public var name: String
+        public var failures: [Diagnostic]
+    }
+
+    public var id: String
+    public var operation: Operation
+    /// The activity's final phase, such as `succeeded`, `build_failed`, `test_failed`, `run_failed`, or `cancelled`.
+    public var status: Phase
+    public var exitCode: Int32
+    public var project: String
+    public var scheme: String
+    public var destination: Target
+    public var startedAt: Date
+    public var durationSeconds: Double
+    public var error: String?
+    public var steps: [StepTiming]
+    public var diagnostics: [Diagnostic]
+    public var tests: TestCounts?
+    public var failedTests: [FailedTest]
+    public var logPath: String
+    public var resultBundlePath: String?
+    public var appPath: String?
+    /// For a run, whether the app started. Stopping a running app is how a run normally ends.
+    public var appLaunched: Bool?
+
+    public init(record: BuildRecord, summary: BuildOutput, tests: [TestCase]? = nil, appLaunched: Bool = false) {
+        id = record.id
+        operation = record.operation ?? .build
+        status = record.phase
+        project = record.container.path
+        scheme = record.scheme
+        destination = Target(
+            id: record.simulator.id, name: record.simulator.name, os: record.simulator.os,
+            platform: record.simulator.platform)
+        startedAt = record.startedAt
+        durationSeconds = ((record.finishedAt ?? Date()).timeIntervalSince(record.startedAt) * 10).rounded() / 10
+        steps = summary.stepTimings().map { StepTiming(name: $0.name, seconds: ($0.seconds * 1000).rounded() / 1000) }
+        diagnostics = summary.diagnostics
+        if let tests {
+            var counts = TestCounts(total: tests.count)
+            for test in tests {
+                if test.failed {
+                    counts.failed += 1
+                } else if test.result.localizedCaseInsensitiveContains("skip") {
+                    counts.skipped += 1
+                } else {
+                    counts.passed += 1
+                }
+            }
+            self.tests = counts
+        }
+        failedTests = (tests ?? []).filter(\.failed).map {
+            FailedTest(identifier: $0.identifier, name: $0.name, failures: $0.failures)
+        }
+        logPath = record.logPath
+        resultBundlePath = record.resultBundlePath.flatMap {
+            FileManager.default.fileExists(atPath: $0) ? $0 : nil
+        }
+        appPath = record.product?.appPath
+        if operation == .run { self.appLaunched = appLaunched }
+        error = Self.shorten(
+            record.error,
+            explained: !failedTests.isEmpty || diagnostics.contains { $0.file != nil && $0.severity != "warning" })
+        exitCode =
+            switch record.phase {
+            case .succeeded: 0
+            case .cancelled: appLaunched ? 0 : 130
+            default: 1
+            }
+    }
+
+    /// Command failures carry up to 16 KB of xcodebuild output. When errors in source files or failed tests already
+    /// explain a failure, keep only a first line that says more than which command failed. Otherwise keep the last
+    /// lines too, since a generic error such as a failed script phase leaves the cause in the output.
+    static func shorten(_ error: String?, explained: Bool) -> String? {
+        guard let error else { return nil }
+        let lines = error.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = lines.first else { return nil }
+        if explained {
+            return first.range(of: #"^\S+ exited -?\d+:$"#, options: .regularExpression) == nil ? first : nil
+        }
+        guard lines.count > 1 else { return first }
+        let tail = lines.dropFirst().suffix(20)
+        return ([first] + (tail.count < lines.count - 1 ? ["…"] : []) + tail).joined(separator: "\n")
+    }
+
+    public var json: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return String(decoding: (try? encoder.encode(self)) ?? Data("{}".utf8), as: UTF8.self)
+    }
+
+    /// Build phase rows with timings, then diagnostics as `path:line:col: severity: message`.
+    public static func buildText(steps: [StepTiming], diagnostics: [Diagnostic]) -> String {
+        var lines = steps.map {
+            "✓ " + $0.name.padding(toLength: 23, withPad: " ", startingAt: 0) + " " + BuildOutput.duration($0.seconds)
+        }
+        if !diagnostics.isEmpty {
+            if !lines.isEmpty { lines.append("") }
+            lines += diagnostics.map(\.compilerStyle)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The concise text the command line prints. A run prints the build part when the app launches, so it can
+    /// leave it out here.
+    public func conciseText(includeBuild: Bool = true) -> String {
+        var sections: [String] = []
+        if includeBuild {
+            let build = Self.buildText(steps: steps, diagnostics: diagnostics)
+            if !build.isEmpty { sections.append(build) }
+        }
+        if !failedTests.isEmpty {
+            sections.append(
+                (["Failed tests (\(failedTests.count)):"]
+                    + failedTests.flatMap { test in
+                        ["✗ " + (test.identifier.isEmpty ? test.name : test.identifier)]
+                            + test.failures.map { "    " + $0.compilerStyle }
+                    }).joined(separator: "\n"))
+        }
+        var outcome = [headline]
+        if let error, status != .succeeded, status != .cancelled || !(appLaunched ?? false) { outcome.append(error) }
+        outcome.append("Log: \(logPath)")
+        if let resultBundlePath { outcome.append("Result: \(resultBundlePath)") }
+        if let appPath { outcome.append("App: \(appPath)") }
+        sections.append(outcome.joined(separator: "\n"))
+        return sections.joined(separator: "\n\n")
+    }
+
+    private var headline: String {
+        let noun = operation == .test ? "Tests" : operation == .run ? "Run" : "Build"
+        let time = BuildOutput.duration(durationSeconds)
+        let counts =
+            tests.map { counts in
+                ": \(counts.passed) passed, \(counts.failed) failed"
+                    + (counts.skipped > 0 ? ", \(counts.skipped) skipped" : "")
+            } ?? ""
+        switch status {
+        case .succeeded: return "\(noun) succeeded in \(time)\(counts)"
+        case .buildFailed: return "Build failed in \(time)"
+        case .testFailed: return "Tests failed in \(time)\(counts)"
+        case .runFailed: return "Run failed in \(time)"
+        case .cancelled: return appLaunched == true ? "App stopped after \(time)" : "\(noun) cancelled after \(time)"
+        default: return "\(noun) \(status.rawValue) after \(time)"
+        }
+    }
+}
+
+/// Runs a plan to completion through a `BuildManager`, so the activity shares the project's DerivedData and
+/// Activity history with the TUI.
+@MainActor
+public struct ActivityRunner {
+    public let manager: BuildManager
+    public init(manager: BuildManager) { self.manager = manager }
+
+    /// Cancelling the calling task stops the activity. A run's app is quit when the run ends.
+    ///
+    /// - Parameters:
+    ///   - console: Receives a run's app console output as it arrives.
+    ///   - includeProduct: Also find the built app's path after a build. This asks Xcode for build settings.
+    ///   - onLaunch: Called with the build summary when a run's app starts.
+    public func perform(
+        _ plan: ActivityPlan, console: (@Sendable (Data) -> Void)? = nil, includeProduct: Bool = false,
+        onLaunch: (@MainActor (BuildOutput) -> Void)? = nil
+    ) async throws -> ActivityReport {
+        var launched = false
+        var log: ActivityLog?
+        let id = try await manager.start(
+            container: plan.container, scheme: plan.scheme, destination: plan.destination,
+            operation: plan.operation, targets: plan.targets, scope: plan.scope, coverage: plan.coverage,
+            console: console,
+            onPhase: { record in
+                guard record.phase == .running, !launched else { return }
+                launched = true
+                onLaunch?(log?.summary() ?? BuildOutput())
+            })
+        log = manager.log(id)
+        let manager = manager
+        await withTaskCancellationHandler {
+            await manager.wait(id)
+        } onCancel: {
+            Task { @MainActor in manager.cancel(id) }
+        }
+        guard var record = manager.records.first(where: { $0.id == id }) else {
+            throw AppError("The activity is missing from the history")
+        }
+        let client = manager.client
+        // These steps run after Ctrl-C too, so they must not inherit the caller's cancellation.
+        if plan.operation == .run, launched, let product = record.product {
+            await Task { try? await client.terminate(product, on: plan.destination) }.value
+        }
+        if plan.operation == .build, includeProduct, record.phase == .succeeded, !Task.isCancelled,
+            let product = try? await client.product(record)
+        {
+            manager.recordProduct(product, for: id)
+            record.product = product
+        }
+        var tests: [TestCase]?
+        if plan.operation == .test, record.phase != .cancelled, let path = record.resultBundlePath,
+            FileManager.default.fileExists(atPath: path)
+        {
+            tests = try? await Task { try await client.testResults(path) }.value
+        }
+        return ActivityReport(
+            record: record, summary: log?.summary() ?? BuildOutput(), tests: tests, appLaunched: launched)
+    }
+}

@@ -101,6 +101,10 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var error: String? = nil
     public var derivedDataKey: String
     public var logPath: String
+    /// The lazyxcode process running the activity, so other processes can tell it apart from one that crashed.
+    public var processID: Int32? = ProcessInfo.processInfo.processIdentifier
+    /// The app that a run installed, or that a command-line build reported.
+    public var product: Product? = nil
     public init(
         id: String = UUID().uuidString, container: Container, scheme: String,
         destination: Destination, operation: Operation, derivedData: String, logPath: String
@@ -125,10 +129,19 @@ public struct TestCase: Identifiable, Hashable, Sendable {
     public var name: String
     public var result: String
     public var duration: String
-    public var failed: Bool { result.localizedCaseInsensitiveContains("fail") }
+    /// Assertion failures from the result bundle, with their source locations when Xcode recorded them.
+    public var failures: [Diagnostic] = []
+    /// An expected failure, from `XCTExpectFailure` or `withKnownIssue`, isn't a failure.
+    public var failed: Bool {
+        result.localizedCaseInsensitiveContains("fail") && !result.localizedCaseInsensitiveContains("expected")
+    }
 }
 
-public struct Product: Sendable {
+public struct Product: Codable, Hashable, Sendable {
     public var appPath: String
     public var bundleID: String
+    public init(appPath: String, bundleID: String) {
+        self.appPath = appPath
+        self.bundleID = bundleID
+    }
 }

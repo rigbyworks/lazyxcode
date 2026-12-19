@@ -10,6 +10,9 @@ public final class BuildManager {
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var logs: [String: ActivityLog] = [:]
     @ObservationIgnored private var leases: [String: SlotLease] = [:]
+    @ObservationIgnored private var phaseObservers: [String: @MainActor (BuildRecord) -> Void] = [:]
+    /// Activities this process started. Saving the history keeps other processes' activities as they are on disk.
+    @ObservationIgnored private var owned: Set<String> = []
     public init(store: ProjectStore, client: XcodeClient = XcodeClient()) throws {
         self.store = store
         self.client = client
@@ -17,13 +20,23 @@ public final class BuildManager {
     }
     public var active: Bool { !tasks.isEmpty }
     public func log(_ id: String) -> ActivityLog? { logs[id] }
+    /// Returns when the activity has finished, or at once if it isn't running in this process.
+    public func wait(_ id: String) async { await tasks[id]?.value }
+    /// Starts an activity and returns its ID.
+    ///
+    /// - Parameters:
+    ///   - console: Receives the app's console output during a run, as it arrives. A Mac app then runs attached
+    ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
+    ///   - onPhase: Called after each phase change of this activity, including the last.
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
-        targets: [String] = [], scope: String = "All tests", coverage: Bool = true
+        targets: [String] = [], scope: String = "All tests", coverage: Bool = true,
+        console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
+        // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
-            $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active
+            $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
         }) {
             guard existing.phase == .running, let task = tasks[existing.id] else {
                 throw AppError("An activity is already using this scheme and destination")
@@ -51,21 +64,24 @@ public final class BuildManager {
                 }
             }
             log = try ActivityLog(url: store.logURL(id: id))
-            try store.save([record] + records)
+            owned.insert(id)
+            records = try store.save([record] + records, owned: owned)
         } catch {
+            owned.remove(id)
             lease.release()
             throw error
         }
-        records.insert(record, at: 0)
         logs[id] = log
         leases[id] = lease
-        tasks[id] = Task { await self.execute(record, log: log) }
+        phaseObservers[id] = onPhase
+        tasks[id] = Task { await self.execute(record, log: log, console: console) }
         return id
     }
-    private func execute(_ record: BuildRecord, log: ActivityLog) async {
+    private func execute(_ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?) async {
         defer {
             tasks[record.id] = nil
             logs[record.id] = nil
+            phaseObservers[record.id] = nil
             leases.removeValue(forKey: record.id)?.release()
             trimHistory()
         }
@@ -79,6 +95,7 @@ public final class BuildManager {
             try await client.build(record, log: log)
             if record.operation == .run {
                 let product = try await client.product(record)
+                recordProduct(product, for: record.id)
                 setPhase(record.id, .booting)
                 try await client.boot(record.simulator)
                 setPhase(record.id, .installing)
@@ -86,7 +103,7 @@ public final class BuildManager {
                 setPhase(record.id, .launching)
                 try Task.checkCancellation()
                 setPhase(record.id, .running)
-                try await client.launch(product, on: record.simulator, log: log)
+                try await client.launch(product, on: record.simulator, log: log, console: console)
             }
             try Task.checkCancellation()
             setPhase(record.id, .succeeded)
@@ -113,7 +130,20 @@ public final class BuildManager {
         }
         let line = "\n[lazyxcode \(Date().formatted(.iso8601))] \(phase.rawValue)\(error.map { ": " + $0 } ?? "")\n"
         logs[id]?.append(Data(line.utf8))
-        do { try store.save(records) } catch { lastError = "Could not save history: \(error.localizedDescription)" }
+        let record = records[index]
+        persist()
+        phaseObservers[id]?(record)
+    }
+    /// Records the app an activity built, saved with the activity's next phase change.
+    public func recordProduct(_ product: Product, for id: String) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        records[index].product = product
+        if !records[index].phase.active { persist() }
+    }
+    private func persist() {
+        do { records = try store.save(records, owned: owned) } catch {
+            lastError = "Could not save history: \(error.localizedDescription)"
+        }
     }
     private func trimHistory() {
         records = records.enumerated().filter { $0.offset < 100 || $0.element.phase.active }.map(\.element)

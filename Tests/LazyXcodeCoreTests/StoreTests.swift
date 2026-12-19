@@ -40,6 +40,7 @@ struct TemporaryProject {
     defer { fixture.remove() }
     var record = fixture.record()
     record.phase = .running
+    record.processID = nil  // Saved before lazyxcode recorded which process ran an activity.
     try fixture.store.save([record])
     let history = fixture.store.state.appendingPathComponent("builds.json")
     var data = try String(contentsOf: history, encoding: .utf8)

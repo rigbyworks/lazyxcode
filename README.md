@@ -62,6 +62,25 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
 5. Press `:` to search every available action.
 
+### Build, run, and test from a shell
+
+`lazyxcode build`, `lazyxcode run`, and `lazyxcode test` work without the TUI, so scripts and coding agents can check their changes the way you do. They use the scheme and destination saved for the project in the current directory, the same DerivedData, so a build after one in lazyxcode is incremental, and the same concise output. Each one is added to the project's Activity history, which lazyxcode shows the next time it opens the project.
+
+```sh
+lazyxcode build                                   # saved scheme and destination
+lazyxcode run                                     # streams app output until the app exits or you press Ctrl-C
+lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
+lazyxcode build --scheme App --destination "iPhone 16"
+lazyxcode test --json                             # one JSON document for tools
+```
+
+- `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
+- The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
+- `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
+- When `run` ends, lazyxcode quits the app. Stopping a running app with Ctrl-C or SIGTERM counts as success.
+- The exit status is 0 on success, 1 when the build, tests, or run fail, 2 for a usage error, and 130 when interrupted before the app starts.
+- If no destination is saved and none is given, the command lists the available destinations and exits with status 2. Choose one with `--destination`, or once in lazyxcode.
+
 ### Simulators and devices
 
 Press `d` to open the Devices window. It lists every simulator and physical device Xcode knows about.
