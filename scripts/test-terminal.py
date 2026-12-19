@@ -286,6 +286,7 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
             except AssertionError as error:
                 output, errors = stop(child)
                 raise AssertionError(f"{error}\nCommand output: {output!r}\nCommand errors: {errors!r}") from None
+        print("Checking agent commands in the open window", flush=True)
         # Narrow layouts show one pane at a time.
         send(b"2", b"No activities yet")
         build = command("build")
@@ -295,13 +296,16 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         assert build.returncode == 130, f"build exited {build.returncode}: {output!r} {errors!r}"
         assert output.startswith(b"Building SmokeAlt on ") and b"Build cancelled after" in output, output
         wait_for(b"STOP [cli] Build")
-        test = command("test", "--json")
-        wait_for_row(b"[cli] Test", test)
-        test.send_signal(signal.SIGINT)
-        output, errors = finish(test, "lazyxcode test to stop after Ctrl-C")
-        assert test.returncode == 130, f"test exited {test.returncode}: {output!r} {errors!r}"
+        print("PASS: x in the window cancels lazyxcode build", flush=True)
+        # A build rather than a test, which would boot a simulator that may outlive a failed check.
+        interrupted = command("build", "--json")
+        wait_until(lambda: screen.text().count("[cli] Build") == 2, "a second [cli] Build row", timeout=60)
+        interrupted.send_signal(signal.SIGINT)
+        output, errors = finish(interrupted, "lazyxcode build to stop after Ctrl-C")
+        assert interrupted.returncode == 130, f"build exited {interrupted.returncode}: {output!r} {errors!r}"
         assert json.loads(output)["status"] == "cancelled", output
-        wait_for(b"STOP [cli] Test")
+        wait_until(lambda: screen.text().count("STOP [cli] Build") == 2, "both builds stopped", timeout=30)
+        print("PASS: Ctrl-C in lazyxcode build cancels it in the window", flush=True)
         standalone = command("build", "--standalone", "--scheme", "Missing")
         output, errors = finish(standalone, "lazyxcode build --standalone")
         assert standalone.returncode == 2 and b"no scheme named" in errors, errors
@@ -414,6 +418,11 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        # Anything the window started, such as xcodebuild, must not outlive it and keep CI waiting.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         os.close(master)
         os.close(slave)
         if simulator_name:
