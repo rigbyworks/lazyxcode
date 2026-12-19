@@ -49,7 +49,7 @@ public struct ActivityHistory: Sendable {
         var record = record
         let summary = (try? summary(of: record)) ?? BuildOutput()
         var tests: [TestCase]?
-        if record.operation == .test, !record.phase.active, record.phase != .cancelled,
+        if record.operation == .test, record.phase == .testFailed || record.phase == .succeeded,
             let path = record.resultBundlePath, FileManager.default.fileExists(atPath: path)
         {
             tests = try? await client.testResults(path)

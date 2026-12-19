@@ -77,6 +77,7 @@ lazyxcode test --json                             # one JSON document for tools
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
 - `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
+- When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.
 - When `run` ends, lazyxcode quits the app. Stopping a running app with Ctrl-C or SIGTERM counts as success.
 - The exit status is 0 on success, 1 when the build, tests, or run fail, 2 for a usage error, and 130 when interrupted before the app starts.
 - If no destination is saved and none is given, the command lists the available destinations and exits with status 2. Choose one with `--destination`, or once in lazyxcode.

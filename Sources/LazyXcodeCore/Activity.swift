@@ -467,7 +467,8 @@ public struct ActivityRunner {
             record.product = product
         }
         var tests: [TestCase]?
-        if plan.operation == .test, record.phase != .cancelled, let path = record.resultBundlePath,
+        if plan.operation == .test, record.phase == .testFailed || record.phase == .succeeded,
+            let path = record.resultBundlePath,
             FileManager.default.fileExists(atPath: path)
         {
             tests = try? await Task { try await client.testResults(path) }.value

@@ -111,10 +111,13 @@ public final class BuildManager {
             setPhase(record.id, .succeeded)
         } catch {
             let current = records.first { $0.id == record.id }?.phase
+            // `xcodebuild test` builds first, so a test activity can fail to build before any test runs.
             let phase: Phase =
                 Task.isCancelled || error is CancellationError
                 ? .cancelled
-                : current == .testing ? .testFailed : current == .building ? .buildFailed : .runFailed
+                : current == .testing
+                    ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
+                    : current == .building ? .buildFailed : .runFailed
             setPhase(record.id, phase, error: phase == .cancelled ? "Cancelled" : error.localizedDescription)
         }
         log.finish()
