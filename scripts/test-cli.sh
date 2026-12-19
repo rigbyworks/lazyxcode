@@ -13,7 +13,29 @@ cd "$work_dir"
 "$executable" test --help | grep -q -- '--only <test>'
 "$executable" --help | grep -q 'lazyxcode last'
 "$executable" logs --help | grep -q -- '--follow'
+"$executable" --help | grep -q 'lazyxcode mcp'
+"$executable" destinations --help | grep -q -- '--scheme <name>'
+"$executable" mcp --help | grep -q 'claude mcp add lazyxcode'
 export XDG_CACHE_HOME="$work_dir/cache" XDG_STATE_HOME="$work_dir/state"
+# Only protocol messages on stdout, one JSON-RPC response per request.
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"schemes"}}' |
+    "$executable" mcp > mcp.jsonl 2> mcp-errors.txt
+test "$(wc -l < mcp.jsonl | tr -d ' ')" = 3
+python3 - mcp.jsonl <<'PYTHON'
+import json, sys
+messages = [json.loads(line) for line in open(sys.argv[1])]
+assert [message["id"] for message in messages] == [1, 2, 3], messages
+assert messages[0]["result"]["serverInfo"]["name"] == "lazyxcode"
+names = [tool["name"] for tool in messages[1]["result"]["tools"]]
+assert names == ["build", "run", "test", "last", "activities", "schemes", "destinations"], names
+assert messages[2]["result"]["isError"] is True
+assert messages[2]["result"]["structuredContent"]["status"] == "usage_error"
+PYTHON
+grep -q 'no .xcworkspace or .xcodeproj' mcp-errors.txt
 "$executable" cache status | grep -q 'DerivedData in'
 "$executable" cache prune | grep -q 'Nothing to remove'
 "$executable" cache clear --all | grep -q 'No DerivedData to clear'

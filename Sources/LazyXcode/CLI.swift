@@ -11,6 +11,9 @@ enum CLI {
                lazyxcode last [--kind build|run|test] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow]
+               lazyxcode schemes [--json]
+               lazyxcode destinations [--scheme <name>] [--json]
+               lazyxcode mcp [--directory <path>]
                lazyxcode cache [status | prune | clear [--all]]
 
         Run from a directory containing an Xcode project or workspace.
@@ -25,6 +28,10 @@ enum CLI {
           last        Show the latest build, run, or test result. See lazyxcode last --help.
           activities  List recent builds, runs, and tests with their IDs.
           logs        Print or follow the app's console output. See lazyxcode logs --help.
+          schemes     List the project's schemes.
+          destinations
+                      List the destinations Xcode offers for a scheme, with their UDIDs.
+          mcp         Serve build, run, test, and results to coding agents over MCP. See lazyxcode mcp --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
 
         Keys: b build, r run, t tests, m cloud, : actions, ? help, q quit.
@@ -55,6 +62,18 @@ enum EntryPoint {
                 await HistoryCommand.run(
                     name, Array(arguments.dropFirst()),
                     directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
+        }
+        if let name = arguments.first.flatMap(DiscoveryCommand.Name.init(rawValue:)) {
+            exit(
+                await DiscoveryCommand.run(
+                    name, Array(arguments.dropFirst()),
+                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
+        }
+        if arguments.first == "mcp" {
+            exit(
+                await MCPCommand.run(
+                    Array(arguments.dropFirst()),
+                    currentDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
         }
         if let name = arguments.first, let operation = ActivityCommand.operations[name] {
             let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
