@@ -185,6 +185,22 @@ For other agents, add it to the MCP configuration. Use `--directory` when the ag
 - The server runs one `build`, `run`, or `test` at a time. A second call waits until the first finishes.
 - A failed build or test, or a usage error, sets `isError` on the result. The JSON says what went wrong.
 
+### Code completion in your editor
+
+Editors that use [sourcekit-lsp](https://github.com/swiftlang/sourcekit-lsp), such as Neovim, Helix, Zed, and VS Code, can get completion, go to definition, and diagnostics for the scheme and destination selected in lazyxcode, including imports from Swift packages and the project's other targets. To set it up, run this from your app's directory, or choose **Set up editor completion** from the `:` menu:
+
+```sh
+lazyxcode lsp setup
+```
+
+This writes `buildServer.json` in that directory, and sourcekit-lsp then starts `lazyxcode bsp` as its build server. lazyxcode writes the file only when you ask. Restart the language server, or reopen the editor, for it to take effect.
+
+- `buildServer.json` holds this Mac's path to lazyxcode, so add it to `.gitignore`.
+- The arguments come from lazyxcode's builds. Until the selected scheme has been built for the selected destination's platform, the editor shows "lazyxcode: build needed for completion". Build in lazyxcode, or run `lazyxcode build`.
+- The editor follows each build and each change of scheme or destination, with no new setup. Simulators of one platform share a build's arguments.
+- A file added to the project gets arguments after the next build.
+- `lazyxcode lsp setup` won't replace a `buildServer.json` that starts another build server, such as xcode-build-server, unless you pass `--force`.
+
 ### Simulators and devices
 
 Press `d` to open the Devices window. It lists every simulator and physical device Xcode knows about.
