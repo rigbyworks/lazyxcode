@@ -21,6 +21,19 @@ actor FakeXcode: CommandRunning {
     var launchDelay: Duration = .zero
     /// The running app's console, for printing more output while it runs.
     var appConsole: (@Sendable (Data) -> Void)?
+    /// `log stream` processes running now, and the output of the latest one, for logging more while it runs.
+    var logStreamsRunning = 0
+    var logStream: (@Sendable (Data) -> Void)?
+    /// What `log stream` prints when it starts: its banner, a stray stderr line, and two of the app's messages.
+    static let unifiedLog = """
+        Filtering the log data using "process == "App""
+        getpwuid_r did not find a match for uid 501
+        {"eventType":"logEvent","messageType":"Debug","timestamp":"2026-12-19 02:01:16.630645-0600","subsystem":"com.example.app","category":"network","eventMessage":"Request started","processID":42}
+        {"eventType":"activityCreateEvent","messageType":"","timestamp":"2026-12-19 02:01:16.700000-0600","eventMessage":"Activity"}
+        {"eventType":"logEvent","messageType":"Error","timestamp":"2026-12-19 02:01:17.001000-0600","subsystem":"com.example.app","category":"network","eventMessage":"Request failed","processID":42}
+
+        """
+    func logs(_ text: String) { logStream?(Data(text.utf8)) }
     init(developer: String) { self.developer = developer }
     func appPrints(_ text: String) { appConsole?(Data(text.utf8)) }
     func keepAppRunning() { appKeepsRunning = true }
@@ -42,6 +55,13 @@ actor FakeXcode: CommandRunning {
             try await Task.sleep(for: launchDelay)
             output?(Data("hello from the app\n".utf8))
             if appKeepsRunning { try await Task.sleep(for: .seconds(60)) }
+            return Data()
+        case "xcrun" where arguments.starts(with: ["simctl", "spawn"]), "log":
+            logStreamsRunning += 1
+            defer { logStreamsRunning -= 1 }
+            logStream = output
+            output?(Data(Self.unifiedLog.utf8))
+            try await Task.sleep(for: .seconds(60))
             return Data()
         case "xcrun" where arguments.starts(with: ["xcresulttool"]):
             return Data(

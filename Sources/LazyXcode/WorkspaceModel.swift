@@ -60,6 +60,14 @@ final class WorkspaceModel {
     var buildRow = 0
     var selectedRecordID: String?
     var raw = false
+    /// Whether the Output pane shows the selected run's unified log instead of its output.
+    var unifiedLogShown = false
+    var unifiedFilter = UnifiedLogFilter()
+    var unifiedText = ""
+    @ObservationIgnored var unifiedSessions: [String: UnifiedLogSession] = [:]
+    @ObservationIgnored var unifiedTextKey = ""
+    /// Whether the Mac app of a finished run still runs, checked at most once a second.
+    @ObservationIgnored var macAppChecks: [String: (at: Date, running: Bool)] = [:]
     var cloudMode = false
     var cloudRaw = false
     var outputText = ""
@@ -272,6 +280,9 @@ final class WorkspaceModel {
                 manager = new
             }
             if buildCache != nil { openMarker = manager?.store.markOpen() }
+            manager?.beforeLaunch = { [weak self] run in await self?.prepareUnifiedLog(for: run) }
+            stopUnifiedLogs()
+            unifiedFilter = manager.map { UnifiedLogFilter.load(from: $0.store) } ?? UnifiedLogFilter()
             let directory = URL(fileURLWithPath: value.path).deletingLastPathComponent().path
             if preferences.containers[directory] != value.path {
                 preferences.containers[directory] = value.path
@@ -507,6 +518,7 @@ final class WorkspaceModel {
         let active = hasActiveActivities
         if wasActive && !active { refreshCacheSize() }
         wasActive = active
+        updateUnifiedLogs(now: now)
         if !cloudMode {
             // Retry an empty first load once, even if Xcode is still listing schemes. Subsequent
             // failures use the normal polling interval so unsupported schemes don't spin.
@@ -696,6 +708,7 @@ final class WorkspaceModel {
     var displayedText: String {
         if let pausedOutput, !follow { return pausedOutput }
         if let detailText { return detailText }
+        if unifiedLogShown && !cloudMode { return unifiedText }
         if cloudMode {
             guard let run = selectedCloud else { return cloudStatus }
             return cloudRaw
@@ -932,6 +945,7 @@ final class WorkspaceModel {
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()
         cancelPending()
+        await finishUnifiedLogs()
         for task in background { await task.value }
         for manager in managers.values { await manager.shutdown() }
     }

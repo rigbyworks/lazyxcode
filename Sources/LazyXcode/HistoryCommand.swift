@@ -1,5 +1,6 @@
 import Foundation
 import LazyXcodeCore
+import Synchronization
 
 /// `lazyxcode last | activities | logs`: read the project's Activity history and follow a running app's output,
 /// for scripts and coding agents. Reading is done by LazyXcodeCore's `ActivityHistory`.
@@ -41,16 +42,27 @@ enum HistoryCommand {
             case .logs:
                 [
                     "Usage: lazyxcode logs [--lines <n>] [--follow]",
+                    "       lazyxcode logs --follow --unified [--level <level>] [--subsystem <name>]",
+                    "                      [--category <name>]",
                     "",
                     "Print the end of the app console output from the project's most recent run, whether",
                     "lazyxcode or lazyxcode run started it.",
                     "",
-                    "  --lines <n>   Print the last n lines. The default is 100.",
-                    "  --follow, -f  Print the last lines of the running app, then stream its output until",
-                    "                the app exits. Waits while the run is still building.",
+                    "  --lines <n>         Print the last n lines. The default is 100.",
+                    "  --follow, -f        Print the last lines of the running app, then stream its output",
+                    "                      until the app exits. Waits while the run is still building.",
+                    "  --unified           With --follow, stream the running app's os_log and Logger messages",
+                    "                      instead, from when the command starts until the app exits.",
+                    "                      Simulators and the Mac only.",
+                    "  --level <level>     Show this level and above: debug, info, default, error, or fault",
+                    "  --subsystem <name>  Show only this subsystem, or all",
+                    "  --category <name>   Show only this category, or all",
                     "",
-                    "Exit status: 0 success, 1 when no run has started the app, no app is running, or the",
-                    "followed run failed, 2 usage error.",
+                    "--unified uses the filters saved for the project in lazyxcode's unified log view (f).",
+                    "--level, --subsystem, and --category override them for this command only.",
+                    "",
+                    "Exit status: 0 success, 1 when no run has started the app, no app is running, the",
+                    "followed run failed, or the app runs on a physical device with --unified, 2 usage error.",
                 ]
             }
         return lines.joined(separator: "\n")
@@ -62,6 +74,11 @@ enum HistoryCommand {
         var limit = 20
         var lines = 100
         var follow = false
+        var unified = false
+        var level: UnifiedLogLevel?
+        /// An empty string, from `all`, clears the saved filter.
+        var subsystem: String?
+        var category: String?
         var json = false
         var help = false
     }
@@ -112,11 +129,31 @@ enum HistoryCommand {
             case (.activities, "--limit"): options.limit = try count()
             case (.logs, "--lines"), (.logs, "-n"): options.lines = try count()
             case (.logs, "--follow") where inline == nil, (.logs, "-f"): options.follow = true
+            case (.logs, "--unified") where inline == nil: options.unified = true
+            case (.logs, "--level"):
+                let text = try value()
+                guard let level = UnifiedLogLevel(rawValue: text.lowercased()) else {
+                    throw UsageError("--level must be debug, info, default, error, or fault, not \(text)")
+                }
+                options.level = level
+            case (.logs, "--subsystem"):
+                let text = try value()
+                options.subsystem = text.lowercased() == "all" ? "" : text
+            case (.logs, "--category"):
+                let text = try value()
+                options.category = text.lowercased() == "all" ? "" : text
             case (.last, "--json") where inline == nil, (.activities, "--json") where inline == nil:
                 options.json = true
             case (_, "--help") where inline == nil, (_, "-h"): options.help = true
             default: throw UsageError("unknown option \(arguments[index - 1])")
             }
+        }
+        if options.unified && !options.follow { throw UsageError("--unified needs --follow") }
+        if !options.unified,
+            let flag = options.level.map({ _ in "--level" })
+                ?? options.subsystem.map({ _ in "--subsystem" }) ?? options.category.map({ _ in "--category" })
+        {
+            throw UsageError("\(flag) needs --unified")
         }
         return options
     }
@@ -183,6 +220,8 @@ enum HistoryCommand {
         } catch let error as ActivityUsageError {
             return fail(error, status: 2)
         } catch is CancellationError {
+            // Ctrl-C is how a followed log stops, so it isn't reported as an error.
+            if name == .logs { return 130 }
             return fail(AppError("Cancelled"), status: 130)
         } catch {
             return fail(error, status: 1)
@@ -194,6 +233,10 @@ enum HistoryCommand {
     ) async throws -> Int32 {
         let runs = try history.activities().filter { $0.operation == .run }
         let project = history.store.container.name
+        if options.unified {
+            return try await followUnified(
+                history, runs: runs, options: options, output: output, interval: pollInterval)
+        }
         if options.follow {
             guard let run = runs.first(where: \.phase.active) else {
                 throw ActivityNotFound(
@@ -239,6 +282,97 @@ enum HistoryCommand {
         throw ActivityNotFound(
             "No app console output yet for \(project). The latest run (\(runs[0].id)) is "
                 + "\(runs[0].phase.rawValue).")
+    }
+
+    /// `logs --follow --unified`: streams the unified log of the running app until it exits.
+    private static func followUnified(
+        _ history: ActivityHistory, runs: [BuildRecord], options: Options, output: ActivityCommand.Output,
+        interval: Duration
+    ) async throws -> Int32 {
+        let project = history.store.container.name
+        var filter = UnifiedLogFilter.load(from: history.store)
+        if let level = options.level { filter.level = level }
+        if let subsystem = options.subsystem { filter.subsystem = subsystem.isEmpty ? nil : subsystem }
+        if let category = options.category { filter.category = category.isEmpty ? nil : category }
+        // A Mac app that lazyxcode opened runs on its own after its run has finished.
+        func openedMacApp(_ run: BuildRecord, _ runs: [BuildRecord]) -> Bool {
+            run.phase == .succeeded && UnifiedLogWatch.appAlive(run, runs: runs)
+        }
+        let latestMacRun = runs.first(where: \.simulator.isMac).flatMap { openedMacApp($0, runs) ? $0 : nil }
+        guard var run = runs.first(where: \.phase.active) ?? latestMacRun else {
+            throw ActivityNotFound("No app is running for \(project). Start one with lazyxcode run or in lazyxcode.")
+        }
+        guard run.simulator.physical != true else { throw AppError(XcodeClient.deviceUnifiedLogMessage) }
+        var announced: Phase?
+        var current = runs
+        while run.phase.active && !UnifiedLogWatch.installed(run) {
+            if announced != run.phase {
+                announced = run.phase
+                output.error("Waiting for the app to start (\(run.phase.rawValue))...")
+            }
+            try await Task.sleep(for: interval)
+            current = try history.activities().filter { $0.operation == .run }
+            guard let latest = current.first(where: { $0.id == run.id }) else { break }
+            run = latest
+        }
+        // A Mac app that lazyxcode opens passes through installing and running faster than this looks.
+        guard let product = run.product, UnifiedLogWatch.installed(run) || openedMacApp(run, current) else {
+            output.error(
+                "The run ended before the app started: \(run.phase.rawValue)"
+                    + (firstLine(run.error).map { " (\($0))" } ?? "") + ". See lazyxcode last --id \(run.id).")
+            return 1
+        }
+        output.error(
+            "Unified log of \(XcodeClient.processName(product)) on \(run.simulator.label) · \(filter.summary) "
+                + "(Ctrl-C to stop)")
+        let failure = Mutex<String?>(nil)
+        let stream = Task { [filter, client = history.client, destination = run.simulator] in
+            do {
+                try await client.streamUnifiedLog(product, on: destination) { entries in
+                    for entry in entries where filter.matches(entry) {
+                        output.console(Data((entry.line + "\n").utf8), false)
+                    }
+                }
+                failure.withLock { $0 = "log stream exited" }
+            } catch is CancellationError {
+            } catch { failure.withLock { $0 = error.localizedDescription } }
+        }
+        defer { stream.cancel() }
+        let clock = ContinuousClock()
+        var checked = clock.now
+        while true {
+            do { try await Task.sleep(for: interval) } catch {
+                stream.cancel()
+                await stream.value
+                throw error
+            }
+            if let message = failure.withLock({ $0 }) {
+                output.error("The unified log stopped: \(message)")
+                return 1
+            }
+            guard clock.now - checked >= .seconds(1) else { continue }
+            checked = clock.now
+            current = try history.activities().filter { $0.operation == .run }
+            run = current.first(where: { $0.id == run.id }) ?? run
+            guard !UnifiedLogWatch.appAlive(run, runs: current) else { continue }
+            // Messages logged just before the app exited can arrive after it.
+            try? await Task.sleep(for: .seconds(1))
+            stream.cancel()
+            await stream.value
+            switch run.phase {
+            case .cancelled where run.error == ProjectStore.orphanedError:
+                output.error(
+                    "The lazyxcode process running the app exited before the run finished. "
+                        + "The app may still be running, but lazyxcode can no longer tell when it exits.")
+                return 1
+            case .succeeded, .cancelled:
+                output.error("App exited.")
+                return 0
+            default:
+                output.error("The app's run failed: \(firstLine(run.error) ?? run.phase.rawValue)")
+                return 1
+            }
+        }
     }
 
     /// `lazyxcode last`: which activity this is, then the result as `lazyxcode build | run | test` prints it,

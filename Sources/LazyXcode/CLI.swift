@@ -10,7 +10,7 @@ enum CLI {
                lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json] [--standalone]
                lazyxcode last [--kind build|run|test] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
-               lazyxcode logs [--lines <n>] [--follow]
+               lazyxcode logs [--lines <n>] [--follow [--unified]]
                lazyxcode schemes [--json]
                lazyxcode destinations [--scheme <name>] [--json]
                lazyxcode mcp [--directory <path>]
@@ -27,7 +27,8 @@ enum CLI {
           test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
           last        Show the latest build, run, or test result. See lazyxcode last --help.
           activities  List recent builds, runs, and tests with their IDs.
-          logs        Print or follow the app's console output. See lazyxcode logs --help.
+          logs        Print or follow the app's console output, or with --follow --unified its
+                      os_log and Logger messages. See lazyxcode logs --help.
           schemes     List the project's schemes.
           destinations
                       List the destinations Xcode offers for a scheme, with their UDIDs.
@@ -37,7 +38,7 @@ enum CLI {
         When lazyxcode is open in this directory, build, run, and test run in it and show live in its
         Activity pane. Add --standalone to run them on their own.
 
-        Keys: b build, r run, t tests, m cloud, : actions, ? help, q quit.
+        Keys: b build, r run, t tests, u unified log, m cloud, : actions, ? help, q quit.
         """
 }
 
@@ -61,10 +62,15 @@ enum EntryPoint {
             exit(status)
         }
         if let name = arguments.first.flatMap(HistoryCommand.Name.init(rawValue:)) {
-            exit(
-                await HistoryCommand.run(
-                    name, Array(arguments.dropFirst()),
-                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
+            let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let command = Task { @MainActor in
+                await HistoryCommand.run(name, Array(arguments.dropFirst()), directory: directory)
+            }
+            // Ctrl-C stops a followed log, including the log stream process behind --unified.
+            let signals = name == .logs ? ActivityCommand.cancelOnSignals(command) : []
+            let status = await command.value
+            for source in signals { source.cancel() }
+            exit(status)
         }
         if let name = arguments.first.flatMap(DiscoveryCommand.Name.init(rawValue:)) {
             exit(

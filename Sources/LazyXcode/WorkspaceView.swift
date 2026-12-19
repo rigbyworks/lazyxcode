@@ -196,10 +196,16 @@ struct WorkspaceView: View {
         case .character("a"): if model.cloudMode { model.openArtifacts() }
         case .character("o"): model.openProject()
         case .character("m"): model.toggleMode()
-        case .character("v"): model.toggleOutput()
+        case .character("v"): if model.showingUnifiedLog { model.toggleUnifiedLog() } else { model.toggleOutput() }
+        case .character("u"): model.toggleUnifiedLog()
+        case .character("f"):
+            guard model.showingUnifiedLog else { return .ignored }
+            model.openUnifiedLogFilters()
         case .character("y"): model.copyOutput()
-        case .character("["): model.logPage(older: true)
-        case .character("]"): model.logPage(older: false)
+        case .character("["), .character("]"):
+            // Raw log pages show the run's output, not its unified log.
+            if model.showingUnifiedLog { model.toggleUnifiedLog() }
+            model.logPage(older: press.key == .character("["))
         case .character("i"): model.information()
         case .character("?"): model.showDetail(Self.help)
         case .character("q") where press.modifiers.isEmpty:
@@ -256,6 +262,8 @@ struct WorkspaceView: View {
 
         Output
           v               Concise / raw output
+          u               Unified log (os_log and Logger) of the selected run
+          f               Unified log filters: level, subsystem, category
           y               Copy displayed output
           o               Open the project in Xcode
 
@@ -513,9 +521,15 @@ private struct OutputPane: View {
         let empty =
             !model.cloudMode && model.selectedRecord == nil && model.detailText == nil && model.pausedOutput == nil
         let offset = empty ? 0 : model.follow ? end : min(end, model.outputOffset)
-        let active = model.cloudMode ? model.selectedCloud?.active == true : model.selectedRecord?.phase.active == true
+        let unified = model.showingUnifiedLog
+        let active =
+            model.cloudMode
+            ? model.selectedCloud?.active == true
+            : model.selectedRecord?.phase.active == true || unified && model.unifiedLogStreaming
         let label =
-            model.detailText != nil ? "Details" : (model.cloudMode ? model.cloudRaw : model.raw) ? "Raw" : "Summary"
+            model.detailText != nil
+            ? "Details"
+            : unified ? "Unified log" : (model.cloudMode ? model.cloudRaw : model.raw) ? "Raw" : "Summary"
         let position = "\(min(lines.count, offset + 1))-\(min(lines.count, offset + count))/\(lines.count)"
         let state =
             model.detailText != nil
@@ -528,8 +542,10 @@ private struct OutputPane: View {
             title: "[3] Output · " + label, caption: state + " · " + position,
             focused: model.pane == 2, width: width, height: height
         ) {
-            ForEach(Array(lines.enumerated().dropFirst(offset).prefix(count)), id: \.offset) { _, line in
-                Text(line.text.isEmpty ? " " : line.text).foregroundStyle(outputStyle(line.source)).lineLimit(1)
+            ForEach(Array(lines.enumerated().dropFirst(offset).prefix(count)), id: \.offset) { index, line in
+                Text(line.text.isEmpty ? " " : line.text)
+                    .foregroundStyle(unified ? unifiedLogStyle(at: index, in: lines) : outputStyle(line.source))
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -657,6 +673,15 @@ extension WorkspaceModel {
             MenuItem("Toggle concise / raw output") {
                 self.closeMenu()
                 self.toggleOutput()
+            },
+            MenuItem(showingUnifiedLog ? "Show output" : "Show unified log (os_log and Logger)") {
+                self.closeMenu()
+                self.toggleUnifiedLog()
+            },
+            MenuItem("Unified log filters") {
+                if !self.showingUnifiedLog { self.toggleUnifiedLog() }
+                // Cloud mode has no unified log.
+                if self.showingUnifiedLog { self.openUnifiedLogFilters() } else { self.closeMenu() }
             },
             MenuItem("Copy displayed output") {
                 self.closeMenu()

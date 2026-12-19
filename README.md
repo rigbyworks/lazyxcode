@@ -44,6 +44,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 ## Features
 
 - **Build and run** on simulators, physical devices, and the Mac. App console output streams into the Output pane.
+- **Unified log** of the running app: its `Logger` and `os_log` messages on a simulator or the Mac, filtered by level, subsystem, and category. Press `u`.
 - **Concise build output** with one row per build phase, timings, and deduplicated diagnostics. Press `v` for the raw log.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
@@ -61,6 +62,17 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 3. Press `t` to choose which tests to run. Coverage is on by default.
 4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
 5. Press `:` to search every available action.
+
+### Unified log
+
+Apps that log with `Logger` or `os_log` print nothing to the console, so those messages don't appear in the app's output. Select a run in Activity and press `u` to see them in the Output pane instead. Press `u` or `v` to go back to the output.
+
+- Each line shows the time, level, `[subsystem:category]`, and message. Errors appear in the terminal theme's warning color and faults in its error color. Debug messages are dimmed.
+- Press `f` for filters: a minimum level (debug, info, default, error, or fault), one subsystem, and one category. Subsystems and categories are offered from the messages received so far. lazyxcode saves the filters for each project.
+- The log streams from when you open the view until the app exits, through `log stream`, run with `xcrun simctl spawn` on a simulator. While the view is closed, nothing streams. When the view is open as a run starts, or **Stream every run of this project** is on in the filters, lazyxcode starts the stream before it launches the app, waiting up to 3 seconds for it, so startup messages aren't missed. With that setting on, lazyxcode streams each run's unified log while its app runs, whether the view is open or not.
+- The view shows the newest 2,000 messages that match the filters. It keeps the newest 5,000 messages of each run, so a wider filter can bring back older ones, and it keeps the messages of the last few runs after their apps exit.
+- On a Mac, a run that lazyxcode opens ends at once, but the unified log streams until the app quits. It shows only the app that the run built, not another copy of it, such as a release build in /Applications.
+- Physical devices don't have a unified log view. Their app console output still appears in the output. Use Console.app to read a device's unified log.
 
 ### Build, run, and test from a shell
 
@@ -105,12 +117,14 @@ lazyxcode activities               # recent activities with their IDs, newest fi
 lazyxcode last --id 1875FC7F       # one activity, by ID or the start of one
 lazyxcode logs --lines 50          # the end of the latest run's app console output
 lazyxcode logs --follow            # stream the running app's output until it exits
+lazyxcode logs --follow --unified  # stream the running app's Logger and os_log messages instead
 ```
 
 - `last` shows the activity's kind, scheme, destination, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
 - `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is its current phase, such as `building`, and `exitCode` means something only once it finishes.
 - `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, destination, times, and paths.
 - `logs` prints the last `--lines` lines (100 by default) of the latest run's app console. `logs --follow` attaches to the app that's running now, whether lazyxcode or `lazyxcode run` started it. If the run is still building, it waits for the app to start. It exits when the app exits. A Mac app that lazyxcode opens runs on its own, so lazyxcode doesn't capture its output; use `lazyxcode run` for one.
+- `logs --follow --unified` streams the running app's unified log, in the same format as the unified log view, from when the command starts until the app exits. It uses the project's saved filters. `--level <level>`, `--subsystem <name>`, and `--category <name>` override them for one command, and `all` clears a subsystem or category filter. It works on simulators and the Mac. For an app on a physical device, it says so and exits with status 1.
 - When nothing matches, such as `last --kind test` before any test run or `logs --follow` with no running app, the command prints why and exits with status 1. With `--json`, it prints `{"status": "not_found", ...}`. A usage error exits with status 2.
 
 ### List schemes and destinations
@@ -192,6 +206,8 @@ Press `?` in the app for the full list.
 | `R` | Reload schemes and destinations |
 | `d` | Simulators and devices |
 | `v` | Toggle concise / raw output |
+| `u` | Unified log of the selected run |
+| `f` | Unified log filters |
 | `y` | Copy output |
 | `[` / `]` | Older / newer raw log page |
 | `o` | Open the project in Xcode |
