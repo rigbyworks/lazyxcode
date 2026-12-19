@@ -173,9 +173,11 @@ private actor OpenedMacApp: CommandRunning {
         try file.write(contentsOf: Data(text.utf8))
     }
 
-    func quit() {
+    func quit() async {
         app?.terminate()
-        app?.waitUntilExit()
+        // `waitUntilExit()` runs the current thread's run loop, which on a concurrency thread can miss the exit
+        // and wait forever.
+        while app?.isRunning == true { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
