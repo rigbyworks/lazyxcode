@@ -64,9 +64,12 @@ public enum EditorSetup {
         } else {
             lines.append(
                 "The editor gets the compiler arguments of \(settings.scheme ?? "the scheme") on "
-                    + "\(settings.destination ?? "its destination") for \(settings.database.targets.count) targets.")
+                    + "\(settings.destination ?? "its destination") for \(targets(settings.database.targets.count)).")
         }
         lines.append("It follows the scheme and destination selected in lazyxcode, and updates after each build.")
         return lines.joined(separator: "\n")
     }
+
+    /// "1 target" or "3 targets".
+    public static func targets(_ count: Int) -> String { "\(count) target" + (count == 1 ? "" : "s") }
 }

@@ -14,6 +14,8 @@ actor FakeXcode: CommandRunning {
     var buildFails = false
     /// Keeps builds going until they are cancelled.
     var buildBlocks = false
+    /// How long a build takes.
+    var buildDelay: Duration = .zero
     /// Keeps the app running until the run is cancelled, like an app that doesn't quit by itself.
     var appKeepsRunning = false
     var launched = false
@@ -39,6 +41,7 @@ actor FakeXcode: CommandRunning {
     func keepAppRunning() { appKeepsRunning = true }
     func delayLaunch(_ delay: Duration) { launchDelay = delay }
     func blockBuilds() { buildBlocks = true }
+    func delayBuilds(_ delay: Duration) { buildDelay = delay }
     func failBuild(_ output: String) {
         buildOutput = output
         buildFails = true
@@ -85,6 +88,7 @@ actor FakeXcode: CommandRunning {
                 try FileManager.default.createDirectory(
                     atPath: arguments[index + 1], withIntermediateDirectories: true)
             }
+            try await Task.sleep(for: buildDelay)
             output?(Data(buildOutput.utf8))
             if buildBlocks { try await Task.sleep(for: .seconds(60)) }
             if buildFails { throw AppError("xcodebuild exited 65:\n" + buildOutput) }
