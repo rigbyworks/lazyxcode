@@ -382,7 +382,11 @@ enum MCPTools {
             }
         }
 
-        func cancel() { state.withLock { $0.timers.forEach { $0.cancel() } } }
+        func cancel() {
+            state.withLock { state in
+                for timer in state.timers { timer.cancel() }
+            }
+        }
 
         private func start(after delay: Duration) -> Task<Void, Never> {
             Task { [stop] in
