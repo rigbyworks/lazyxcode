@@ -103,6 +103,36 @@ private struct PackageFixture: Sendable {
     #expect(try Data(contentsOf: fixture.file) == fixture.pins)
 }
 
+@Test func signaledPackageUpdateRedactsHistoryAndLog() async throws {
+    let fixture = try PackageFixture()
+    defer { fixture.remove() }
+    let failure = try await fixture.run(.updatePackages) { _ in
+        throw CommandSignaled(
+            executable: "xcodebuild", signal: SIGTERM,
+            output: "Fetching https://alice:password@example.org/org/kit.git?access_token=secret")
+    }
+    #expect(failure.phase == .packageFailed)
+    let message = try #require(failure.error)
+    let log = try String(contentsOfFile: failure.logPath, encoding: .utf8)
+    for text in [message, log] {
+        #expect(text.contains("SIGTERM"))
+        #expect(text.contains("Fetching https://example.org/org/kit.git"))
+        #expect(!text.contains("alice") && !text.contains("password") && !text.contains("secret"))
+    }
+    #expect(try Data(contentsOf: fixture.file) == fixture.pins)
+}
+
+@Test func packageAuthenticationRedactsOtherRunnerErrors() async throws {
+    let fixture = try PackageFixture()
+    defer { fixture.remove() }
+    let failure = try await fixture.run(.resolvePackages) { _ in
+        let output = "fatal: Authentication failed for 'https://secret@example.org/private.git'"
+        throw NSError(domain: "Resolver", code: 1, userInfo: [NSLocalizedDescriptionKey: output])
+    }
+    #expect(failure.error == "Authentication failed for https://example.org/private.git. Check your Git credentials.")
+    #expect(try !String(contentsOfFile: failure.logPath, encoding: .utf8).contains("secret"))
+}
+
 @Test func resetRemovesOnlyThePrimaryCheckoutThenResolves() async throws {
     let fixture = try PackageFixture()
     defer { fixture.remove() }

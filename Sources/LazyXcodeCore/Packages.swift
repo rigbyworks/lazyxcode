@@ -178,8 +178,8 @@ extension XcodeClient {
             } else if strict, let original, (try? PackagePin.contents(file)) != original {
                 try original.write(to: file, options: .atomic)
             }
-            guard let failure = error as? AppError else { throw error }
-            let text = Self.redactPackageURLs(failure.message)
+            if error is CancellationError { throw error }
+            let text = Self.redactPackageURLs(error.localizedDescription)
             if let auth = Self.packageAuthenticationError(text, pins: before) { throw auth }
             log.append(Data(text.utf8))
             let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty && $0 != "fatalError" }
