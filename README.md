@@ -70,6 +70,16 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 6. Press `a` to relaunch or reinstall the app without building it. See [Reset the app without rebuilding](#reset-the-app-without-rebuilding).
 7. Press `:` to search every available action.
 
+### Run with sanitizers
+
+Press `:` and type `sanitizer`, or press `t` to open the test picker. Press Enter to toggle **Address Sanitizer** (ASan), **Thread Sanitizer** (TSan), or **Undefined Behavior Sanitizer** (UBSan). ASan and TSan can't run together, so selecting one turns the other off. You can combine UBSan with either.
+
+Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
+
+Rerunning failed tests or an individual test from a result bundle uses the original run's sanitizer settings. Your current selection stays available for the next fresh run.
+
+Output highlights reports from the app console and tests and lists them under **Diagnostics**. When the report includes a source location, press `n` to highlight it and Enter to open it in your editor.
+
 ### Open diagnostics in your editor
 
 Every compiler diagnostic, test failure, and other `file:line` location in the Output pane can open in your editor. Press `n` or `N` to highlight the next or previous one, then Enter to open it. Esc clears the highlight.
@@ -140,7 +150,7 @@ Press `A` to archive the selected scheme, or to export an archive that lazyxcode
 4. Choose a method, **App Store Connect**, **Ad hoc**, **Development**, or **Developer ID**, or an export options plist from the project.
 5. When the export finishes, the Output pane shows the exported file's path. Press `Y` to copy it, or Enter on the export in Activity to copy it or show it in Finder.
 
-- An archive of a device's scheme builds for every device of its platform, such as `generic/platform=iOS`, with the scheme's Archive configuration, usually Release. lazyxcode saves it in Xcode's default Archives folder, `~/Library/Developer/Xcode/Archives`, where Organizer lists it too. lazyxcode lists the archives it made for the project that still exist.
+- An archive of a device's scheme builds for every device of its platform, such as `generic/platform=iOS`, with the scheme's Archive configuration, usually Release. lazyxcode saves it in Xcode's default Archives folder, `~/Library/Developer/Xcode/Archives`, where Organizer lists it too. lazyxcode lists the archives it made for the project that still exist. Sanitizers never apply to an archive, and sanitizers chosen for the next build stay chosen.
 - A method exports with automatic signing, using only the certificates and profiles already on this Mac. Unlike Organizer, lazyxcode doesn't pass `-allowProvisioningUpdates`, so Xcode never creates a certificate or changes your team's profiles. If an export can't be signed, the Output pane says how to fix it: install the distribution certificate and the profiles for the method you chose, such as with **Download Manual Profiles** in Xcode > Settings > Accounts, or export with an options plist that names them and sets `signingStyle` to `manual`.
 - Export options plists are the plists in the project's directory, up to four folders down, that set `method`, such as `ExportOptions.plist`. Hidden folders, `Pods`, `Carthage`, `build`, and `DerivedData` are skipped.
 - When a project's plist sets `destination` to `upload`, lazyxcode exports with `export` instead and says so in the raw log.

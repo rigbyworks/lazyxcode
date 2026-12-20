@@ -41,8 +41,8 @@ public final class BuildManager {
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
         targets: [String] = [], scope: String = "All tests", coverage: Bool = true, repetition: TestRepetition? = nil,
-        requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil, archive: String? = nil,
-        exportOptions: ExportOptions? = nil,
+        sanitizers: Sanitizers = Sanitizers(), requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil,
+        archive: String? = nil, exportOptions: ExportOptions? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
@@ -84,6 +84,9 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
+        } else if sanitizers != Sanitizers(), operation != .archive, operation != .export {
+            // An archive is for distribution, so it is never sanitized.
+            record.sanitizers = sanitizers
         }
         let log: ActivityLog
         var notes: [String] = []

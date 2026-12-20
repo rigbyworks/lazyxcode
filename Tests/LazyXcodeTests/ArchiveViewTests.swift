@@ -227,6 +227,22 @@ private actor Xcodebuild: CommandRunning {
     await model.shutdown()
 }
 
+@Test @MainActor func archivingLeavesTheNextBuildsSanitizersAlone() async throws {
+    let project = try ArchiveProject(target: ArchiveProject.iPhone)
+    let model = project.model
+    model.sanitizers = Sanitizers(mode: .thread)
+    project.press(.character("A"))
+    project.press(.return)
+    let archive = try await project.finished(.archive)
+    #expect(archive.phase == .succeeded)
+    #expect(archive.sanitizers == nil)
+    let call = try #require(await project.xcode.calls.first { $0.last == "archive" })
+    #expect(!call.contains("-enableThreadSanitizer"))
+    // The one-shot choice is still there for the next build, run, or test.
+    #expect(model.sanitizers == Sanitizers(mode: .thread))
+    await model.shutdown()
+}
+
 @Test @MainActor func aFailedExportSaysHowToFixSigningWithoutLettingXcodeChangeProfiles() async throws {
     let project = try ArchiveProject(target: ArchiveProject.iPhone)
     let model = project.model

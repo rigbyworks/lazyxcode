@@ -251,6 +251,22 @@ private func plist(_ data: Data) throws -> [String: String] {
     for manager in managers { await manager.shutdown() }
 }
 
+@Test @MainActor func archivesAreNeverSanitized() async throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let runner = Distributor()
+    let manager = try BuildManager(store: fixture.store, client: XcodeClient(runner: runner))
+    _ = try await manager.start(
+        container: fixture.container, scheme: "App", destination: iPhone, operation: .archive,
+        sanitizers: Sanitizers(mode: .address, undefinedBehavior: true))
+    try await finish(manager)
+    #expect(manager.records.first?.phase == .succeeded)
+    #expect(manager.records.first?.sanitizers == nil)
+    let archive = try #require(await runner.calls.first { $0.last == "archive" })
+    #expect(!archive.contains { $0.hasPrefix("-enable") && $0.hasSuffix("Sanitizer") })
+    await manager.shutdown()
+}
+
 @Test func signingErrorsAreToldApartFromOtherBuildErrors() {
     #expect(BuildOutput.isSigning("Signing for \"App\" requires a development team."))
     #expect(
