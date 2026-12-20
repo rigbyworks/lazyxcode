@@ -50,6 +50,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
+- **Build settings** search: the resolved settings of the scheme, configuration, and destination, filtered by name or value, with a comparison of two configurations or two destinations. Press `s`, or run `lazyxcode settings`.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
 - **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators is an incremental build. A second copy is made only while two builds run at once.
 - **Xcode Cloud** (optional, read-only): browse runs, logs, test results, and artifacts.
@@ -184,6 +185,24 @@ lazyxcode logs --follow --unified  # stream the running app's Logger and os_log 
 
 `lazyxcode schemes` lists the project's shared schemes, and `lazyxcode destinations` lists the simulators, devices, and Macs Xcode can build a scheme for now, with the UDIDs and names that `--destination` accepts. The saved choice is marked with `*`. Add `--scheme <name>` to `destinations` for a scheme other than the saved one, and `--json` to either for one JSON document.
 
+### Build settings
+
+Press `s` to open the Build settings view. It lists the settings Xcode resolves for the selected scheme and destination, grouped by target, with the configuration the scheme builds with. lazyxcode asks Xcode in the background, so you can close the view and keep working while it loads, and it keeps the answer for the session.
+
+- Type to filter by setting name or value, ignoring case. `Ctrl-U` clears the filter.
+- Enter copies the highlighted setting as `NAME = value`.
+- `Tab` shows another configuration, or compares the shown settings with another configuration or destination. A comparison lists only the settings that differ in each target, with both values.
+- `Ctrl-R` asks Xcode again, as after you edit the project.
+
+From a shell, `lazyxcode settings` prints the same settings for the saved scheme and destination as `NAME = value` lines under each target's name:
+
+```sh
+lazyxcode settings --filter deployment_target
+lazyxcode settings --target App --filter sign --json
+```
+
+`--target` keeps one target, and `--filter` the settings whose name or value contains the text. `--scheme`, `--destination`, and `--configuration` choose other than the saved scheme, the saved destination, and the scheme's configuration. With `--json`, it prints one JSON document with each target's settings as an object.
+
 ### Use lazyxcode from an MCP agent
 
 `lazyxcode mcp` starts a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio for the project in the current directory, so an agent can build, run, and test through typed tools instead of a shell. Its tools are `build`, `run`, `test`, `last`, `activities`, `schemes`, and `destinations`. Each returns the JSON document that the matching `lazyxcode <command> --json` prints, and shares the saved choices, DerivedData, and Activity history with lazyxcode.
@@ -288,6 +307,7 @@ Press `?` in the app for the full list.
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |
 | `d` | Simulators and devices |
+| `s` | Search and compare build settings |
 | `v` | Toggle concise / raw output |
 | `u` | Unified log of the selected run |
 | `f` | Unified log filters |
