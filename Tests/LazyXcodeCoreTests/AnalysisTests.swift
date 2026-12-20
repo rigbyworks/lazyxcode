@@ -199,3 +199,44 @@ let analyzeBuildResults = #"""
     #expect(!summary.analyzerIssuesLimited)
     #expect(summary.text().contains("[Summary limit reached"))
 }
+
+private actor RecordingRunner: CommandRunning {
+    var commands: [[String]] = []
+    func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        commands.append([executable] + arguments)
+        return Data()
+    }
+}
+
+@Test @MainActor func anAnalysisLeavesTheLastBuiltAppAndCompileCommandsAlone() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("lazyxcode \(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let container = Container(
+        kind: .project, name: "App.xcodeproj", path: root.appendingPathComponent("App.xcodeproj").path)
+    let store = ProjectStore(
+        container: container, stateRoot: root.appendingPathComponent("state"),
+        cacheRoot: root.appendingPathComponent("cache"))
+    let phone = Destination(id: "PHONE", name: "iPhone 17", platform: "iOS Simulator")
+    let slot = store.derivedData(slot: 0).path
+    var run = BuildRecord(
+        id: "run-001", container: container, scheme: "App", destination: phone, operation: .run, derivedData: slot,
+        logPath: store.logURL(id: "run-001").path)
+    run.phase = .succeeded
+    run.product = Product(appPath: slot + "/Build/Products/Debug-iphonesimulator/App.app", bundleID: "com.example.App")
+    var analysis = BuildRecord(
+        id: "analysis-001", container: container, scheme: "App", destination: phone, operation: .analyze,
+        derivedData: slot, logPath: store.logURL(id: "analysis-001").path)
+    analysis.phase = .succeeded
+    analysis.startedAt = run.startedAt.addingTimeInterval(60)
+    try store.save([analysis, run])
+    let runner = RecordingRunner()
+    let manager = try BuildManager(store: store, client: XcodeClient(runner: runner))
+    #expect(manager.records.first?.operation == .analyze)
+    // Reset and relaunch find the run's app past the newer analysis, without asking Xcode where an analysis put one.
+    let app = await manager.lastBuiltApp(scheme: "App", destination: phone)
+    #expect(app?.product == run.product)
+    #expect(await runner.commands.isEmpty)
+    // Editor build settings come from compile steps: the analyzer's Analyze steps add no compile commands.
+    let analyzeSteps = analyzeLog.split(separator: "\n").drop { !$0.hasPrefix("Analyze ") }.joined(separator: "\n")
+    #expect(BuildLogCommands.parse(analyzeSteps).isEmpty)
+}
