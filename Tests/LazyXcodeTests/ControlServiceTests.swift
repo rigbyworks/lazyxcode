@@ -295,3 +295,19 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     #expect(window.manager.records.count == 1)
     await window.close()
 }
+
+@Test @MainActor func windowRunsRepeatedTestsAndShowsTheActualCountAt80Columns() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "MAC-1")
+    let window = try await OpenWindow(fixture)
+    await fixture.xcode.failBuild("Test Case '-[AppTests.Suite testA]' failed (0.1 seconds).\n** TEST FAILED **\n")
+    let json = try report(await fixture.run(.test, ["--until-failure", "--json"]).output)
+    #expect(json["repetition"].string == "Until fail ×1")
+    #expect(window.manager.records.first?.repetition?.mode == .untilFailure)
+    let screen = RenderOnce.render(
+        WorkspaceView(model: window.model, live: false).frame(width: 80, height: 28), width: 80,
+        environment: ["LANG": "en_US.UTF-8", "NO_COLOR": "1"], isStdoutTTY: false)
+    #expect(screen.contains("FAIL Until fail ×1"))
+    await window.close()
+}

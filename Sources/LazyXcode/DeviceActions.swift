@@ -265,6 +265,7 @@ extension WorkspaceModel {
                 actions.append(
                     MenuItem("Open simulator") {
                         self.closeMenu()
+                        guard !self.isErasing(device) else { return }
                         self.load("Opening \(device.name)...") {
                             try await self.client.boot(device)
                             try Task.checkCancellation()
@@ -274,6 +275,7 @@ extension WorkspaceModel {
                     })
                 actions.append(MenuItem("Erase content and settings...") { self.requestErase(device) })
             }
+            if device.isSimulator && device.state == "Booted" { actions += simulatorActionItems(device) }
         }
         actions.append(
             MenuItem(pinnedDeviceIDs.contains(device.id) ? "Unpin from top" : "Pin to top") {

@@ -26,7 +26,11 @@ struct MenuState {
     var index = 0
     var promptKind: ProgramStatus.BlockedKind? = nil
     var promptMessage: String? = nil
-    var filtered: [MenuItem] { items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
+    var numberPrompt: String?
+    var filtered: [MenuItem] {
+        if numberPrompt != nil { return items }
+        return items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+    }
 }
 
 @MainActor @Observable
@@ -39,6 +43,8 @@ final class WorkspaceModel {
     var destinationID = ""
     var manager: BuildManager?
     var preferences: Preferences
+    /// Where `savePreferences` writes. Tests point it at a temporary folder.
+    @ObservationIgnored var preferencesRoot = Store.stateRoot
     var status = "Loading schemes and destinations..."
     var pane = 0
     var showingDevices = false
@@ -58,6 +64,7 @@ final class WorkspaceModel {
     var simulatorCreation: Task<Void, Never>?
     /// The simulator being erased. Nothing starts on it until erasing ends.
     var erasing: (device: Destination, task: Task<Void, Never>)?
+    var textPrompt: TextPrompt?
     @ObservationIgnored var deviceRefreshID = UUID()
     var buildRow = 0
     var selectedRecordID: String?
@@ -255,7 +262,9 @@ final class WorkspaceModel {
         }
     }
     func savePreferences() {
-        do { try preferences.save() } catch { status = "Could not save preferences: \(error.localizedDescription)" }
+        do { try preferences.save(root: preferencesRoot) } catch {
+            status = "Could not save preferences: \(error.localizedDescription)"
+        }
     }
     func chooseContainer(_ value: Container, measureCache: Bool = true) {
         cancelPending()
@@ -477,7 +486,7 @@ final class WorkspaceModel {
     }
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil
+        original: BuildRecord? = nil, repetition: TestRepetition? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
         guard !waitingForBuildChoices else {
@@ -497,7 +506,7 @@ final class WorkspaceModel {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                targets: targets, scope: scope, coverage: coverage, repetition: repetition)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -511,7 +520,7 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
+        destination: Destination, targets: [String], scope: String, coverage: Bool, repetition: TestRepetition?
     ) {
         let token = generation
         let requestID = UUID()
@@ -520,7 +529,7 @@ final class WorkspaceModel {
             do {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
@@ -782,6 +791,10 @@ final class WorkspaceModel {
         menuParents = []
     }
     func back() {
+        if textPrompt != nil && menu == nil {
+            textPrompt = nil
+            return
+        }
         // The quit confirmation can open over the name form.
         if simulatorDraft != nil && menu == nil {
             if simulatorCreation != nil { cancelSimulatorCreation() } else { simulatorDraft = nil }

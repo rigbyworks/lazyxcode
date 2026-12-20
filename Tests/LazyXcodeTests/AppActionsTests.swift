@@ -255,6 +255,20 @@ func eraseAsksFirstThenShutsDownAndErasesTheSimulator(alreadyShutDown: Bool) asy
     // Nothing starts on the simulator while it is erased.
     _ = view.handle(KeyPress(.character("b")))
     #expect(app.model.status == "Wait for iPhone 17 to finish erasing")
+    // Nor do simulator actions, or opening it from the Devices window.
+    app.model.appearanceMenu(phone)
+    app.model.activateMenu()
+    #expect(app.model.status == "Wait for iPhone 17 to finish erasing")
+    #expect(!app.model.loading)
+    app.model.physicalDevices = [phone]
+    app.model.showingDevices = true
+    app.model.openDeviceActions()
+    let open = try #require(app.model.menu?.items.first { $0.title == "Open simulator" })
+    app.model.status = ""
+    open.action()
+    #expect(app.model.deviceStatus == "Wait for iPhone 17 to finish erasing")
+    #expect(!app.model.loading)
+    app.model.showingDevices = false
     await app.model.erasing?.task.value
     #expect(app.model.erasing == nil)
     #expect(app.model.status == "Erased iPhone 17")

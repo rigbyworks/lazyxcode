@@ -189,10 +189,7 @@ extension WorkspaceModel {
             return app.product.bundleID
         }
         try Task.checkCancellation()
-        return try await client.product(
-            manager.store.container, scheme: scheme, destination: destination,
-            derivedData: manager.store.derivedData(slot: 0).path
-        ).bundleID
+        return try await client.appBundleID(manager.store.container, scheme: scheme, destination: destination)
     }
 
     /// Stops this process's runs of the app before it is uninstalled, so they end as stopped rather than crashed.
