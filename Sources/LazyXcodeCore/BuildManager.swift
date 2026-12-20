@@ -16,6 +16,8 @@ public final class BuildManager {
     /// Awaited before a run launches its app, such as to start streaming the app's unified log so it misses no
     /// startup messages.
     @ObservationIgnored public var beforeLaunch: (@MainActor (BuildRecord) async -> Void)?
+    /// Destinations nothing may start on, such as a simulator being erased, by ID, with the reason to give.
+    @ObservationIgnored public var unavailable: [String: String] = [:]
     public init(store: ProjectStore, client: XcodeClient = XcodeClient()) throws {
         self.store = store
         self.client = client
@@ -40,6 +42,7 @@ public final class BuildManager {
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
+        if let reason = unavailable[destination.id] { throw AppError(reason) }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
@@ -51,8 +54,11 @@ public final class BuildManager {
             await task.value
             try Task.checkCancellation()
         }
-        // A reused app stays in the slot it was built in.
-        let lease = try reusing.map { store.leaseDerivedData(at: $0.app.derivedData) } ?? store.leaseDerivedData()
+        // Checked again, since the destination may have become unavailable while an earlier activity stopped.
+        if let reason = unavailable[destination.id] { throw AppError(reason) }
+        let lease =
+            try reusing.map { try leaseReused($0.app, kind: $0.kind, scheme: scheme, destination: destination) }
+            ?? store.leaseDerivedData()
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
@@ -188,6 +194,37 @@ public final class BuildManager {
         let record = records[index]
         persist()
         phaseObservers[id]?(record)
+    }
+    /// The error for a reused app that is no longer in DerivedData, or never was.
+    public static func buildRequired(scheme: String, destination: Destination) -> AppError {
+        AppError(
+            "Build required: lazyxcode has no build of \(scheme) for \(destination.label). Press r to build and run it."
+        )
+    }
+    /// Leases the slot a reused app was built in, and checks that the app is still there, before anything is
+    /// uninstalled. Holding the slot keeps builds from rewriting the app and pruning from removing it while it is
+    /// installed, or while a Mac app opens from it. A relaunch on a simulator or device reads nothing from the slot, so
+    /// it doesn't hold it, and a build that starts meanwhile can still use it.
+    private func leaseReused(_ app: BuiltApp, kind: Reuse, scheme: String, destination: Destination) throws
+        -> SlotLease?
+    {
+        var lease: SlotLease?
+        if kind == .reinstall || destination.isMac {
+            lease = store.leaseDerivedData(at: app.derivedData)
+            if lease == nil {
+                guard FileManager.default.fileExists(atPath: app.derivedData) else {
+                    throw Self.buildRequired(scheme: scheme, destination: destination)
+                }
+                throw AppError(
+                    "Another activity is using the DerivedData of \(scheme)'s last build. Try again when it finishes."
+                )
+            }
+        }
+        guard FileManager.default.fileExists(atPath: app.product.appPath) else {
+            lease?.release()
+            throw Self.buildRequired(scheme: scheme, destination: destination)
+        }
+        return lease
     }
     /// The app the newest activity that built `scheme` for `destination` made, and where. A run records its app. For a
     /// build, Xcode is asked where it put the app, as a run does, which takes a few seconds. The app may have been

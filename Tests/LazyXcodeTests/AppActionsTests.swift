@@ -288,3 +288,46 @@ func eraseAsksFirstThenShutsDownAndErasesTheSimulator(alreadyShutDown: Bool) asy
     #expect(app.model.deviceStatus.hasPrefix("Can't erase iPhone 17 while the test of Other"))
     #expect(await app.runner.commands.isEmpty)
 }
+
+@Test @MainActor func reinstallFailsSafelyWhileAnotherActivityHoldsTheBuildsSlot() async throws {
+    let app = try AppProject()
+    // Another activity, such as a build of another scheme, is writing to the slot.
+    let held = try #require(app.store.leaseDerivedData(at: app.store.derivedData(slot: 0).path))
+    try await app.choose("Reinstall")
+    #expect(
+        app.model.status
+            == "Another activity is using the DerivedData of App's last build. Try again when it finishes.")
+    #expect(app.model.records.count == 1)
+    #expect(await app.runner.commands.isEmpty)
+
+    // A relaunch on a simulator reads nothing from the slot, so it goes ahead.
+    try await app.choose("Relaunch")
+    #expect(app.model.selectedRecord?.reuse == .relaunch)
+    #expect(await app.runner.actions.map { $0[2] } == ["launch"])
+    held.release()
+}
+
+@Test(arguments: [Reuse.reinstall, .relaunch]) @MainActor
+func aReusedAppIsCheckedAgainOnceItsSlotIsHeld(kind: Reuse) async throws {
+    let app = try AppProject()
+    let manager = try #require(app.model.manager)
+    let slot = app.store.derivedData(slot: 0).path
+    let product = Product(appPath: app.appPath, bundleID: "com.example.App")
+    // The app was removed after it was found, or its whole slot was.
+    for built in [
+        BuiltApp(product: Product(appPath: slot + "/Gone.app", bundleID: "com.example.App"), derivedData: slot),
+        BuiltApp(product: product, derivedData: app.store.derivedData(slot: 5).path),
+    ] where kind == .reinstall || built.derivedData == slot {
+        await #expect(throws: AppError.self) {
+            try await manager.start(
+                container: app.store.container, scheme: "App", destination: phone, operation: .run,
+                reusing: (built, kind))
+        }
+    }
+    #expect(manager.records.count == 1)
+    #expect(await app.runner.commands.isEmpty)
+    // Nothing kept the slot.
+    let free = app.store.leaseDerivedData(at: slot)
+    #expect(free != nil)
+    free?.release()
+}

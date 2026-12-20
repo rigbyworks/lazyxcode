@@ -56,11 +56,7 @@ extension WorkspaceModel {
         load("Finding the last build of \(scheme)...") {
             guard let app = await manager.lastBuiltApp(scheme: scheme, destination: destination),
                 FileManager.default.fileExists(atPath: app.product.appPath)
-            else {
-                throw AppError(
-                    "Build required: lazyxcode has no build of \(scheme) for \(destination.label). Press r to build and run it."
-                )
-            }
+            else { throw BuildManager.buildRequired(scheme: scheme, destination: destination) }
             try Task.checkCancellation()
             guard token == self.generation, !self.isErasing(destination) else { return }
             let id = try await manager.start(
@@ -139,7 +135,10 @@ extension WorkspaceModel {
         }
         report("Erasing \(device.name)...")
         let task = Task {
-            defer { erasing = nil }
+            defer {
+                erasing = nil
+                markErasing()
+            }
             do {
                 try await client.eraseSimulator(device.id)
                 report("Erased \(device.name)")
@@ -147,6 +146,15 @@ extension WorkspaceModel {
             if showingDevices && !shuttingDown { refreshDevices(force: true, note: deviceStatus) }
         }
         erasing = (device, task)
+        markErasing()
+    }
+
+    /// Makes every project's activities, including those the command line and MCP start in this window, refuse the
+    /// simulator being erased.
+    func markErasing() {
+        for manager in managers.values + [manager].compactMap({ $0 }) {
+            manager.unavailable = erasing.map { [$0.device.id: "Wait for \($0.device.name) to finish erasing"] } ?? [:]
+        }
     }
 
     /// Why the simulator can't be erased now, if it can't.

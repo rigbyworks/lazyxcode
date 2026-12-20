@@ -298,6 +298,7 @@ final class WorkspaceModel {
                 managers[value.path] = new
                 manager = new
             }
+            markErasing()
             if buildCache != nil { openMarker = manager?.store.markOpen() }
             manager?.beforeLaunch = { [weak self] run in await self?.prepareUnifiedLog(for: run) }
             stopUnifiedLogs()
