@@ -22,20 +22,28 @@ enum ActivityCommand {
                     + "each marked new, unchanged, or resolved since the scheme's previous analysis."
             default: "Build the scheme."
             }
+        let analyze = operation == .analyze
         var lines = [
-            "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>]"
-                + (test ? " [--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch]" : "")
-                + (watches ? " [--json | --watch]" : " [--json]") + " [--standalone]",
+            "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>] [--configuration <name>]",
+            String(repeating: " ", count: 18 + operation.rawValue.count)
+                + (test ? "[--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch] " : "")
+                + (watches ? "[--json | --watch]" : "[--json]") + " [--standalone]",
             "",
             summary,
-            "Uses the scheme and destination saved for the project in this directory, and shares its DerivedData",
-            "and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
+            analyze
+                ? "Uses the scheme and destination saved for the project in this directory, and the scheme's Analyze"
+                    + "\nconfiguration. Shares DerivedData and Activity history with lazyxcode."
+                : "Uses the scheme, destination, and configuration saved for the project in this directory, and shares its"
+                    + "\nDerivedData and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
             "When lazyxcode is open in this directory, the \(operation.rawValue) runs there instead and shows live in its",
             "Activity pane, where x cancels it. Output and exit status are the same.",
             "",
             "  --scheme <name>             Use this scheme instead of the saved one",
             "  --destination <udid|name>   Use this destination instead of the saved one, by UDID or by name,",
             "                              such as \"iPhone 16\" or \"iPhone 16 (18.4)\"",
+            analyze
+                ? "  --configuration <name>      Use this build configuration, such as Release, instead of the scheme's"
+                : "  --configuration <name>      Use this build configuration, such as Release, instead of the saved one",
         ]
         if test {
             lines += [
@@ -129,6 +137,7 @@ enum ActivityCommand {
             switch flag {
             case "--scheme": options.request.scheme = try value()
             case "--destination": options.request.destination = try value()
+            case "--configuration": options.request.configuration = try value()
             case "--only" where operation == .test: options.request.only.append(try value())
             case "--repeat", "--retry", "--until-failure":
                 guard operation == .test else { throw UsageError("\(flag) applies to lazyxcode test") }
@@ -180,7 +189,7 @@ enum ActivityCommand {
     }
 
     enum Progress: Equatable, Sendable {
-        /// The scheme and destination are chosen and the activity has started.
+        /// The scheme, destination, and configuration are chosen and the activity has started.
         case started(scheme: String, destination: Destination)
         /// A run's app has started.
         case launched
@@ -192,7 +201,7 @@ enum ActivityCommand {
         let json: Bool
         let output: Output
 
-        func started(scheme: String, destination: Destination) {
+        func started(scheme: String, configuration: String?, destination: Destination) {
             output.progress(.started(scheme: scheme, destination: destination))
             guard !json else { return }
             let verb =
@@ -202,7 +211,7 @@ enum ActivityCommand {
                 case .analyze: "Analyzing"
                 default: "Building"
                 }
-            output.standard("\(verb) \(scheme) on \(destination.label)...")
+            output.standard("\(verb) \(scheme) on \(destination.label)\(configuration.map { " in " + $0 } ?? "")...")
         }
         func console(_ data: Data) { output.console(data, json) }
         func launched(steps: [StepTiming], diagnostics: [Diagnostic]) {
@@ -295,7 +304,7 @@ enum ActivityCommand {
             let plan = try await resolver.plan(options.request, container: container)
             let manager = try BuildManager(
                 store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot), client: client)
-            reporter.started(scheme: plan.scheme, destination: plan.destination)
+            reporter.started(scheme: plan.scheme, configuration: plan.configuration, destination: plan.destination)
             let report = try await ActivityRunner(manager: manager).perform(
                 plan, requester: options.requester, console: reporter.console, includeProduct: json,
                 onLaunch: { reporter.launched(steps: $0.stepTimings(), diagnostics: $0.diagnostics) })
@@ -370,7 +379,8 @@ enum ActivityCommand {
                 switch message.type {
                 case .started:
                     if let scheme = message.scheme, let destination = message.destination {
-                        reporter.started(scheme: scheme, destination: destination)
+                        reporter.started(
+                            scheme: scheme, configuration: message.configuration, destination: destination)
                     }
                 case .console: if let data = message.data { reporter.console(data) }
                 case .launched:

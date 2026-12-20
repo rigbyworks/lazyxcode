@@ -135,6 +135,9 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var id: String
     public var container: Container
     public var scheme: String
+    /// The build configuration passed to xcodebuild, such as `Release`. Nil when the scheme's default was used
+    /// without knowing its name, and for activities from before a configuration could be chosen.
+    public var configuration: String? = nil
     // Retain the existing history key for all destination types.
     public var simulator: Destination
     public var phase: Phase = .queued

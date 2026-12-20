@@ -221,6 +221,40 @@ func relaunchAndReinstallSayABuildIsRequiredWithoutOne(history: LazyXcodeCore.Op
     #expect(commands.last == ["xcrun", "simctl", "uninstall", "PHONE", "com.example.App"])
 }
 
+@Test @MainActor func appActionsUseTheAppOfTheChosenConfiguration() async throws {
+    // The history has a Debug run. Release is chosen, and nothing was built in it yet.
+    let app = try AppProject()
+    let container = app.model.container
+    app.model.preferences.configurations[container.path + "\0App"] = "Release"
+    try await app.choose("Relaunch")
+    #expect(
+        app.model.status
+            == "Build required: lazyxcode has no build of App in Release for iPhone 17 (27.0). Press r to build and run it."
+    )
+    #expect(await app.runner.commands.isEmpty)
+    // Uninstall asks Xcode for Release's bundle ID, which may differ from Debug's.
+    try await app.choose("Uninstall")
+    let lookup = try #require(await app.runner.actions.first)
+    #expect(lookup.contains("-showBuildSettings"))
+    #expect(Array(lookup.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
+
+    // Once Release has run there, Relaunch reuses that app and records the configuration.
+    var release = BuildRecord(
+        id: "release-001", container: container, scheme: "App", destination: phone, operation: .run,
+        derivedData: app.store.derivedData(slot: 0).path, logPath: app.store.logURL(id: "release-001").path)
+    release.configuration = "Release"
+    release.phase = .succeeded
+    release.product = Product(appPath: app.appPath, bundleID: "com.example.App.release")
+    try app.store.save([release] + app.model.records)
+    app.model.manager = try BuildManager(store: app.store, client: app.model.client)
+    try await app.choose("Relaunch")
+    let record = try #require(app.model.selectedRecord)
+    #expect(record.reuse == .relaunch)
+    #expect(record.configuration == "Release")
+    #expect(record.product?.bundleID == "com.example.App.release")
+    #expect(await app.runner.actions.last?.last == "com.example.App.release")
+}
+
 @Test @MainActor func appDataFolderIsShownAndCopied() async throws {
     let app = try AppProject()
     try await app.choose("Show and copy app data folder")

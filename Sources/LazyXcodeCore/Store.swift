@@ -81,6 +81,9 @@ public struct Preferences: Codable, Sendable {
     public var containers: [String: String] = [:]
     public var schemes: [String: String] = [:]
     public var simulators: [String: String] = [:]
+    /// The build configuration chosen for each project and scheme, keyed like `simulators`. Without one, the scheme's
+    /// default is used.
+    public var configurations: [String: String] = [:]
     public var cloudProducts: [String: String] = [:]
     public var cloudWorkflows: [String: String] = [:]
     public var coverageDisabled: [String: Bool] = [:]
@@ -91,7 +94,7 @@ public struct Preferences: Codable, Sendable {
     public var watch: [String: String] = [:]
     public init() {}
     enum CodingKeys: String, CodingKey {
-        case version, containers, schemes, simulators, cloudProducts, cloudWorkflows, coverageDisabled
+        case version, containers, schemes, simulators, configurations, cloudProducts, cloudWorkflows, coverageDisabled
         case recentURLs, recentLocations, watch
     }
     public init(from decoder: Decoder) throws {
@@ -99,6 +102,7 @@ public struct Preferences: Codable, Sendable {
         containers = try values.decodeIfPresent([String: String].self, forKey: .containers) ?? [:]
         schemes = try values.decodeIfPresent([String: String].self, forKey: .schemes) ?? [:]
         simulators = try values.decodeIfPresent([String: String].self, forKey: .simulators) ?? [:]
+        configurations = try values.decodeIfPresent([String: String].self, forKey: .configurations) ?? [:]
         cloudProducts = try values.decodeIfPresent([String: String].self, forKey: .cloudProducts) ?? [:]
         cloudWorkflows = try values.decodeIfPresent([String: String].self, forKey: .cloudWorkflows) ?? [:]
         coverageDisabled = try values.decodeIfPresent([String: Bool].self, forKey: .coverageDisabled) ?? [:]
@@ -182,8 +186,9 @@ public struct ProjectStore: Sendable {
     public func derivedData(slot: Int) -> URL {
         cache.appendingPathComponent("derived-data/slot-\(slot)")
     }
-    /// Leases the lowest-numbered free slot. Schemes and destinations share a slot, as they do in Xcode, because
-    /// Xcode keeps each platform's products apart. Another slot is only needed while two builds run at once.
+    /// Leases the lowest-numbered free slot. Schemes, destinations, and configurations share a slot, as they do in
+    /// Xcode, because Xcode keeps each configuration's and platform's products apart. Another slot is only needed while
+    /// two builds run at once.
     public func leaseDerivedData() throws -> SlotLease {
         recordContainer()
         for slot in 0..<32 {

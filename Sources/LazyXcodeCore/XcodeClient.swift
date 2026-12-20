@@ -202,10 +202,7 @@ public struct XcodeClient: Sendable {
     }
     public func arguments(for record: BuildRecord) -> [String] {
         var arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
-                "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
-            ]
+            Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary"]
         arguments += record.sanitizers?.arguments ?? []
         if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
@@ -228,6 +225,13 @@ public struct XcodeClient: Sendable {
         }
         return arguments
     }
+    /// The project, scheme, configuration, and destination of an activity. Xcode keeps each configuration's products
+    /// and intermediates in their own folders of the shared DerivedData, so switching back to one stays incremental.
+    private static func target(_ record: BuildRecord) -> [String] {
+        record.container.arguments + ["-scheme", record.scheme]
+            + (record.configuration.map { ["-configuration", $0] } ?? [])
+            + ["-destination", "id=\(record.simulator.id)"]
+    }
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
         let lock = try record.container.lockPackages()
         defer { try? lock?.close() }
@@ -235,8 +239,8 @@ public struct XcodeClient: Sendable {
     }
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments = Self.buildSettingsArguments(
-            record.container, scheme: record.scheme, destination: record.simulator.id,
-            derivedData: record.derivedDataKey)
+            record.container, scheme: record.scheme, configuration: record.configuration,
+            destination: record.simulator.id, derivedData: record.derivedDataKey)
         let lock = try record.container.lockPackages()
         defer { try? lock?.close() }
         let data = try await runner.run("xcodebuild", arguments + (record.sanitizers?.arguments ?? []))

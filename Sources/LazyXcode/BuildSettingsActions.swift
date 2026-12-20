@@ -53,14 +53,9 @@ extension WorkspaceModel {
             status = "Build settings are for local builds. Press m to switch to Local."
             return
         }
-        settingsBrowser = BuildSettingsBrowser()
-        let client = client
-        let container = container
-        configurationsLoad?.cancel()
-        configurationsLoad = Task {
-            let names = await Task.detached(priority: .utility) { client.configurations(container) }.value
-            if !Task.isCancelled && self.container == container { buildConfigurations = names }
-        }
+        // The configuration that builds use.
+        settingsBrowser = BuildSettingsBrowser(configuration: configuration)
+        refreshConfigurations()
         ensureBuildSettings()
     }
 
@@ -252,7 +247,7 @@ extension WorkspaceModel {
     func openBuildSettingsOptions() {
         guard let browser = settingsBrowser else { return }
         let shown = shownConfiguration
-        var configurations = buildConfigurations
+        var configurations = self.configurations
         if let shown, !configurations.contains(shown) { configurations.insert(shown, at: 0) }
         func choose(_ change: @escaping @MainActor (inout BuildSettingsBrowser) -> Void) -> @MainActor () -> Void {
             {

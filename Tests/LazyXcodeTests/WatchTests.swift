@@ -212,6 +212,25 @@ private actor SlowXcode: CommandRunning {
     await model.shutdown()
 }
 
+@Test @MainActor func watchedBuildsUseTheChosenConfigurationAndTheBuildPaneShowsBoth() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    model.chooseConfiguration("Release")
+    model.setWatchMode(.build)
+    let screen = render(model)
+    // Plain-text rendering replaces the title's "·" with "?".
+    #expect(screen.contains("[1] Build ? Watch: Build"))
+    #expect(screen.contains("Configuration"))
+    #expect(screen.contains("Release"))
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.first?.phase == .building }
+    #expect(model.records.first?.configuration == "Release")
+    let build = try #require(await fixture.xcode.builds.last)
+    #expect(Array(build.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
+    await model.shutdown()
+}
+
 @Test @MainActor func turningWatchOffDuringACancellationStartsNothing() async throws {
     let fixture = try WatchFixture()
     defer { fixture.remove() }

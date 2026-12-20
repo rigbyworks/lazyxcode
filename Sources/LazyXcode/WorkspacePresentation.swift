@@ -62,6 +62,7 @@ struct BuildPaneState: Equatable {
                     value: model.destination?.name
                         ?? (model.destinationRefresh != nil ? "Loading…" : "Choose a destination…"),
                     busy: model.destinationRefresh != nil),
+                Setting(label: "Configuration", value: model.configurationLabel),
             ]
             watch = model.watchMode == .off ? nil : model.watchLabel(model.watchMode)
             destinationDetail =

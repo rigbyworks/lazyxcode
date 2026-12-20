@@ -495,16 +495,19 @@ private struct BuildPane: View {
                 if index < 2 || height >= 5 {
                     settingRow(setting, selected: state.focused && state.selectedRow == index)
                 }
+                // The destination's platform and OS, under its row.
+                if index == 1, !state.cloudMode, height >= 9 {
+                    Text("  " + state.destinationDetail).foregroundStyle(.muted).lineLimit(1)
+                }
             }
             if state.cloudMode {
                 if height >= 10 { Text("Read only · [r] Refresh").foregroundStyle(.muted).lineLimit(1) }
             } else {
-                if height >= 8 {
-                    Text(state.destinationDetail).foregroundStyle(.muted).lineLimit(1)
-                }
-                if height >= 10 {
+                if height >= 12 {
                     Text("")
                     Text("[b] Build  [r] Run  [t] Test").foregroundStyle(.info).lineLimit(1)
+                }
+                if height >= 10 {
                     Text(state.cacheDetail).foregroundStyle(state.cacheWarning ? .warning : .muted).lineLimit(1)
                 }
             }
@@ -558,7 +561,8 @@ private struct ActivityPane: View {
                 ?? (requester + record.operationLabel + (record.scheme.isEmpty ? "" : " · "))
             return Row(
                 id: record.id, status: record.statusLabel, title: flags + operation + record.scheme,
-                detail: record.simulator.name, duration: record.duration)
+                detail: ([record.simulator.name] + [record.configuration].compactMap { $0 }).joined(separator: " · "),
+                duration: record.duration)
         }
     }
     var body: some View {
@@ -892,6 +896,7 @@ extension WorkspaceModel {
                 },
                 MenuItem("Choose scheme") { self.openBuildSetting(0) },
                 MenuItem("Choose target") { self.openBuildSetting(1) },
+                MenuItem("Choose configuration") { self.openBuildSetting(2) },
                 MenuItem("Choose project or workspace") { self.openContainers() },
             ]
             items += sanitizerItems(refresh: actionMenu)

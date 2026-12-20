@@ -52,16 +52,22 @@ extension WorkspaceModel {
         guard !isErasing(destination) else { return }
         let container = container
         let scheme = scheme
+        // The app built in the configuration a run would use.
+        let configuration = buildConfiguration(for: .run)
         let token = generation
         load("Finding the last build of \(scheme)...") {
-            guard let app = await manager.lastBuiltApp(scheme: scheme, destination: destination),
+            guard
+                let app = await manager.lastBuiltApp(
+                    scheme: scheme, configuration: configuration, destination: destination),
                 FileManager.default.fileExists(atPath: app.product.appPath)
-            else { throw BuildManager.buildRequired(scheme: scheme, destination: destination) }
+            else {
+                throw BuildManager.buildRequired(scheme: scheme, configuration: configuration, destination: destination)
+            }
             try Task.checkCancellation()
             guard token == self.generation, !self.isErasing(destination) else { return }
             let id = try await manager.start(
-                container: container, scheme: scheme, destination: destination, operation: .run,
-                reusing: (app, kind))
+                container: container, scheme: scheme, configuration: configuration, destination: destination,
+                operation: .run, reusing: (app, kind))
             guard token == self.generation else { return }
             self.selectedRecordID = id
             self.resetOutput()
@@ -186,13 +192,17 @@ extension WorkspaceModel {
         if showingDevices { deviceStatus = message }
     }
 
-    /// The bundle ID of the last app built for the scheme, or else the one in the scheme's build settings.
+    /// The bundle ID of the last app built for the scheme in the configuration a run would use, or else the one in the
+    /// scheme's build settings for it.
     private func bundleID(scheme: String, destination: Destination, manager: BuildManager) async throws -> String {
-        if let app = await manager.lastBuiltApp(scheme: scheme, destination: destination) {
+        let configuration = buildConfiguration(for: .run)
+        if let app = await manager.lastBuiltApp(scheme: scheme, configuration: configuration, destination: destination)
+        {
             return app.product.bundleID
         }
         try Task.checkCancellation()
-        return try await client.appBundleID(manager.store.container, scheme: scheme, destination: destination)
+        return try await client.appBundleID(
+            manager.store.container, scheme: scheme, configuration: configuration, destination: destination)
     }
 
     /// Stops this process's runs of the app before it is uninstalled, so they end as stopped rather than crashed.

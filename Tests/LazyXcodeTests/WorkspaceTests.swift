@@ -228,7 +228,7 @@ func destinationRefreshPreservesOpenPickerSelection(keepSelection: Bool) async t
     _ = view.handle(KeyPress(.escape))
     model.buildRow = 0
     model.move(-1)
-    #expect(model.buildRow == 1)
+    #expect(model.buildRow == 2)
     model.move(1)
     #expect(model.buildRow == 0)
     #expect(model.footer(width: 44).contains("[?] Help"))
@@ -452,7 +452,10 @@ func destinationRefreshPreservesOpenPickerSelection(keepSelection: Bool) async t
 func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     let model = sampleModel()
     model.schemes = ["Example"]
-    for (action, title, row) in [("Choose scheme", "Scheme", 0), ("Choose target", "Destination", 1)] {
+    for (action, title, row) in [
+        ("Choose scheme", "Scheme", 0), ("Choose target", "Destination", 1),
+        ("Choose configuration", "Configuration", 2),
+    ] {
         model.pane = pane
         model.detailText = "Test results"
         model.detailActions = [MenuItem("Result action") {}]
