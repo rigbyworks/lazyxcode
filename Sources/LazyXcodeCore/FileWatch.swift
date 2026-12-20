@@ -80,11 +80,21 @@ public enum FileEvents {
 }
 
 /// Watches a project directory and reports each burst of changes once, after the files have been quiet for the
-/// debounce interval. Changes in build output, version control, Xcode's per-user state, and files that git ignores
-/// don't count.
+/// debounce interval. Changes in build output, version control, Xcode's per-user state, package resolution, and files
+/// that git ignores don't count.
 public struct ProjectWatcher: Sendable {
     /// Directories and files whose changes never count, wherever they are in the project.
-    public static let ignoredNames: Set<String> = [".git", ".build", "DerivedData", "xcuserdata", ".DS_Store"]
+    ///
+    /// Package actions and Xcode's own package resolution during a build write Package.resolved and checkouts in
+    /// SourcePackages. Counting them would restart the build that wrote them.
+    public static let ignoredNames: Set<String> = [
+        ".git", ".build", "DerivedData", "xcuserdata", ".DS_Store", "SourcePackages", "Package.resolved",
+    ]
+    /// Whether changes to a file or directory with this name never count, such as the copy of Package.resolved
+    /// that Update packages keeps while it runs.
+    static func ignores(_ name: Substring) -> Bool {
+        ignoredNames.contains(String(name)) || name.hasPrefix(".Package.resolved-")
+    }
     /// The project directory with symbolic links resolved, as FSEvents reports paths.
     public let root: String
     let runner: any CommandRunning
@@ -159,8 +169,7 @@ public struct ProjectWatcher: Sendable {
                 !excluded.contains(where: { path == $0 || path.hasPrefix($0 + "/") })
             else { continue }
             let relative = String(path.dropFirst(root.count + 1))
-            guard !relative.isEmpty, Self.ignoredNames.isDisjoint(with: relative.split(separator: "/").map(String.init))
-            else { continue }
+            guard !relative.isEmpty, !relative.split(separator: "/").contains(where: Self.ignores) else { continue }
             if !candidates.contains(relative) { candidates.append(relative) }
         }
         guard !candidates.isEmpty else { return [] }

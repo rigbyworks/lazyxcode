@@ -16,6 +16,13 @@ private actor SlowXcode: CommandRunning {
     var holdStops = false
     var gates: [CheckedContinuation<Void, Never>] = []
     var stopping: Int { gates.count }
+    /// Package resolution waits until `releasePackages()`, and isn't stopped by cancellation.
+    var packageGates: [CheckedContinuation<Void, Never>] = []
+    var resolving: Int { packageGates.count }
+    func releasePackages() {
+        for gate in packageGates { gate.resume() }
+        packageGates = []
+    }
     func holdStopping() { holdStops = true }
     func finishBuildsAtOnce() { quickBuilds = true }
     func releaseStops() {
@@ -31,6 +38,9 @@ private actor SlowXcode: CommandRunning {
             return Data(
                 #"[{"buildSettings":{"WRAPPER_EXTENSION":"app","PRODUCT_BUNDLE_IDENTIFIER":"com.example.app","FULL_PRODUCT_NAME":"App.app","TARGET_BUILD_DIR":"/build"}}]"#
                     .utf8)
+        case "xcodebuild" where arguments.contains("-resolvePackageDependencies"):
+            await withCheckedContinuation { packageGates.append($0) }
+            return Data()
         case "xcodebuild" where arguments.last == "build" || arguments.last == "test":
             builds.append(arguments)
             output?(Data("SwiftCompile normal arm64 /src/App.swift\n".utf8))
@@ -87,6 +97,16 @@ private actor SlowXcode: CommandRunning {
 
 /// Waits by counting polls rather than wall time, like `pollUntil`, since the model works on the main actor too.
 @MainActor private func waitUntil(_ condition: () -> Bool) async throws { try await pollUntil(condition) }
+
+/// Like `waitUntil`, for a condition that asks an actor.
+@MainActor private func waitUntilAsync(_ condition: () async -> Bool) async throws {
+    var remaining = 3000
+    while await !condition() && remaining > 0 {
+        remaining -= 1
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(await condition())
+}
 
 /// Waits until a cancelled build or app is held from stopping.
 @MainActor private func waitUntilStopping(_ xcode: SlowXcode) async throws {
@@ -364,5 +384,32 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     try await waitUntil { model.records.count == 3 }
     #expect(model.records.first?.testTargets == ["AppTests/LoginTests"])
     #expect(model.records.first?.repetition == repetition)
+    await model.shutdown()
+}
+
+@Test @MainActor func aSaveDuringAPackageActionBuildsOnceItFinishes() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    model.setWatchMode(.build)
+    model.queue(.resolvePackages)
+    try await waitUntilAsync { await fixture.xcode.resolving == 1 }
+    // The build waits for the package action, which keeps going, rather than being refused and dropping the change.
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.status == "Waiting for Resolve packages before the build..." }
+    #expect(model.records.map(\.operation) == [.resolvePackages])
+    #expect(model.records.first?.phase == .resolving)
+    // The package checkout and Package.resolved that the action writes don't start another build.
+    fixture.save(
+        "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+        "SourcePackages/checkouts/Kit/Package.swift")
+    await fixture.xcode.releasePackages()
+    try await waitUntil { model.records.count == 2 && model.records.first?.phase == .building }
+    #expect(model.records.map(\.operation) == [.build, .resolvePackages])
+    #expect(model.records.last?.phase == .succeeded)
+    #expect(model.status == "Sources/App.swift changed · started build")
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(model.records.count == 2)
+    #expect(await fixture.xcode.builds.count == 1)
     await model.shutdown()
 }

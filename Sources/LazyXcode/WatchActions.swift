@@ -109,6 +109,18 @@ extension WorkspaceModel {
                     watchChanges = []
                     return
                 }
+                // BuildManager refuses to build during a package action, which would drop the changes. Wait for it
+                // instead, never cancelling it, and look again.
+                if let manager,
+                    let action = manager.records.first(where: {
+                        $0.phase.active && $0.operation?.packageTitle != nil && manager.log($0.id) != nil
+                    })
+                {
+                    status =
+                        "Waiting for \(action.operation?.packageTitle ?? "packages") before the \(operation.rawValue)..."
+                    await manager.wait(action.id)
+                    continue
+                }
                 let changed = watchChanges
                 watchChanges = []
                 let what = changed.count == 1 ? changed[0] : "\(changed.count) files"
