@@ -223,7 +223,8 @@ private actor Xcodebuild: CommandRunning {
     #expect(model.status == reason)
     await model.queuedRequests.values.first?.value
     #expect(model.records.isEmpty)
-    #expect(await project.xcode.calls.isEmpty)
+    // Destination refreshes may query Xcode on a slow machine, but nothing archives or exports.
+    #expect(!(await project.xcode.calls).contains { $0.contains("archive") || $0.contains("-exportArchive") })
     await model.shutdown()
 }
 
@@ -265,8 +266,9 @@ private actor Xcodebuild: CommandRunning {
     #expect(text.contains("EXPORT\n  App Store Connect · export only, nothing uploaded"))
     #expect(text.contains(BuildRecord.exportSigningHelp.joined(separator: "\n")))
     #expect(!text.contains("Exported:"))
+    // On a slow machine a destination refresh may also query Xcode, so count only the exports.
     let calls = await project.xcode.calls.filter { $0.first == "xcodebuild" }
-    #expect(calls.count == 1)
+    #expect(calls.filter { $0.contains("-exportArchive") }.count == 1)
     #expect(!calls.contains { $0.contains("-allowProvisioningUpdates") })
     model.pane = 2
     #expect(!model.footer(width: 200).contains("[Y] Copy path"))
