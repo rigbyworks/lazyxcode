@@ -188,6 +188,7 @@ extension WorkspaceModel {
                 ? " [R] Reset to scheme   [Esc] Close"
                 : " [Enter] Save  [Esc] Cancel  [Ctrl-U] Clear"
         }
+        if textPrompt != nil { return " [Enter] Send  [Esc] Cancel  [Ctrl-U] Clear" }
         if simulatorDraft != nil {
             return simulatorCreation == nil
                 ? " [Enter] Create  [Esc] Cancel  [Ctrl-U] Clear" : " Creating simulator...  [Esc] Cancel"
