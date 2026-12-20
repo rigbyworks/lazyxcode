@@ -39,6 +39,9 @@ final class WorkspaceModel {
     var destinationID = ""
     var manager: BuildManager?
     var preferences: Preferences
+    var sanitizers = Sanitizers() { didSet { sanitizerRevision += 1 } }
+    var pinSanitizers = false { didSet { sanitizerRevision += 1 } }
+    @ObservationIgnored private var sanitizerRevision = 0
     var status = "Loading schemes and destinations..."
     var pane = 0
     var showingDevices = false
@@ -484,25 +487,37 @@ final class WorkspaceModel {
         let scheme = original?.scheme ?? scheme
         let coverage = original?.coverage ?? coverage
         let token = generation
+        let flags = sanitizers
+        var reservation: Int?
+        func reserveSanitizers() {
+            // Reserve one-shot flags before asynchronous cleanup. Discovery still needs
+            // them for the individual test the user chooses.
+            if operation != .discoverTests, !pinSanitizers, flags != Sanitizers() {
+                sanitizers = Sanitizers()
+                reservation = sanitizerRevision
+            }
+        }
         func start() {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                targets: targets, scope: scope, coverage: coverage, sanitizers: flags, reservation: reservation)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
         {
             // Clearing other projects finishes after the menu closes, so start what was asked for even if
             // the selection has changed since, and nothing at all if the project has.
-            warnLowSpace(free, then: start)
+            warnLowSpace(free, onContinue: reserveSanitizers, then: start)
             return
         }
+        reserveSanitizers()
         start()
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
+        destination: Destination, targets: [String], scope: String, coverage: Bool, sanitizers: Sanitizers,
+        reservation: Int?
     ) {
         let token = generation
         let requestID = UUID()
@@ -511,7 +526,7 @@ final class WorkspaceModel {
             do {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage, sanitizers: sanitizers)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
@@ -519,7 +534,12 @@ final class WorkspaceModel {
                 if operation == .discoverTests { discoveryRecordID = id }
                 status = "Started \(operation.rawValue)"
                 syncTerminalStatus()
-            } catch { if !Task.isCancelled && token == generation { status = error.localizedDescription } }
+            } catch {
+                guard !Task.isCancelled, token == generation else { return }
+                // A rejected request didn't start a run. Preserve any newer choices.
+                if reservation == sanitizerRevision { self.sanitizers = sanitizers }
+                status = error.localizedDescription
+            }
         }
     }
     func tick() {
@@ -738,7 +758,9 @@ final class WorkspaceModel {
                 "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n\nPress ? for keyboard help."
         }
         if raw { return pageEnd == nil ? OutputFormatter.rawWindow(outputText) : outputText }
-        let header = "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\n\n"
+        let flags = record.sanitizers.map { " · " + $0.label } ?? ""
+        let header =
+            "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\(flags)\n\n"
         var text = header + (outputSummary?.text(now: clock, phase: record.phase) ?? "Loading build summary...")
         if let error = record.error, !error.isEmpty { text += "\n\n[\(record.statusLabel)] \(error)" }
         if !record.phase.active && record.resultBundlePath != nil {

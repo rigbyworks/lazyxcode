@@ -39,7 +39,7 @@ extension WorkspaceModel {
                     self.toggleCoverage()
                     self.testMenu()
                 },
-            ])
+            ] + sanitizerItems { if selectionIsCurrent() { self.testMenu() } })
     }
     private func runTestKind(ui: Bool, run: @escaping @MainActor ([String]) -> Void) {
         let client = client

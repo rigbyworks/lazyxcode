@@ -34,7 +34,8 @@ public final class BuildManager {
     ///   - requester: Who started the activity from outside the TUI, such as `cli`.
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
-        targets: [String] = [], scope: String = "All tests", coverage: Bool = true, requester: String? = nil,
+        targets: [String] = [], scope: String = "All tests", coverage: Bool = true,
+        sanitizers: Sanitizers = Sanitizers(), requester: String? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
@@ -55,6 +56,7 @@ public final class BuildManager {
             id: id, container: container, scheme: scheme, destination: destination,
             operation: operation, derivedData: lease.url.path, logPath: store.logURL(id: id).path)
         record.requester = requester
+        if sanitizers != Sanitizers() { record.sanitizers = sanitizers }
         let log: ActivityLog
         do {
             if operation == .test || operation == .discoverTests {

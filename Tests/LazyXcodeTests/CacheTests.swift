@@ -120,18 +120,23 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         model.lowSpaceAcknowledged = false
         model.refreshCacheSize()
         try await waitUntil { model.otherProjectsBytes != nil }
+        model.sanitizers = Sanitizers(mode: .thread)
         model.queue(.build)
         try choose(model, "Clear other projects")
+        #expect(model.sanitizers == Sanitizers())
+        model.sanitizers = Sanitizers(mode: .address)
         // The selection changes while other projects' DerivedData is still being cleared.
         model.scheme = "Changed"
         model.destinationID = "pad"
         if switchesProject { model.generation = UUID() }
         try await waitUntil { model.cacheClearing == nil && model.queuedRequests.isEmpty }
         try await waitUntil { model.manager?.active == false }
+        #expect(model.sanitizers == Sanitizers(mode: .address))
         model.scheme = "App"
         model.destinationID = "phone"
     }
     #expect(model.records.count == 1)
+    #expect(model.records.first?.sanitizers == Sanitizers(mode: .thread))
     #expect(model.records.first?.scheme == "App")
     #expect(model.records.first?.simulator.id == "phone")
     await model.shutdown()

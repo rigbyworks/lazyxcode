@@ -198,6 +198,7 @@ public struct XcodeClient: Sendable {
                 "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
                 "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
             ]
+        arguments += record.sanitizers?.arguments ?? []
         if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
             if record.operation == .discoverTests, let path = record.enumerationPath {
@@ -224,7 +225,7 @@ public struct XcodeClient: Sendable {
                 "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
                 "-derivedDataPath", record.derivedDataKey, "-showBuildSettings", "-json",
             ]
-        let data = try await runner.run("xcodebuild", arguments)
+        let data = try await runner.run("xcodebuild", arguments + (record.sanitizers?.arguments ?? []))
         let products = try JSONValue.decode(data).array.compactMap { value -> Product? in
             let settings = value["buildSettings"]
             guard settings["WRAPPER_EXTENSION"].string == "app", settings["SKIP_INSTALL"].string != "YES",

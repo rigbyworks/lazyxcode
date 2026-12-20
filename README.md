@@ -66,6 +66,14 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
 6. Press `:` to search every available action.
 
+### Run with sanitizers
+
+Press `:` and type `sanitizer`, or press `t` to open the test picker. Press Enter to toggle **Address Sanitizer** (ASan), **Thread Sanitizer** (TSan), or **Undefined Behavior Sanitizer** (UBSan). ASan and TSan can't run together, so selecting one turns the other off. You can combine UBSan with either.
+
+Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
+
+Output highlights reports from the app console and tests and lists them under **Diagnostics**. When the report includes a source location, press `n` to highlight it and Enter to open it in your editor.
+
 ### Open diagnostics in your editor
 
 Every compiler diagnostic, test failure, and other `file:line` location in the Output pane can open in your editor. Press `n` or `N` to highlight the next or previous one, then Enter to open it. Esc clears the highlight.

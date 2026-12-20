@@ -239,7 +239,7 @@ struct WorkspaceView: View {
         Local
           b               Build
           r               Build and run
-          t               All / unit / UI / individual tests and coverage
+          t               Tests, coverage, and sanitizers
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations
@@ -287,9 +287,12 @@ private struct HeaderView: View {
     let model: WorkspaceModel
     let width: Int
     var body: some View {
+        let flags = model.cloudMode ? "" : model.sanitizerLabel
         HStack(spacing: 1) {
             Text(" lazyxcode").bold().foregroundStyle(.info)
-            Text(OutputFormatter.truncate(model.container.name, width: max(1, width - (width >= 80 ? 43 : 30)))).bold()
+            let available = width - (width >= 80 ? 43 : 30) - (flags.isEmpty ? 0 : flags.count + 1)
+            if available > 0 { Text(OutputFormatter.truncate(model.container.name, width: available)).bold() }
+            if !flags.isEmpty { Text(flags).bold().foregroundStyle(.warning) }
             Spacer(minLength: 0)
             if width >= 80 { Text("[d] Devices").foregroundStyle(.info) }
             Text(model.cloudMode ? "Cloud  [m] Local " : "Local  [m] Cloud ").foregroundStyle(.muted)
@@ -467,7 +470,8 @@ private struct ActivityPane: View {
         return model.records.map {
             Row(
                 id: $0.id, status: $0.statusLabel,
-                title: ($0.requester.map { "[\($0)] " } ?? "") + $0.operationLabel + " · " + $0.scheme,
+                title: ($0.requester.map { "[\($0)] " } ?? "") + ($0.sanitizers.map { $0.label + " " } ?? "")
+                    + $0.operationLabel + " · " + $0.scheme,
                 detail: $0.simulator.name, duration: $0.duration)
         }
     }
@@ -577,6 +581,8 @@ func outputStyle(_ line: String) -> SemanticShapeStyle {
     if line.contains("error:") || line.contains("✗") || line.contains("FAILED") || line.hasPrefix("[FAIL]") {
         return .danger
     }
+    if line.contains("AddressSanitizer:") || line.contains("UndefinedBehaviorSanitizer:") { return .danger }
+    if line.contains("ThreadSanitizer:") { return .warning }
     if line == "CRASH" || line.hasPrefix("[CRASH]") || line.hasPrefix("[lazyxcode] App crashed:") {
         return .danger
     }
@@ -780,6 +786,7 @@ extension WorkspaceModel {
                 MenuItem("Choose target") { self.openBuildSetting(1) },
                 MenuItem("Choose project or workspace") { self.openContainers() },
             ]
+            items += sanitizerItems(refresh: actionMenu)
         }
         showMenu("Actions", items)
     }
