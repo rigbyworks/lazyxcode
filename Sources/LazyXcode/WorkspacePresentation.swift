@@ -192,16 +192,21 @@ extension WorkspaceModel {
         }
         if loading { return " [Esc / x] Cancel   [:] Actions" }
         if showingDevices && filteringDevices { return " [Enter] Actions   [Esc] Clear filter" }
-        // Workspace shortcuts are unavailable while Devices is open.
+        // Workspace shortcuts are unavailable while Devices or Build settings is open.
         let anchors =
-            showingDevices
+            showingDevices || settingsBrowser != nil
             ? []
             : [
                 width >= 64
                     ? "[:] Actions   [m] \(cloudMode ? "Local" : "Cloud")   [?] Help" : "[:] Actions  [?] Help"
             ]
         let hints: [String]
-        if showingDevices {
+        if let settingsBrowser {
+            hints = [
+                "[Enter] Copy", "[Tab] Configuration, compare", "[Ctrl-R] Reload",
+                settingsBrowser.query.isEmpty ? "[Esc] Close" : "[Esc] Clear filter",
+            ]
+        } else if showingDevices {
             hints = deviceShortcuts
         } else if pane == 2 && highlightedLocation != nil {
             hints = ["[Enter] Open in editor", "[n/N] Next/previous", "[Esc] Clear"]
@@ -254,7 +259,7 @@ extension BuildRecord {
     }
     var operationLabel: String {
         switch operation {
-        case .run: "Run"
+        case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
         default: "Build"
