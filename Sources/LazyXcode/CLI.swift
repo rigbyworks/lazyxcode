@@ -43,7 +43,7 @@ enum CLI {
         When lazyxcode is open in this directory, build, run, test, and analyze run in it and show live in its
         Activity pane. Add --standalone to run them on their own.
 
-        Keys: b build, r run, t tests, A analyze, u unified log, m cloud, : actions, ? help, q quit.
+        Keys: b build, r run, t tests, z analyze, u unified log, m cloud, : actions, ? help, q quit.
         """
 }
 

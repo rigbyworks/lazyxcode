@@ -261,12 +261,15 @@ private struct ResultBundles: CommandRunning {
             """))
 }
 
-@Test @MainActor func shiftAStartsAnAnalysisActivity() async throws {
+@Test @MainActor func zStartsAnAnalysisActivity() async throws {
     let project = try AnalyzedProject()
     let model = project.model
     let view = WorkspaceView(model: model, live: false)
-    #expect(WorkspaceView.help.contains("A               Analyze with Xcode's static analyzer"))
+    #expect(WorkspaceView.help.contains("z               Analyze with Xcode's static analyzer"))
+    // A is left for other actions, such as Archive.
     _ = view.handle(KeyPress(.character("A")))
+    #expect(model.queuedRequests.isEmpty)
+    _ = view.handle(KeyPress(.character("z")))
     for request in Array(model.queuedRequests.values) { await request.value }
     let record = try #require(model.manager?.records.first)
     #expect(record.operation == .analyze)

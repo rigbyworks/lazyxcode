@@ -191,7 +191,7 @@ struct WorkspaceView: View {
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
-        case .character("A"): if !model.cloudMode { model.queue(.analyze) }
+        case .character("z"): if !model.cloudMode { model.queue(.analyze) }
         case .character("x"): model.cancelSelected()
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
@@ -241,7 +241,7 @@ struct WorkspaceView: View {
           b               Build
           r               Build and run
           t               All / unit / UI / individual tests and coverage
-          A               Analyze with Xcode's static analyzer
+          z               Analyze with Xcode's static analyzer
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations

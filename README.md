@@ -49,7 +49,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
 - **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
-- **Static analysis** with Xcode's analyzer. Its issues are listed apart from compiler warnings and marked new, unchanged, or resolved since the scheme's previous analysis. Press `A`.
+- **Static analysis** with Xcode's analyzer. Its issues are listed apart from compiler warnings and marked new, unchanged, or resolved since the scheme's previous analysis. Press `z`.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
 - **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators is an incremental build. A second copy is made only while two builds run at once.
@@ -113,7 +113,7 @@ CRASH
 
 ### Analyze with the static analyzer
 
-Press `A`, or choose **Analyze** from the `:` menu, to run the selected scheme's analyze action for the selected destination. It shows in Activity as `Analyze`, and the Output pane lists the compiler's diagnostics under **DIAGNOSTICS** and the analyzer's issues under **ANALYZER ISSUES**, each with its file, line, column, checker, and message:
+Press `z`, or choose **Analyze** from the `:` menu, to run the selected scheme's analyze action for the selected destination. It shows in Activity as `Analyze`, and the Output pane lists the compiler's diagnostics under **DIAGNOSTICS** and the analyzer's issues under **ANALYZER ISSUES**, each with its file, line, column, checker, and message:
 
 ```
 ANALYZER ISSUES (3) · 1 new, 2 unchanged, 1 resolved
@@ -288,7 +288,7 @@ Press `?` in the app for the full list.
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |
-| `A` | Analyze with the static analyzer |
+| `z` | Analyze with the static analyzer |
 | `x` | Cancel the selected activity |
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |
