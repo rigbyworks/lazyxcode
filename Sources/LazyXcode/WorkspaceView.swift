@@ -343,8 +343,7 @@ private struct StatusView: View {
     var body: some View {
         let status = OutputFormatter.sanitize(
             model.showingDevices && !model.loading
-                ? model.deviceStatus
-                : model.recording?.message ?? (model.cloudMode && !model.loading ? model.cloudStatus : model.status)
+                ? model.deviceStatus : model.cloudMode && !model.loading ? model.cloudStatus : model.status
         )
         .replacingOccurrences(of: "\n", with: " · ")
         HStack(spacing: 1) {
@@ -359,7 +358,7 @@ private struct StatusView: View {
             )
             .foregroundStyle(.muted)
             Spacer(minLength: 0)
-            Text("[i] Details ").foregroundStyle(.info)
+            Text(model.recording?.phase == .recording ? "REC  [i] " : "[i] Details ").foregroundStyle(.info)
         }.frame(width: width, height: 1, alignment: .leading)
     }
 }

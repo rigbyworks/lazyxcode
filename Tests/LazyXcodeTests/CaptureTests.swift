@@ -33,10 +33,11 @@ private actor CaptureRunner: CommandRunning {
     }
 
     func record(
-        _ executable: String, _ arguments: [String], until stop: AsyncStream<Void>,
+        _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
         started: @escaping @Sendable () async -> Void
     ) async throws {
         calls.append([executable] + arguments)
+        #expect(readyMessage == (arguments.first == "simctl" ? "Recording started" : nil))
         await started()
         for await _ in stop {
             try Data("movie".utf8).write(to: URL(fileURLWithPath: try #require(arguments.last)))
@@ -217,4 +218,49 @@ func captureRecordingSavesAndRestoresTheStatusBar(stop: String) async throws {
             "xcrun", "devicectl", "device", "capture", "screen-record", "--device", "PHONE", "--destination",
             result.file.path,
         ]))
+}
+
+@Test @MainActor func bootedSimulatorOffersCaptureAndSimulatorActionsInBothMenus() throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let model = WorkspaceModel(containers: [try fixture.container], client: XcodeClient(runner: CaptureRunner()))
+    model.simulatorInventory = try SimulatorInventory.parse(
+        Data(
+            #"{"runtimes":[],"devices":{"ios":[{"udid":"SIM","name":"Phone","state":"Booted","isAvailable":true}]}}"#
+                .utf8))
+    model.destinations = model.managedDevices
+    model.destinationID = "SIM"
+    let view = WorkspaceView(model: model, live: false)
+    for devices in [false, true] {
+        model.showingDevices = devices
+        _ = view.handle(KeyPress(devices ? .return : .character(":")))
+        let items = try #require(model.menu?.items.map(\.title))
+        let prefix = devices ? "" : "Simulator: "
+        for action in ["Open URL", "Send push", "Permissions", "Location", "Appearance"] {
+            #expect(items.contains(prefix + action + "..."))
+        }
+        for action in ["Screenshot", "Record", "Clean status bar: off"] {
+            #expect(items.contains(action))
+        }
+        _ = view.handle(KeyPress(.escape))
+    }
+}
+
+@Test @MainActor func recordingKeepsSimulatorActionErrorsVisible() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let model = WorkspaceModel(
+        containers: [try fixture.container], client: XcodeClient(runner: CaptureRunner(fail: "appearance")))
+    model.destinations = [Destination(id: "SIM", name: "iPhone", state: "Booted")]
+    model.destinationID = "SIM"
+    model.recording = Recording(device: "iPhone", phase: .recording)
+    let view = WorkspaceView(model: model, live: false)
+    choose(":appearance", in: view)
+    choose("dark", in: view)
+    await model.pending?.value
+    let output = RenderOnce.render(
+        view.frame(width: 80, height: 16), width: 80,
+        environment: ["NO_COLOR": "1", "LANG": "en_US.UTF-8"], isStdoutTTY: false)
+    #expect(output.contains("Unsupported appearance"))
+    #expect(output.contains("REC  [i]"))
 }

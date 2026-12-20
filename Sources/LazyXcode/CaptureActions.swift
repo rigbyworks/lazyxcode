@@ -28,7 +28,7 @@ extension WorkspaceModel {
     func captureActions(for device: Destination? = nil) -> [MenuItem] {
         if let recording {
             return [
-                MenuItem("Record · \(recording.action) \(recording.device)") {
+                MenuItem("Record · Stop \(recording.device)") {
                     self.closeMenu()
                     self.showingDevices = false
                     self.stopRecording()
@@ -69,8 +69,11 @@ extension WorkspaceModel {
                 let capture = try await client.capture(
                     device, clean: cleanStatusBar, directory: captureDirectory, stateRoot: captureStateRoot, until: stop
                 ) { @MainActor in
-                    guard !Task.isCancelled, let current = self.recording, current.phase == .preparing else { return }
+                    guard !Task.isCancelled, self.captureTask?.isCancelled == false,
+                        let current = self.recording, current.phase == .preparing
+                    else { return }
                     self.recording?.phase = .recording
+                    if self.status == current.message { self.status = "Recording \(current.device)" }
                     if self.cloudMode, self.savedLocalOutput.detail == current.message {
                         self.savedLocalOutput.detail = self.recording?.message
                     } else if self.detailText == current.message {
@@ -103,6 +106,9 @@ extension WorkspaceModel {
         self.recording?.phase = .saving
         recording.stop.continuation.yield()
         recording.stop.continuation.finish()
-        if let message = self.recording?.message, !cloudMode { showDetail(message) }
+        if let message = self.recording?.message {
+            status = message
+            if !cloudMode { showDetail(message) }
+        }
     }
 }

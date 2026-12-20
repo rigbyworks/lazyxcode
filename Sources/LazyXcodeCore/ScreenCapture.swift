@@ -22,9 +22,7 @@ extension XcodeClient {
     ) async throws -> ScreenCapture {
         guard !device.isMac else { throw AppError("Choose a booted simulator or connected device to capture.") }
         // The target picker can predate a run that booted this simulator.
-        if device.isSimulator, try await simulatorStates()[device.id] != "Booted" {
-            throw AppError("Open \(device.name) before capturing its screen.")
-        }
+        if device.isSimulator { try await requireBooted(device) }
         let video = stop != nil
         let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
         let name = "\(video ? "Recording" : "Screenshot")-\(stamp)-\(UUID().uuidString.prefix(8))"
@@ -55,7 +53,10 @@ extension XcodeClient {
         do {
             try Task.checkCancellation()
             if let stop {
-                try await runner.record("xcrun", arguments, until: stop, started: started)
+                // simctl confirms the first frame on stderr. devicectl has no such contract.
+                try await runner.record(
+                    "xcrun", arguments, readyMessage: device.isSimulator ? "Recording started" : nil,
+                    until: stop, started: started)
             } else {
                 try await runner.run("xcrun", arguments)
             }
