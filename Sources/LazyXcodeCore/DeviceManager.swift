@@ -125,4 +125,12 @@ extension XcodeClient {
         }
         return id
     }
+
+    /// Shuts the simulator down if it is running, then erases all its content and settings.
+    public func eraseSimulator(_ id: String) async throws {
+        do { try await runner.run("xcrun", ["simctl", "shutdown", id]) } catch {
+            if !error.localizedDescription.contains("current state: Shutdown") { throw error }
+        }
+        try await runner.run("xcrun", ["simctl", "erase", id])
+    }
 }

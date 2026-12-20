@@ -265,6 +265,7 @@ extension WorkspaceModel {
                 actions.append(
                     MenuItem("Open simulator") {
                         self.closeMenu()
+                        guard !self.isErasing(device) else { return }
                         self.load("Opening \(device.name)...") {
                             try await self.client.boot(device)
                             try Task.checkCancellation()
@@ -272,6 +273,7 @@ extension WorkspaceModel {
                             self.refreshDevices(force: true, note: self.status)
                         }
                     })
+                actions.append(MenuItem("Erase content and settings...") { self.requestErase(device) })
             }
             if device.isSimulator && device.state == "Booted" { actions += simulatorActionItems(device) }
         }
