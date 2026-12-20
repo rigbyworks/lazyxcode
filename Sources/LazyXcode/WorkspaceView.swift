@@ -300,6 +300,8 @@ struct WorkspaceView: View {
           q / Ctrl-C      Quit and cancel active commands
 
         Local
+          :               Screenshot, Record, Clean status bar
+          Esc             Stop and save a recording
           b               Build
           r               Build and run
           a               Relaunch, reinstall, or uninstall the app, show
@@ -315,7 +317,7 @@ struct WorkspaceView: View {
           n               New simulator, in Local mode
           p               Pin or unpin the highlighted device
           R               Refresh simulators and devices
-          Enter           Device actions
+          Enter           Device actions, including Screenshot and Record
           Esc             Clear the filter, then close
           d               Close
           Ctrl-U          Clear the new simulator name
@@ -412,7 +414,7 @@ private struct StatusView: View {
             )
             .foregroundStyle(.muted)
             Spacer(minLength: 0)
-            Text("[i] Details ").foregroundStyle(.info)
+            Text(model.recording?.phase == .recording ? "REC  [i] " : "[i] Details ").foregroundStyle(.info)
         }.frame(width: width, height: 1, alignment: .leading)
     }
 }
@@ -625,7 +627,7 @@ private struct OutputPane: View {
         let position = "\(min(lines.count, offset + 1))-\(min(lines.count, offset + count))/\(lines.count)"
         let state =
             model.detailText != nil
-            ? "Esc back"
+            ? (model.recording?.message == model.detailText ? "Capture" : "Esc back")
             : empty
                 ? "Ready"
                 : model.pageEnd != nil && !model.cloudMode
@@ -839,6 +841,7 @@ extension WorkspaceModel {
                 }
             ]
             items += targetSimulatorItems()
+            items += captureActions()
             items += [
                 MenuItem("Build") {
                     self.closeMenu()

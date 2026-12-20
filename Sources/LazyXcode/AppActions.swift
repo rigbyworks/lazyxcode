@@ -146,7 +146,7 @@ extension WorkspaceModel {
                 markErasing()
             }
             do {
-                try await client.eraseSimulator(device.id)
+                try await client.eraseSimulator(device.id, stateRoot: preferencesRoot)
                 report("Erased \(device.name)")
             } catch { report("Could not erase \(device.name): \(error.localizedDescription)") }
             if showingDevices && !shuttingDown { refreshDevices(force: true, note: deviceStatus) }
@@ -166,6 +166,9 @@ extension WorkspaceModel {
     /// Why the simulator can't be erased now, if it can't.
     func eraseBlocker(_ device: Destination) -> String? {
         if let erasing { return "Wait for \(erasing.device.name) to finish erasing" }
+        if capturing?.device.id == device.id {
+            return "Can't erase \(device.name) while a screen capture is in progress"
+        }
         let records = managers.values.flatMap(\.records) + (manager?.records ?? [])
         if let record = records.first(where: { $0.simulator.id == device.id && $0.phase.active }) {
             return "Can't erase \(device.name) while the \(record.operationLabel.lowercased()) of \(record.scheme) "
