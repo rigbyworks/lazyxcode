@@ -185,6 +185,7 @@ extension WorkspaceModel {
     }
     func footer(width: Int) -> String {
         if menu != nil { return " [Enter] Select   [Esc] Back" }
+        if textPrompt != nil { return " [Enter] Send  [Esc] Cancel  [Ctrl-U] Clear" }
         if simulatorDraft != nil {
             return simulatorCreation == nil
                 ? " [Enter] Create  [Esc] Cancel  [Ctrl-U] Clear" : " Creating simulator...  [Esc] Cancel"
