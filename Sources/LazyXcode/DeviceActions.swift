@@ -273,6 +273,7 @@ extension WorkspaceModel {
                         }
                     })
             }
+            if device.isSimulator && device.state == "Booted" { actions += simulatorActionItems(device) }
         }
         actions.append(
             MenuItem(pinnedDeviceIDs.contains(device.id) ? "Unpin from top" : "Pin to top") {
