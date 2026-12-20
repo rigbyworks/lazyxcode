@@ -590,9 +590,11 @@ final class WorkspaceModel {
                 onStart?(id)
                 syncTerminalStatus()
             } catch {
-                guard !Task.isCancelled, token == generation else { return }
-                // A rejected request didn't start a run. Preserve any newer choices.
+                guard token == generation else { return }
+                // A rejected or cancelled request didn't start a run, such as a watched start cancelled while it
+                // waited for another activity to stop. Give back one-shot sanitizers, unless chosen again since.
                 if reservation == sanitizerRevision { self.sanitizers = sanitizers }
+                guard !Task.isCancelled else { return }
                 status = error.localizedDescription
             }
         }

@@ -79,6 +79,7 @@ Press `w` and choose what lazyxcode does when a file in the project changes: **B
 - If the activity that watch mode started is still running when another change lands, lazyxcode cancels it, waits for it to stop, and starts again. A run's app quits first.
 - Changes under the directory that holds the project or workspace count, including new, deleted, and renamed files. Changes in `DerivedData`, `.git`, `.build`, Xcode's `xcuserdata`, `.DS_Store` files, and files that git ignores don't.
 - It uses the scheme and destination selected when the change lands. While Cloud mode is showing, changes start nothing.
+- Pinned sanitizers apply to every activity that watch mode starts. Sanitizers chosen without pinning apply only to the next activity, whether you or watch mode starts it. A save that cancels that activity starts the next one without them, so pin sanitizers to keep them across saves. See [Run with sanitizers](#run-with-sanitizers).
 
 From a shell, `lazyxcode build --watch` and `lazyxcode test --watch` do the same. See [Build, run, and test from a shell](#build-run-and-test-from-a-shell).
 

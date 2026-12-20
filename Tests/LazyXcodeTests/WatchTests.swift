@@ -266,6 +266,75 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     await model.shutdown()
 }
 
+@Test @MainActor func watchUsesPinnedSanitizersForEveryActivity() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    let flags = Sanitizers(mode: .address, undefinedBehavior: true)
+    model.sanitizers = flags
+    model.pinSanitizers = true
+    model.setWatchMode(.build)
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.first?.phase == .building }
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.count == 2 && model.records.first?.phase == .building }
+    #expect(model.records.map(\.sanitizers) == [flags, flags])
+    #expect(model.sanitizers == flags)
+    let builds = await fixture.xcode.builds
+    #expect(builds.count == 2)
+    #expect(
+        builds.allSatisfy { $0.contains("-enableAddressSanitizer") && $0.contains("-enableUndefinedBehaviorSanitizer") }
+    )
+    await model.shutdown()
+}
+
+@Test @MainActor func watchUsesOneShotSanitizersForTheNextActivityOnly() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    let flags = Sanitizers(mode: .thread)
+    model.sanitizers = flags
+    model.setWatchMode(.build)
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.first?.phase == .building }
+    #expect(model.records.first?.sanitizers == flags)
+    #expect(model.sanitizers == Sanitizers())
+    // The restart after the next save builds without them, as a second b would.
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.count == 2 && model.records.first?.phase == .building }
+    #expect(model.records.first?.sanitizers == nil)
+    #expect(model.sanitizers == Sanitizers())
+    let builds = await fixture.xcode.builds
+    #expect(builds.first?.contains("-enableThreadSanitizer") == true)
+    #expect(builds.last?.contains("-enableThreadSanitizer") == false)
+    await model.shutdown()
+}
+
+/// A watched start that never begins, because watch mode stopped while it waited, gives back one-shot sanitizers.
+@Test @MainActor func aCancelledWatchedStartKeepsOneShotSanitizers() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    let xcode = fixture.xcode
+    await xcode.finishBuildsAtOnce()
+    model.queue(.run)
+    try await waitUntil { model.records.first?.phase == .running }
+    let flags = Sanitizers(undefinedBehavior: true)
+    model.sanitizers = flags
+    model.setWatchMode(.build)
+    await xcode.holdStopping()
+    fixture.save("Sources/App.swift")
+    try await waitUntilStopping(xcode)
+    // Reserved for the waiting start.
+    #expect(model.sanitizers == Sanitizers())
+    model.setWatchMode(.off)
+    await xcode.releaseStops()
+    try await waitUntil { model.queuedRequests.isEmpty && model.manager?.active == false }
+    #expect(model.records.count == 1)
+    #expect(model.sanitizers == flags)
+    await model.shutdown()
+}
+
 @Test @MainActor func watchedTestsRunTheLatestTestSet() async throws {
     let fixture = try WatchFixture()
     defer { fixture.remove() }
