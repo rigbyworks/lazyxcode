@@ -36,6 +36,12 @@ struct WorkspaceView: View {
                         )
                         .background(.background)
                     }
+                    if let prompt = model.textPrompt {
+                        TextPromptView(
+                            prompt: prompt, width: min(76, width - 2), height: min(8, layout.contentHeight)
+                        )
+                        .background(.background)
+                    }
                     if let menu = model.menu {
                         MenuView(
                             menu: menu, discoveryStatus: model.menuDiscoveryStatus, width: min(76, width - 2),
@@ -85,7 +91,22 @@ struct WorkspaceView: View {
                 model.simulatorDraft?.name = ""
                 return .handled
             }
+            if press.modifiers == .ctrl && press.key == .character("u"), model.textPrompt != nil, model.menu == nil {
+                model.textPrompt?.text = ""
+                return .handled
+            }
             return .ignored
+        }
+        if model.textPrompt != nil && model.menu == nil {
+            switch press.key {
+            case .escape: model.back()
+            case .return: model.submitTextPrompt()
+            case .backspace: if model.textPrompt?.text.isEmpty == false { model.textPrompt?.text.removeLast() }
+            case .character(let character): model.textPrompt?.text.append(character)
+            case .space: model.textPrompt?.text.append(" ")
+            default: break
+            }
+            return .handled
         }
         if model.simulatorDraft != nil && model.menu == nil {
             guard model.simulatorCreation == nil else {
@@ -469,11 +490,13 @@ private struct ActivityPane: View {
                     duration: BuildOutput.duration(run.duration(now: model.clock)))
             }
         }
-        return model.records.map {
-            Row(
-                id: $0.id, status: $0.statusLabel,
-                title: ($0.requester.map { "[\($0)] " } ?? "") + $0.operationLabel + " · " + $0.scheme,
-                detail: $0.simulator.name, duration: $0.duration)
+        return model.records.map { record in
+            let requester = record.requester.map { "[\($0)] " } ?? ""
+            let operation =
+                record.repetitionLabel.map { $0 + " · " + requester } ?? (requester + record.operationLabel + " · ")
+            return Row(
+                id: record.id, status: record.statusLabel, title: operation + record.scheme,
+                detail: record.simulator.name, duration: record.duration)
         }
     }
     var body: some View {
@@ -610,7 +633,9 @@ private struct MenuView: View {
             title: menu.title, caption: "\(items.isEmpty ? 0 : menu.index + 1)/\(items.count)", focused: true,
             width: width, height: height
         ) {
-            if menu.searchable {
+            if let prompt = menu.numberPrompt {
+                Text(prompt + " " + menu.query + "▏").foregroundStyle(.info).lineLimit(1)
+            } else if menu.searchable {
                 Text("/ " + (menu.query.isEmpty ? "Type to filter…" : menu.query) + "▏").foregroundStyle(.info)
                     .lineLimit(1)
             }
@@ -620,7 +645,8 @@ private struct MenuView: View {
                     Text(discoveryStatus).foregroundStyle(.muted).lineLimit(1)
                 }
             } else {
-                Text("↑↓ Select · Enter Choose · Esc Back").foregroundStyle(.muted).lineLimit(1)
+                Text(menu.numberPrompt == nil ? "↑↓ Select · Enter Choose · Esc Back" : "Enter Apply · Esc Back")
+                    .foregroundStyle(.muted).lineLimit(1)
             }
             if items.isEmpty && discoveryStatus == nil {
                 Text(menu.query.isEmpty ? "No items available." : "No matches. Delete to clear filter.")
@@ -752,7 +778,10 @@ extension WorkspaceModel {
                 MenuItem("Create simulator") {
                     self.closeMenu()
                     self.newSimulator()
-                },
+                }
+            ]
+            items += targetSimulatorItems()
+            items += [
                 MenuItem("Build") {
                     self.closeMenu()
                     self.queue(.build)
