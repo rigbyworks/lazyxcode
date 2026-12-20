@@ -157,6 +157,7 @@ private struct PackageFixture: Sendable {
     let failure = try await fixture.run(.updatePackages) { _ in
         let client = XcodeClient(runner: Resolver { _ in Issue.record("Xcode query raced with update") })
         await #expect(throws: AppError.self) { try await client.schemes(fixture.store.container) }
+        await #expect(throws: AppError.self) { try await client.buildSettings(fixture.store.container, scheme: "App") }
         await #expect(throws: AppError.self) {
             try await client.appBundleID(
                 fixture.store.container, scheme: "App", destination: Destination(id: "test", name: "Test"))

@@ -62,8 +62,20 @@ final class WorkspaceModel {
     @ObservationIgnored var simulatorRefresh: Task<String?, Never>?
     var simulatorDraft: SimulatorDraft?
     var simulatorCreation: Task<Void, Never>?
+    /// The simulator being erased. Nothing starts on it until erasing ends.
+    var erasing: (device: Destination, task: Task<Void, Never>)?
     var textPrompt: TextPrompt?
     @ObservationIgnored var deviceRefreshID = UUID()
+    /// The Build settings view, while it's open.
+    var settingsBrowser: BuildSettingsBrowser?
+    /// Resolved settings, kept for the session per scheme, configuration, and destination.
+    var buildSettingsResults: [BuildSettingsKey: BuildSettingsResult] = [:]
+    var buildSettingsLoads: [BuildSettingsKey: Task<Void, Never>] = [:]
+    /// The project's build configurations, read when the Build settings view opens.
+    var buildConfigurations: [String] = []
+    @ObservationIgnored var configurationsLoad: Task<Void, Never>?
+    /// Copies text to the clipboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyText: @MainActor (String) -> Bool = WorkspaceModel.copyToPasteboard
     var buildRow = 0
     var selectedRecordID: String?
     var raw = false
@@ -138,6 +150,11 @@ final class WorkspaceModel {
     @ObservationIgnored var editorEnvironment = ProcessInfo.processInfo.environment
     /// Runs an editor and returns its exit status. Tests replace it.
     @ObservationIgnored var launchEditor: @MainActor (EditorCommand) async throws -> Int32 = WorkspaceModel.runEditor
+    /// Puts text on the clipboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyToClipboard: @MainActor (String) -> Bool = { text in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+    }
     @ObservationIgnored var editing = false
 
     @ObservationIgnored let client: XcodeClient
@@ -300,6 +317,7 @@ final class WorkspaceModel {
                 managers[value.path] = new
                 manager = new
             }
+            markErasing()
             if buildCache != nil { openMarker = manager?.store.markOpen() }
             manager?.beforeLaunch = { [weak self] run in await self?.prepareUnifiedLog(for: run) }
             stopUnifiedLogs()
@@ -323,6 +341,8 @@ final class WorkspaceModel {
             return
         }
         recentDestinations = [:]
+        // The project may have changed, so settings are asked for again.
+        forgetBuildSettings()
         discovery?.cancel()
         discoveryID = UUID()
         let requestID = discoveryID
@@ -502,6 +522,7 @@ final class WorkspaceModel {
             status = "Choose a scheme and destination first"
             return
         }
+        guard !isErasing(destination) else { return }
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
         let coverage = original?.coverage ?? coverage
@@ -559,6 +580,8 @@ final class WorkspaceModel {
         if wasActive && !active { refreshCacheSize() }
         wasActive = active
         updateUnifiedLogs(now: now)
+        // A scheme or destination chosen since, or a reload, needs settings the view hasn't asked for.
+        if settingsBrowser != nil { ensureBuildSettings() }
         if !cloudMode {
             // Retry an empty first load once, even if Xcode is still listing schemes. Subsequent
             // failures use the normal polling interval so unsupported schemes don't spin.
@@ -977,8 +1000,7 @@ final class WorkspaceModel {
     }
     func copyOutput() {
         let text = OutputFormatter.sanitize(displayedText)
-        NSPasteboard.general.clearContents()
-        status = NSPasteboard.general.setString(text, forType: .string) ? "Copied output" : "Copy failed"
+        status = copyToClipboard(text) ? "Copied output" : "Copy failed"
     }
     /// Copies where the selected run's crash report is, to open it in Console or attach it to a bug.
     func copyCrashReportPath() {
@@ -990,8 +1012,7 @@ final class WorkspaceModel {
             status = "No crash report was found for this run"
             return
         }
-        NSPasteboard.general.clearContents()
-        status = NSPasteboard.general.setString(path, forType: .string) ? "Copied \(path)" : "Copy failed"
+        status = copyToClipboard(path) ? "Copied \(path)" : "Copy failed"
     }
     func information() {
         if showingDevices {
@@ -1015,15 +1036,17 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch,
+                simulatorCreation, sourceFileSearch, configurationsLoad,
             ].compactMap { $0 }
-            + Array(queuedRequests.values)
+            + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()
         cancelPending()
         await finishUnifiedLogs()
         for task in background { await task.value }
+        // Stopping simctl partway would leave the simulator half erased.
+        await erasing?.task.value
         for manager in managers.values { await manager.shutdown() }
     }
 }

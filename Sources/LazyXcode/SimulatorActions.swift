@@ -67,6 +67,7 @@ extension WorkspaceModel {
         _ title: String, on simulator: Destination, needsApp: Bool = false,
         _ body: @escaping @MainActor (_ bundleID: String) async throws -> String
     ) {
+        guard !isErasing(simulator) else { return }
         load(title) {
             try await self.client.requireBooted(simulator)
             var bundleID = ""
