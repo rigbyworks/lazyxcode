@@ -11,6 +11,7 @@ enum CLI {
                lazyxcode last [--kind build|run|test] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow [--unified]]
+               lazyxcode screenshot [--clean]
                lazyxcode schemes [--json]
                lazyxcode destinations [--scheme <name>] [--json]
                lazyxcode settings [--target <name>] [--filter <text>] [--json]
@@ -31,6 +32,7 @@ enum CLI {
           activities  List recent builds, runs, and tests with their IDs.
           logs        Print or follow the app's console output, or with --follow --unified its
                       os_log and Logger messages. See lazyxcode logs --help.
+          screenshot  Save a PNG of the saved simulator or device and print the path.
           schemes     List the project's schemes.
           destinations
                       List the destinations Xcode offers for a scheme, with their UDIDs.
@@ -58,6 +60,16 @@ enum EntryPoint {
         if arguments == ["--version"] {
             print("lazyxcode \(CLI.version)")
             return
+        }
+        if arguments.first == "screenshot" {
+            let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let command = Task {
+                await ScreenshotCommand.run(Array(arguments.dropFirst()), directory: directory)
+            }
+            let signals = ActivityCommand.cancelOnSignals(command)
+            let status = await command.value
+            for source in signals { source.cancel() }
+            exit(status)
         }
         if arguments.first == "cache" {
             let status = CacheCommand.run(

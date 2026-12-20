@@ -50,6 +50,11 @@ final class WorkspaceModel {
     @ObservationIgnored private var sanitizerRevision = 0
     var status = "Loading schemes and destinations..."
     var pane = 0
+    var cleanStatusBar = false
+    var recording: Recording?
+    var capturing: (device: Destination, task: Task<Void, Never>)?
+    var captureTask: Task<Void, Never>? { capturing?.task }
+    @ObservationIgnored var captureDirectory = ScreenCapture.directory()
     var showingDevices = false
     var deviceQuery = ""
     var filteringDevices = false
@@ -859,6 +864,10 @@ final class WorkspaceModel {
             outputHighlight = nil
             if visible { return }
         }
+        if let recording, detailText == recording.message || detailText == nil {
+            stopRecording()
+            return
+        }
         guard detailText != nil else { return }
         pausedOutput = nil
         detailText = nil
@@ -1037,6 +1046,7 @@ final class WorkspaceModel {
     }
     func shutdown() async {
         shuttingDown = true
+        if recording != nil { stopRecording() } else { captureTask?.cancel() }
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
@@ -1047,6 +1057,7 @@ final class WorkspaceModel {
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()
         cancelPending()
+        await captureTask?.value
         await finishUnifiedLogs()
         for task in background { await task.value }
         // Stopping simctl partway would leave the simulator half erased.

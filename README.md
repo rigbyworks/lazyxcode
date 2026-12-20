@@ -116,7 +116,7 @@ To test onboarding or a first launch again, press `a` in Local mode. These actio
 
 - Relaunch and Reinstall run in Activity like a run, with the app's console in Output, and say that a build is required when there is no build of the scheme for that destination, or its DerivedData has been cleared.
 - Uninstall stops this scheme's run on that destination first. Uninstalling and finding the data folder need a booted simulator, so lazyxcode opens the simulator first.
-- You can't erase a simulator while a build, run, or test is using it. Until erasing ends, builds, runs, tests, simulator actions, and command-line or MCP requests can't start on it. Erasing is also in the Devices window: press `d`, then Enter on a simulator.
+- You can't erase a simulator while a build, run, test, or screen capture is using it. Until erasing ends, builds, runs, tests, screenshots, recordings, simulator actions, and command-line or MCP requests can't start on it. Erasing is also in the Devices window: press `d`, then Enter on a simulator.
 
 ### When the app crashes
 
@@ -298,6 +298,14 @@ Enter on a booted simulator in the Devices window also offers these actions. The
 
 Each action first checks that the simulator is booted. Send push and Permissions also check that the app is installed on it. The app is the one the selected scheme last ran on that simulator, or the one its build settings name for that simulator. Recent URLs and coordinates are saved in lazyxcode's preferences for each project.
 
+### Screenshots and recordings
+
+Boot a simulator or connect a device. Press `:` and choose **Screenshot** or **Record** for the current build target. To capture a different screen without changing the target, press `d`, highlight the device, then press Enter for the same actions. On a simulator, wait for **Recording** before starting your reproduction. Choose **Record** again or press Esc on the recording to stop and save. Output shows the PNG or MP4 path. Press `y` to copy it.
+
+Toggle **Clean status bar** in either menu to show 9:41, full battery and full signal during captures for this session. After each capture, lazyxcode clears the status bar overrides, including any you set manually. Physical devices require an Xcode and device that support `devicectl device capture` and, for clean captures, `devicectl device simulate statusBar`.
+
+From the project directory, `lazyxcode screenshot` or `lazyxcode screenshot --clean` saves a PNG of the target you selected in lazyxcode and prints its absolute path. Set `LAZYXCODE_CAPTURE_DIR` before starting lazyxcode to change the folder for both the terminal UI and the command.
+
 ### Xcode Cloud
 
 Cloud mode needs an App Store Connect team API key. Set these before launching:
@@ -370,6 +378,7 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 | What | Location |
 | --- | --- |
 | Preferences, history, logs, test results | `$XDG_STATE_HOME/lazyxcode` (default `~/.local/state/lazyxcode`) |
+| Screenshots and recordings | `$LAZYXCODE_CAPTURE_DIR` (default `$XDG_STATE_HOME/lazyxcode/captures`) |
 | DerivedData and Cloud artifacts | `$XDG_CACHE_HOME/lazyxcode` (default `~/.cache/lazyxcode`) |
 
 lazyxcode keeps the newest 100 activities. `c` clears only this project's managed DerivedData. Xcode's global DerivedData is never touched.
