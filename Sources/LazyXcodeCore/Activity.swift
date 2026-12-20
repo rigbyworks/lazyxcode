@@ -9,6 +9,7 @@ public struct ActivityRequest: Codable, Hashable, Sendable {
     public var destination: String?
     /// Test identifiers for `-only-testing`, such as `AppTests/LoginTests/testSignIn()`. Tests only.
     public var only: [String]
+    public var repetition: TestRepetition?
     /// A build configuration, such as `Release`.
     public var configuration: String?
     public init(
@@ -34,6 +35,7 @@ public struct ActivityPlan: Sendable {
     public var targets: [String]
     public var scope: String
     public var coverage: Bool
+    public var repetition: TestRepetition?
 }
 
 /// A request that can't start as given. The command line exits with status 2.
@@ -187,6 +189,14 @@ public struct ActivityResolver: Sendable {
         guard request.only.isEmpty || request.operation == .test else {
             throw ActivityUsageError("--only applies to lazyxcode test.")
         }
+        if let repetition = request.repetition {
+            guard request.operation == .test else { throw ActivityUsageError("Only tests can repeat.") }
+            switch repetition.mode {
+            case .retry(let count), .fixed(let count):
+                guard count > 0, count < Int.max else { throw ActivityUsageError("Invalid repetition count.") }
+            case .untilFailure: break
+            }
+        }
         let cache = cache(container)
         let scheme = try await scheme(request.scheme, container: container, cache: cache)
         let configuration = try await configuration(
@@ -196,7 +206,7 @@ public struct ActivityResolver: Sendable {
             container: container, scheme: scheme, configuration: configuration, destination: destination,
             operation: request.operation,
             targets: request.only, scope: request.only.isEmpty ? "All tests" : "Selected tests",
-            coverage: preferences.coverageDisabled[container.path] != true)
+            coverage: preferences.coverageDisabled[container.path] != true, repetition: request.repetition)
     }
 
     private func scheme(_ requested: String?, container: Container, cache: DiscoveryCache) async throws -> String {
@@ -355,6 +365,8 @@ public struct ActivityReport: Codable, Sendable {
     public var steps: [StepTiming]
     public var diagnostics: [Diagnostic]
     public var tests: TestCounts?
+    public var repetition: String?
+    public var flakyTests: [String]?
     public var failedTests: [FailedTest]
     public var logPath: String
     public var resultBundlePath: String?
@@ -379,7 +391,10 @@ public struct ActivityReport: Codable, Sendable {
         durationSeconds = ((record.finishedAt ?? Date()).timeIntervalSince(record.startedAt) * 10).rounded() / 10
         steps = summary.stepTimings().map { StepTiming(name: $0.name, seconds: ($0.seconds * 1000).rounded() / 1000) }
         diagnostics = summary.diagnostics
+        repetition = record.repetitionLabel
         if let tests {
+            let flaky = tests.filter(\.flaky).map(\.name)
+            if !flaky.isEmpty { flakyTests = flaky }
             var counts = TestCounts(total: tests.count)
             for test in tests {
                 if test.failed {
@@ -465,7 +480,9 @@ public struct ActivityReport: Codable, Sendable {
                             + test.failures.map { "    " + $0.compilerStyle }
                     }).joined(separator: "\n"))
         }
+        if let flakyTests { sections.append("Flaky tests:\n" + flakyTests.joined(separator: "\n")) }
         var outcome = [headline]
+        if let repetition { outcome.append(repetition) }
         if let crash {
             outcome += crash.detailLines
         } else if let error, status != .succeeded, status != .cancelled || !(appLaunched ?? false) {
@@ -548,10 +565,12 @@ public struct ActivityRunner {
     ) async throws -> ActivityReport {
         var launched = false
         var log: ActivityLog?
+        var tests: [TestCase]?
         let id = try await manager.start(
             container: plan.container, scheme: plan.scheme, configuration: plan.configuration,
             destination: plan.destination, operation: plan.operation, targets: plan.targets, scope: plan.scope,
-            coverage: plan.coverage, requester: requester, console: console,
+            coverage: plan.coverage, repetition: plan.repetition, requester: requester, console: console,
+            onTests: { tests = $0 },
             onPhase: { record in
                 guard record.phase == .running, !launched else { return }
                 launched = true
@@ -578,13 +597,6 @@ public struct ActivityRunner {
         {
             manager.recordProduct(product, for: id)
             record.product = product
-        }
-        var tests: [TestCase]?
-        if plan.operation == .test, record.phase == .testFailed || record.phase == .succeeded,
-            let path = record.resultBundlePath,
-            FileManager.default.fileExists(atPath: path)
-        {
-            tests = try? await Task { try await client.testResults(path) }.value
         }
         return ActivityReport(
             record: record, summary: log?.summary() ?? BuildOutput(), tests: tests, appLaunched: launched)

@@ -56,6 +56,11 @@ private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run
     let lookup = try #require(await runner.calls.first)
     #expect(lookup.contains("-showBuildSettings"))
     #expect(Array(lookup.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
+    // Simulator actions find the app's bundle identifier, which a configuration can change, the same way.
+    _ = try await client.appBundleID(
+        record.container, scheme: "App", configuration: "Release", destination: record.simulator)
+    let settings = try #require(await runner.calls.last)
+    #expect(Array(settings.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
 }
 
 @Test func schemeDefaultsComeFromSharedOrPersonalSchemeFilesInAWorkspace() throws {

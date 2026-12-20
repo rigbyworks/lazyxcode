@@ -87,9 +87,13 @@ public struct Preferences: Codable, Sendable {
     public var cloudProducts: [String: String] = [:]
     public var cloudWorkflows: [String: String] = [:]
     public var coverageDisabled: [String: Bool] = [:]
+    /// URLs and coordinates recently sent to a simulator, newest first, by container path.
+    public var recentURLs: [String: [String]] = [:]
+    public var recentLocations: [String: [String]] = [:]
     public init() {}
     enum CodingKeys: String, CodingKey {
         case version, containers, schemes, simulators, configurations, cloudProducts, cloudWorkflows, coverageDisabled
+        case recentURLs, recentLocations
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -100,6 +104,8 @@ public struct Preferences: Codable, Sendable {
         cloudProducts = try values.decodeIfPresent([String: String].self, forKey: .cloudProducts) ?? [:]
         cloudWorkflows = try values.decodeIfPresent([String: String].self, forKey: .cloudWorkflows) ?? [:]
         coverageDisabled = try values.decodeIfPresent([String: Bool].self, forKey: .coverageDisabled) ?? [:]
+        recentURLs = try values.decodeIfPresent([String: [String]].self, forKey: .recentURLs) ?? [:]
+        recentLocations = try values.decodeIfPresent([String: [String]].self, forKey: .recentLocations) ?? [:]
     }
     public static func load(root: URL = Store.stateRoot) throws -> Preferences {
         let url = root.appendingPathComponent("preferences.json")

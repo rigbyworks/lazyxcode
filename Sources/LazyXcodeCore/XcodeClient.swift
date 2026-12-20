@@ -81,7 +81,8 @@ public struct XcodeClient: Sendable {
     /// The UDIDs of available simulators, which is much faster to ask than Xcode's destination list.
     public func availableSimulators() async throws -> Set<String> { Set(try await simulatorStates().keys) }
 
-    private func simulatorStates() async throws -> [String: String] {
+    /// The state, such as `Booted` or `Shutdown`, of each available simulator by UDID.
+    func simulatorStates() async throws -> [String: String] {
         try await Self.simulatorStates(runner.run("xcrun", ["simctl", "list", "devices", "available", "--json"]))
     }
 
@@ -203,6 +204,7 @@ public struct XcodeClient: Sendable {
                     "-test-enumeration-output-path", path,
                 ]
             } else {
+                if let repetition = record.repetition { arguments += repetition.arguments }
                 if let path = record.resultBundlePath { arguments += ["-resultBundlePath", path] }
                 arguments += ["-enableCodeCoverage", record.coverage == true ? "YES" : "NO"]
             }
@@ -225,7 +227,10 @@ public struct XcodeClient: Sendable {
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments =
             Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildSettings", "-json"]
-        let data = try await runner.run("xcodebuild", arguments)
+        return try Self.runnableProduct(await runner.run("xcodebuild", arguments))
+    }
+    /// The one app product in `-showBuildSettings -json` output.
+    static func runnableProduct(_ data: Data) throws -> Product {
         let products = try JSONValue.decode(data).array.compactMap { value -> Product? in
             let settings = value["buildSettings"]
             guard settings["WRAPPER_EXTENSION"].string == "app", settings["SKIP_INSTALL"].string != "YES",

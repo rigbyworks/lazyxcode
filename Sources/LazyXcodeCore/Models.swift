@@ -96,6 +96,8 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var simulator: Destination
     public var phase: Phase = .queued
     public var operation: Operation? = .build
+    public var repetition: TestRepetition?
+    public var testIterations: Int?
     public var testScope: String? = nil
     public var resultBundlePath: String? = nil
     public var enumerationPath: String? = nil
@@ -138,10 +140,22 @@ public struct TestCase: Identifiable, Hashable, Sendable {
     public var name: String
     public var result: String
     public var duration: String
+    public struct Iteration: Hashable, Sendable {
+        public var number: Int
+        public var result: String
+        public var duration: String
+        public var failures: [Diagnostic]
+        public var failed: Bool { TestCase.isFailure(result) }
+    }
+    public var iterations: [Iteration] = []
+    public var flaky: Bool {
+        iterations.contains(where: \.failed) && iterations.contains { $0.result == "Passed" }
+    }
     /// Assertion failures from the result bundle, with their source locations when Xcode recorded them.
     public var failures: [Diagnostic] = []
     /// An expected failure, from `XCTExpectFailure` or `withKnownIssue`, isn't a failure.
-    public var failed: Bool {
+    public var failed: Bool { Self.isFailure(result) }
+    private static func isFailure(_ result: String) -> Bool {
         result.localizedCaseInsensitiveContains("fail") && !result.localizedCaseInsensitiveContains("expected")
     }
 }

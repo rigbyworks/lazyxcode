@@ -26,7 +26,11 @@ struct MenuState {
     var index = 0
     var promptKind: ProgramStatus.BlockedKind? = nil
     var promptMessage: String? = nil
-    var filtered: [MenuItem] { items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
+    var numberPrompt: String?
+    var filtered: [MenuItem] {
+        if numberPrompt != nil { return items }
+        return items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+    }
 }
 
 @MainActor @Observable
@@ -45,6 +49,8 @@ final class WorkspaceModel {
     @ObservationIgnored var configurationLoadID = UUID()
     var manager: BuildManager?
     var preferences: Preferences
+    /// Where `savePreferences` writes. Tests point it at a temporary folder.
+    @ObservationIgnored var preferencesRoot = Store.stateRoot
     var status = "Loading schemes and destinations..."
     var pane = 0
     var showingDevices = false
@@ -62,6 +68,7 @@ final class WorkspaceModel {
     @ObservationIgnored var simulatorRefresh: Task<String?, Never>?
     var simulatorDraft: SimulatorDraft?
     var simulatorCreation: Task<Void, Never>?
+    var textPrompt: TextPrompt?
     @ObservationIgnored var deviceRefreshID = UUID()
     var buildRow = 0
     var selectedRecordID: String?
@@ -140,8 +147,6 @@ final class WorkspaceModel {
     @ObservationIgnored var editing = false
 
     @ObservationIgnored let client: XcodeClient
-    /// Where preferences are saved.
-    @ObservationIgnored let stateRoot: URL
     @ObservationIgnored var managers: [String: BuildManager] = [:]
     var discovery: Task<Void, Never>?
     @ObservationIgnored var discoveryID = UUID()
@@ -177,13 +182,11 @@ final class WorkspaceModel {
 
     init(
         containers: [Container], preferences: Preferences = Preferences(), client: XcodeClient = XcodeClient(),
-        buildCache: BuildCache? = nil, devicePins: DevicePins? = nil, terminalSession: TerminalSession? = nil,
-        stateRoot: URL = Store.stateRoot
+        buildCache: BuildCache? = nil, devicePins: DevicePins? = nil, terminalSession: TerminalSession? = nil
     ) {
         self.containers = containers
         self.preferences = preferences
         self.client = client
-        self.stateRoot = stateRoot
         self.buildCache = buildCache
         self.devicePins = devicePins
         self.terminalSession = terminalSession
@@ -266,7 +269,7 @@ final class WorkspaceModel {
         }
     }
     func savePreferences() {
-        do { try preferences.save(root: stateRoot) } catch {
+        do { try preferences.save(root: preferencesRoot) } catch {
             status = "Could not save preferences: \(error.localizedDescription)"
         }
     }
@@ -545,7 +548,7 @@ final class WorkspaceModel {
     }
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil
+        original: BuildRecord? = nil, repetition: TestRepetition? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
         guard !waitingForBuildChoices else {
@@ -569,7 +572,7 @@ final class WorkspaceModel {
             self.start(
                 manager, operation, container: container, scheme: scheme, configuration: configuration,
                 checkingConfiguration: chosen != nil, destination: destination, targets: targets, scope: scope,
-                coverage: coverage)
+                coverage: coverage, repetition: repetition)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -584,7 +587,7 @@ final class WorkspaceModel {
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
         configuration: String?, checkingConfiguration: Bool, destination: Destination, targets: [String],
-        scope: String, coverage: Bool
+        scope: String, coverage: Bool, repetition: TestRepetition?
     ) {
         let token = generation
         let requestID = UUID()
@@ -607,7 +610,7 @@ final class WorkspaceModel {
                 }
                 let id = try await manager.start(
                     container: container, scheme: scheme, configuration: configuration, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
@@ -872,6 +875,10 @@ final class WorkspaceModel {
         menuParents = []
     }
     func back() {
+        if textPrompt != nil && menu == nil {
+            textPrompt = nil
+            return
+        }
         // The quit confirmation can open over the name form.
         if simulatorDraft != nil && menu == nil {
             if simulatorCreation != nil { cancelSimulatorCreation() } else { simulatorDraft = nil }

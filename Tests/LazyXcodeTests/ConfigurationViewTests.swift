@@ -30,7 +30,8 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     try fixture.shareScheme(run: "Debug")
     let container = try fixture.container
     let client = XcodeClient(runner: fixture.xcode)
-    let model = WorkspaceModel(containers: [container], client: client, stateRoot: fixture.state)
+    let model = WorkspaceModel(containers: [container], client: client)
+    model.preferencesRoot = fixture.state
     model.manager = try BuildManager(
         store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
     model.schemes = ["App", "Other"]
@@ -95,8 +96,8 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     var preferences = Preferences()
     preferences.configurations[container.path + "\0App"] = "Beta"
     let client = XcodeClient(runner: fixture.xcode)
-    let model = WorkspaceModel(
-        containers: [container], preferences: preferences, client: client, stateRoot: fixture.state)
+    let model = WorkspaceModel(containers: [container], preferences: preferences, client: client)
+    model.preferencesRoot = fixture.state
     model.scheme = "App"
     #expect(model.configurationLabel == "Beta")
     model.openBuildSetting(2)
@@ -123,8 +124,8 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     try "// Debug, Release on another branch".write(to: pbxproj, atomically: true, encoding: .utf8)
     var preferences = Preferences()
     preferences.configurations[container.path + "\0App"] = "Beta"
-    let model = WorkspaceModel(
-        containers: [container], preferences: preferences, client: client, stateRoot: fixture.state)
+    let model = WorkspaceModel(containers: [container], preferences: preferences, client: client)
+    model.preferencesRoot = fixture.state
     model.manager = try BuildManager(store: store, client: client)
     model.reload(useCache: true)
     // The stale list isn't offered.

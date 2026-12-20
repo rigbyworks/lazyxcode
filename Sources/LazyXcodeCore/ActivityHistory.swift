@@ -188,6 +188,7 @@ public struct ActivityNotFound: LocalizedError, Sendable {
 public struct ActivityListing: Codable, Sendable {
     public var id: String
     public var operation: Operation
+    public var repetition: String?
     /// As in `ActivityReport`: the final phase, or `running` while the activity is in progress.
     public var status: Phase
     /// The current phase while the activity is in progress.
@@ -205,6 +206,7 @@ public struct ActivityListing: Codable, Sendable {
     public init(_ record: BuildRecord) {
         id = record.id
         operation = record.operation ?? .build
+        repetition = record.repetitionLabel
         status = record.phase.active ? .running : record.phase
         phase = record.phase.active ? record.phase : nil
         scheme = record.scheme
