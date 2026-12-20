@@ -464,11 +464,13 @@ private struct ActivityPane: View {
                     duration: BuildOutput.duration(run.duration(now: model.clock)))
             }
         }
-        return model.records.map {
-            Row(
-                id: $0.id, status: $0.statusLabel,
-                title: ($0.requester.map { "[\($0)] " } ?? "") + $0.operationLabel + " · " + $0.scheme,
-                detail: $0.simulator.name, duration: $0.duration)
+        return model.records.map { record in
+            let requester = record.requester.map { "[\($0)] " } ?? ""
+            let operation =
+                record.repetitionLabel.map { $0 + " · " + requester } ?? (requester + record.operationLabel + " · ")
+            return Row(
+                id: record.id, status: record.statusLabel, title: operation + record.scheme,
+                detail: record.simulator.name, duration: record.duration)
         }
     }
     var body: some View {
@@ -605,7 +607,9 @@ private struct MenuView: View {
             title: menu.title, caption: "\(items.isEmpty ? 0 : menu.index + 1)/\(items.count)", focused: true,
             width: width, height: height
         ) {
-            if menu.searchable {
+            if let prompt = menu.numberPrompt {
+                Text(prompt + " " + menu.query + "▏").foregroundStyle(.info).lineLimit(1)
+            } else if menu.searchable {
                 Text("/ " + (menu.query.isEmpty ? "Type to filter…" : menu.query) + "▏").foregroundStyle(.info)
                     .lineLimit(1)
             }
@@ -615,7 +619,8 @@ private struct MenuView: View {
                     Text(discoveryStatus).foregroundStyle(.muted).lineLimit(1)
                 }
             } else {
-                Text("↑↓ Select · Enter Choose · Esc Back").foregroundStyle(.muted).lineLimit(1)
+                Text(menu.numberPrompt == nil ? "↑↓ Select · Enter Choose · Esc Back" : "Enter Apply · Esc Back")
+                    .foregroundStyle(.muted).lineLimit(1)
             }
             if items.isEmpty && discoveryStatus == nil {
                 Text(menu.query.isEmpty ? "No items available." : "No matches. Delete to clear filter.")

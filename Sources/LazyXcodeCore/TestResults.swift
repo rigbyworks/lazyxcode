@@ -107,6 +107,18 @@ extension XcodeClient {
                 ]
             }
         }
+        func iterations(_ nodes: [JSONValue]) -> [TestCase.Iteration] {
+            nodes.enumerated().flatMap { index, node -> [TestCase.Iteration] in
+                let children = node["children"].array
+                guard node["nodeType"].string == "Repetition" else { return iterations(children) }
+                return [
+                    TestCase.Iteration(
+                        number: Int(node["nodeIdentifier"].string) ?? index + 1,
+                        result: node["result"].string, duration: node["duration"].string,
+                        failures: failures(children))
+                ]
+            }
+        }
         func walk(_ nodes: [JSONValue], target: String) {
             for node in nodes {
                 var bundle = target
@@ -127,6 +139,7 @@ extension XcodeClient {
                             name: identifier.isEmpty ? node["name"].string : identifier,
                             result: node["result"].string, duration: node["duration"].string)
                         test.failures = failures(node["children"].array)
+                        test.iterations = iterations(node["children"].array).sorted { $0.number < $1.number }
                         tests.append(test)
                     }
                 } else {
@@ -162,6 +175,21 @@ extension XcodeClient {
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
+    }
+    /// xcresulttool exports the entire case even for repeated tests. A repetition URL isn't a valid export ID.
+    public static func attachmentIterations(in directory: URL) -> [String: Int] {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("manifest.json")),
+            let manifest = try? JSONValue.decode(data)
+        else { return [:] }
+        var numbers: [String: Int] = [:]
+        for test in manifest.array {
+            for file in test["attachments"].array {
+                if case .number(let number) = file["repetitionNumber"] {
+                    numbers[file["exportedFileName"].string] = Int(exactly: number)
+                }
+            }
+        }
+        return numbers
     }
     public func coverage(_ path: String) async throws -> JSONValue {
         try JSONValue.decode(await runner.run("xcrun", ["xccov", "view", "--report", "--json", path]))

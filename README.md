@@ -61,8 +61,8 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 
 1. In Build, pick a **Scheme** and **Target** with the arrow keys and Enter. Type to filter any picker.
 2. Press `b` to build or `r` to build and run.
-3. Press `t` to choose which tests to run. Coverage is on by default.
-4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
+3. Press `t` to choose which tests to run. Coverage is on by default. To repeat tests, set **Mode** before choosing the tests. Choose **Retry failures up to N times**, **Run N times**, or **Run until failure**. You can also turn on **Relaunch app between repetitions** for that run.
+4. Activity shows the mode and how many iterations ran (the most attempts for any test). Select a finished test activity and press Enter to see failures, coverage, and attachments, or rerun failed tests. In **Browse test results**, tests that both passed and failed are marked **Flaky**. Choose a repeated test to see each iteration, with the first failure selected. Press Enter for its details, then Enter again for **Export attachments**.
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
 6. Press `:` to search every available action.
 
@@ -130,11 +130,15 @@ lazyxcode build                                   # saved scheme and destination
 lazyxcode run                                     # streams app output until the app exits or you press Ctrl-C
 lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
 lazyxcode build --scheme App --destination "iPhone 16"
+lazyxcode test --repeat 10 --relaunch             # run each test 10 times, restarting between runs
+lazyxcode test --until-failure --only AppTests    # stop each test at its first failure (up to 100 runs)
+lazyxcode test --retry 2                          # retry failures twice after the initial attempt
 lazyxcode test --json                             # one JSON document for tools
 ```
 
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
+- Choose one of `--repeat N`, `--until-failure`, or `--retry N`. Add `--relaunch` to restart the app between iterations. Repeated tests share one result bundle. A test that passes on retry is still listed as flaky.
 - `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
 - When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.
 - When `run` ends, lazyxcode quits the app. Stopping a running app with Ctrl-C or SIGTERM counts as success.
