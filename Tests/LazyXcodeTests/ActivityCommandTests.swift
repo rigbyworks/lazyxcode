@@ -439,6 +439,49 @@ let testTargetCompileError = """
     #expect(try fixture.history().map(\.phase) == [.cancelled, .cancelled, .succeeded])
 }
 
+@Test @MainActor func testWatchRepeatsTheSameTestsAndRepetitionOnEveryRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .test, ["--watch", "--only", "AppTests/LoginTests", "--repeat", "3", "--relaunch"],
+            directory: fixture.project, client: XcodeClient(runner: xcode), stateRoot: fixture.state,
+            cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    func waitUntil(_ condition: () throws -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while try !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try condition())
+    }
+    func waiting() -> Int { standard.withLock { $0.components(separatedBy: "Watching for changes.").count - 1 } }
+    try await waitUntil { waiting() == 1 }
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await waitUntil { waiting() == 2 }
+    command.cancel()
+    #expect(await command.value == 130)
+    let tests = await xcode.calls.filter { $0.first == "xcodebuild" && $0.last == "test" }
+    #expect(tests.count == 2)
+    for arguments in tests {
+        #expect(arguments.contains("-only-testing:AppTests/LoginTests"))
+        #expect(arguments.joined(separator: " ").contains("-test-iterations 3"))
+        #expect(arguments.contains("-test-repetition-relaunch-enabled"))
+    }
+    let history = try fixture.history()
+    #expect(history.count == 2)
+    #expect(history.allSatisfy { $0.repetition == TestRepetition(.fixed(3), relaunch: true) })
+    #expect(history.allSatisfy { $0.testTargets == ["AppTests/LoginTests"] })
+}
+
 @Test @MainActor func cachedSimulatorThatWasDeletedIsAUsageError() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

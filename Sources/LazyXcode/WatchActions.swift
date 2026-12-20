@@ -23,7 +23,7 @@ extension WorkspaceModel {
                 case .off: "Off"
                 case .build: "Build"
                 case .run: "Build and run"
-                case .test: "Test: \(set.scope)"
+                case .test: "Test: \(set.scope)" + (set.repetition.map { " · " + $0.mode.label } ?? "")
                 }
             return MenuItem(detail, id: mode.rawValue) {
                 self.closeMenu()
@@ -43,14 +43,15 @@ extension WorkspaceModel {
             ? "Watch off" : "Watching for changes: \(watchLabel(mode).lowercased()) after each save"
     }
 
-    /// The tests watch mode runs: those of the project's latest test run of this scheme, or all of them.
-    var lastTestSet: (targets: [String], scope: String) {
+    /// The tests watch mode runs: those of the project's latest test run of this scheme, repeated the same way, or
+    /// all of them once.
+    var lastTestSet: (targets: [String], scope: String, repetition: TestRepetition?) {
         guard
             let record = records.first(where: {
                 $0.operation == .test && $0.container.path == container.path && $0.scheme == scheme
             })
-        else { return ([], "All tests") }
-        return (record.testTargets ?? [], record.testScope ?? "All tests")
+        else { return ([], "All tests", nil) }
+        return (record.testTargets ?? [], record.testScope ?? "All tests", record.repetition)
     }
 
     /// Watches the project directory when its watch mode is on, replacing an earlier watch.
@@ -111,8 +112,10 @@ extension WorkspaceModel {
                 let changed = watchChanges
                 watchChanges = []
                 let what = changed.count == 1 ? changed[0] : "\(changed.count) files"
-                let set = operation == .test ? lastTestSet : (targets: [], scope: "All tests")
-                let request = queue(operation, targets: set.targets, scope: set.scope) { id in
+                let set = operation == .test ? lastTestSet : (targets: [], scope: "All tests", repetition: nil)
+                let request = queue(
+                    operation, targets: set.targets, scope: set.scope, repetition: set.repetition
+                ) { id in
                     self.watchRecordID = id
                     self.status = "\(what) changed · started \(operation.rawValue)"
                 }

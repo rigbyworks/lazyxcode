@@ -81,7 +81,7 @@ private struct WatchFixture {
     defer { fixture.remove() }
     let (events, input) = AsyncStream.makeStream(of: [String].self)
     let watcher = ProjectWatcher(
-        root: fixture.root, runner: IgnoreRunner(), excluding: [], debounce: .milliseconds(300),
+        root: fixture.root, runner: IgnoreRunner(), excluding: [], debounce: .seconds(1),
         events: { _ in events })
     var changes = watcher.changes().makeAsyncIterator()
     let started = ContinuousClock.now
@@ -92,7 +92,7 @@ private struct WatchFixture {
     let first = await changes.next()
     #expect(first == ["A.swift", "B.swift"])
     // The second change restarted the wait.
-    #expect(ContinuousClock.now - started >= .milliseconds(400))
+    #expect(ContinuousClock.now - started >= .milliseconds(1100))
     input.yield([fixture.path("C.swift")])
     #expect(await changes.next() == ["C.swift"])
     input.finish()

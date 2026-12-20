@@ -18,8 +18,8 @@ enum ActivityCommand {
             }
         var lines = [
             "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>]"
-                + (test ? " [--only <test>]..." : "") + (watches ? " [--json | --watch]" : " [--json]")
-                + " [--standalone]",
+                + (test ? " [--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch]" : "")
+                + (watches ? " [--json | --watch]" : " [--json]") + " [--standalone]",
             "",
             summary,
             "Uses the scheme and destination saved for the project in this directory, and shares its DerivedData",
@@ -35,6 +35,10 @@ enum ActivityCommand {
             lines += [
                 "  --only <test>               Run only this test target, class, or test, such as",
                 "                              AppTests/LoginTests/testSignIn(). Repeat for more.",
+                "  --repeat N                  Run each test N times",
+                "  --until-failure             Run each test until it fails (Xcode defaults to 100 attempts)",
+                "  --retry N                   Retry failed tests up to N more times",
+                "  --relaunch                  Relaunch the app between repetitions",
             ]
         }
         lines += [
@@ -83,6 +87,7 @@ enum ActivityCommand {
 
     static func parse(_ operation: LazyXcodeCore.Operation, _ arguments: [String]) throws(UsageError) -> Options {
         var options = Options(request: ActivityRequest(operation: operation))
+        var relaunch = false
         var index = arguments.startIndex
         while index < arguments.endIndex {
             var flag = arguments[index]
@@ -112,6 +117,21 @@ enum ActivityCommand {
             case "--scheme": options.request.scheme = try value()
             case "--destination": options.request.destination = try value()
             case "--only" where operation == .test: options.request.only.append(try value())
+            case "--repeat", "--retry", "--until-failure":
+                guard operation == .test else { throw UsageError("\(flag) applies to lazyxcode test") }
+                guard options.request.repetition == nil else {
+                    throw UsageError("Choose only one of --repeat, --retry or --until-failure")
+                }
+                if flag == "--until-failure" {
+                    guard inline == nil else { throw UsageError("--until-failure takes no value") }
+                    options.request.repetition = TestRepetition(.untilFailure)
+                } else {
+                    guard let count = Int(try value()), count > 0, count < Int.max else {
+                        throw UsageError("\(flag) needs a positive integer")
+                    }
+                    options.request.repetition = TestRepetition(flag == "--repeat" ? .fixed(count) : .retry(count))
+                }
+            case "--relaunch" where inline == nil: relaunch = true
             case "--json" where inline == nil: options.json = true
             case "--standalone" where inline == nil: options.standalone = true
             case "--watch" where inline == nil && operation != .run: options.watch = true
@@ -123,6 +143,12 @@ enum ActivityCommand {
                         : flag == "--watch" && inline == nil
                             ? "--watch applies to lazyxcode build and test" : "unknown option \(arguments[index - 1])")
             }
+        }
+        if relaunch {
+            guard options.request.repetition != nil else {
+                throw UsageError("--relaunch requires --repeat, --retry or --until-failure")
+            }
+            options.request.repetition?.relaunch = true
         }
         if options.watch && options.json { throw UsageError("--watch can't be combined with --json") }
         return options
@@ -211,7 +237,8 @@ enum ActivityCommand {
                 root: directory, runner: client.runner, excluding: [stateRoot, cacheRoot], debounce: watchDebounce,
                 events: watchEvents)
             return await watch(
-                options, watcher: watcher, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot, output: output)
+                options, directory: directory, watcher: watcher, client: client, stateRoot: stateRoot,
+                cacheRoot: cacheRoot, output: output)
         }
         return await run(
             options, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot, output: output)
@@ -229,10 +256,15 @@ enum ActivityCommand {
         let socket = ControlSocket.url(for: directory, stateRoot: stateRoot)
         // Checking for the file first keeps the usual case, with no window open, from waiting on another task.
         if !options.standalone, FileManager.default.fileExists(atPath: socket.path) {
-            if let (connection, _) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value {
-                return await runInSession(
-                    options.request, requester: options.requester, json: json, connection: connection,
-                    reporter: reporter)
+            if let (connection, hello) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value
+            {
+                if options.request.repetition == nil || hello.supportsTestRepetition == true {
+                    return await runInSession(
+                        options.request, requester: options.requester, json: json, connection: connection,
+                        reporter: reporter)
+                }
+                // An older window would silently ignore repetition and run once. Use the standalone path.
+                connection.close()
             }
         }
         do {
@@ -258,8 +290,8 @@ enum ActivityCommand {
     /// Returns 130 once cancelled, as by Ctrl-C.
     @MainActor
     static func watch(
-        _ options: Options, watcher: ProjectWatcher, client: XcodeClient, stateRoot: URL, cacheRoot: URL,
-        output: Output
+        _ options: Options, directory: URL, watcher: ProjectWatcher, client: XcodeClient, stateRoot: URL,
+        cacheRoot: URL, output: Output
     ) async -> Int32 {
         var once = options
         once.watch = false
@@ -268,9 +300,10 @@ enum ActivityCommand {
         func start() -> Task<Int32, Never> {
             running.value = true
             return Task {
+                // The directory as given, not resolved, so it finds the same open lazyxcode as a plain command.
                 let status = await run(
-                    once, directory: URL(fileURLWithPath: watcher.root), client: client, stateRoot: stateRoot,
-                    cacheRoot: cacheRoot, output: output)
+                    once, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot,
+                    output: output)
                 if !Task.isCancelled {
                     running.value = false
                     output.standard("\nWatching for changes. Press Ctrl-C to stop.")

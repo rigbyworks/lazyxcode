@@ -26,7 +26,11 @@ struct MenuState {
     var index = 0
     var promptKind: ProgramStatus.BlockedKind? = nil
     var promptMessage: String? = nil
-    var filtered: [MenuItem] { items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
+    var numberPrompt: String?
+    var filtered: [MenuItem] {
+        if numberPrompt != nil { return items }
+        return items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+    }
 }
 
 @MainActor @Observable
@@ -492,7 +496,8 @@ final class WorkspaceModel {
     @discardableResult
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil, onStart: (@MainActor (String) -> Void)? = nil
+        original: BuildRecord? = nil, repetition: TestRepetition? = nil,
+        onStart: (@MainActor (String) -> Void)? = nil
     ) -> Task<Void, Never>? {
         guard !shuttingDown, !cloudMode, let manager else { return nil }
         guard !waitingForBuildChoices else {
@@ -511,7 +516,7 @@ final class WorkspaceModel {
             guard !shuttingDown, !cloudMode, token == generation else { return nil }
             return self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage, onStart: onStart)
+                targets: targets, scope: scope, coverage: coverage, repetition: repetition, onStart: onStart)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -525,7 +530,7 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool,
+        destination: Destination, targets: [String], scope: String, coverage: Bool, repetition: TestRepetition?,
         onStart: (@MainActor (String) -> Void)?
     ) -> Task<Void, Never> {
         let token = generation
@@ -535,7 +540,7 @@ final class WorkspaceModel {
             do {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()

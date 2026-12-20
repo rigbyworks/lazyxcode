@@ -79,7 +79,8 @@ private actor SlowXcode: CommandRunning {
         self.events = events
         model.fileEvents = { _ in stream }
     }
-    func save(_ relative: String) { events.yield([project.appendingPathComponent(relative).path]) }
+    /// One batch of file events, as FSEvents delivers changes made together.
+    func save(_ relative: String...) { events.yield(relative.map { project.appendingPathComponent($0).path }) }
     func remove() { try? FileManager.default.removeItem(at: root) }
     func preferences() throws -> Preferences { try Preferences.load(root: root.appendingPathComponent("state")) }
 }
@@ -88,6 +89,17 @@ private actor SlowXcode: CommandRunning {
     let deadline = Date().addingTimeInterval(30)
     while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     #expect(condition())
+}
+
+/// Waits until a cancelled build or app is held from stopping.
+@MainActor private func waitUntilStopping(_ xcode: SlowXcode) async throws {
+    let deadline = Date().addingTimeInterval(30)
+    var stopping = await xcode.stopping
+    while stopping == 0 && Date() < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+        stopping = await xcode.stopping
+    }
+    #expect(stopping == 1)
 }
 
 @MainActor private func render(_ model: WorkspaceModel) -> String {
@@ -138,8 +150,7 @@ private actor SlowXcode: CommandRunning {
     fixture.save("DerivedData/App/Build.o")
     try await Task.sleep(for: .milliseconds(150))
     #expect(model.records.isEmpty)
-    fixture.save("Sources/App.swift")
-    fixture.save("Sources/Model.swift")
+    fixture.save("Sources/App.swift", "Sources/Model.swift")
     try await waitUntil { model.records.first?.phase == .building }
     try await Task.sleep(for: .milliseconds(150))
     #expect(model.records.count == 1)
@@ -162,11 +173,7 @@ private actor SlowXcode: CommandRunning {
     // The build takes a while to stop. Changes meanwhile wait for it rather than failing to start over it.
     await xcode.holdStopping()
     fixture.save("Sources/App.swift")
-    var stopping = 0
-    while stopping == 0 {
-        try await Task.sleep(for: .milliseconds(10))
-        stopping = await xcode.stopping
-    }
+    try await waitUntilStopping(xcode)
     fixture.save("Sources/Model.swift")
     fixture.save("Sources/View.swift")
     try await waitUntil { model.watchChanges.count == 3 }
@@ -196,7 +203,10 @@ private actor SlowXcode: CommandRunning {
     try await waitUntil { model.records.first?.phase == .building }
     await fixture.xcode.holdStopping()
     fixture.save("Sources/App.swift")
-    try await waitUntil { model.watchRestart != nil }
+    // Wait until the restart has cancelled the build and is waiting for it to stop. `watchRestart` alone is set
+    // before the restart runs, and turning watch off before then rightly leaves the build running.
+    try await waitUntilStopping(fixture.xcode)
+    #expect(model.watchRestart != nil)
     model.setWatchMode(.off)
     await fixture.xcode.releaseStops()
     try await waitUntil { model.records.first?.phase.active == false }
@@ -221,11 +231,7 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     model.setWatchMode(.build)
     await xcode.holdStopping()
     fixture.save("Sources/App.swift")
-    var stopping = 0
-    while stopping == 0 {
-        try await Task.sleep(for: .milliseconds(10))
-        stopping = await xcode.stopping
-    }
+    try await waitUntilStopping(xcode)
     #expect(model.queuedRequests.count == 1)
     if turnOff { model.setWatchMode(.off) }
     await xcode.releaseStops()
@@ -247,19 +253,32 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     let fixture = try WatchFixture()
     defer { fixture.remove() }
     let model = fixture.model
-    model.queue(.test, targets: ["AppTests/LoginTests"], scope: "AppTests/LoginTests")
+    let repetition = TestRepetition(.fixed(3), relaunch: true)
+    model.queue(.test, targets: ["AppTests/LoginTests"], scope: "AppTests/LoginTests", repetition: repetition)
     try await waitUntil { model.records.first?.phase == .testing || model.records.first?.phase == .building }
     model.cancelSelected()
     try await waitUntil { model.manager?.active == false }
     model.setWatchMode(.test)
     model.watchMenu()
-    #expect(model.menu?.items.last?.title == "Test: AppTests/LoginTests")
+    #expect(model.menu?.items.last?.title == "Test: AppTests/LoginTests · Run 3 times")
     model.closeMenu()
+    // Plain-text rendering replaces the title's "·" with "?".
     #expect(render(model).contains("[1] Build ? Watch: Test"))
     fixture.save("Sources/App.swift")
     try await waitUntil { model.records.count == 2 }
-    #expect(model.records.first?.operation == .test)
+    let watched = try #require(model.records.first)
+    #expect(watched.operation == .test)
+    #expect(watched.testTargets == ["AppTests/LoginTests"])
+    #expect(watched.testScope == "AppTests/LoginTests")
+    #expect(watched.repetition == repetition)
+    let test = try #require(await fixture.xcode.builds.last)
+    #expect(test.contains("-only-testing:AppTests/LoginTests"))
+    #expect(test.contains("-test-iterations"))
+    #expect(test.contains("-test-repetition-relaunch-enabled"))
+    // A save during the watched test cancels it and runs the same set again.
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.count == 3 }
     #expect(model.records.first?.testTargets == ["AppTests/LoginTests"])
-    #expect(model.records.first?.testScope == "AppTests/LoginTests")
+    #expect(model.records.first?.repetition == repetition)
     await model.shutdown()
 }
