@@ -72,6 +72,8 @@ Press `:` and type `sanitizer`, or press `t` to open the test picker. Press Ente
 
 Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
 
+Rerunning failed tests or an individual test from a result bundle uses the original run's sanitizer settings. Your current selection stays available for the next fresh run.
+
 Output highlights reports from the app console and tests and lists them under **Diagnostics**. When the report includes a source location, press `n` to highlight it and Enter to open it in your editor.
 
 ### Open diagnostics in your editor

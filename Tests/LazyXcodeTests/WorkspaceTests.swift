@@ -588,3 +588,60 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     #expect(model.sanitizers == Sanitizers(mode: .thread))
     await manager.shutdown()
 }
+
+@Test(arguments: [
+    (Sanitizers(mode: .address, undefinedBehavior: true), Sanitizers()),
+    (Sanitizers(mode: .thread), Sanitizers(mode: .address)),
+    (Sanitizers(), Sanitizers(mode: .address)),
+])
+@MainActor func sanitizerRerunFailedTestsUsesRecordedFlags(original: Sanitizers, next: Sanitizers) async throws {
+    actor Runner: CommandRunning {
+        var attempts: [[String]] = []
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if executable == "xcrun" {
+                return Data(
+                    #"{"testNodes":[{"nodeType":"Test Case","nodeIdentifier":"AppTests/Suite/testA()","result":"Failed"}]}"#
+                        .utf8)
+            }
+            #expect(executable == "xcodebuild")
+            attempts.append(arguments)
+            if attempts.count == 1 { throw AppError("Test failed") }
+            return Data()
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runner = Runner()
+    let client = XcodeClient(runner: runner)
+    let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
+    let store = ProjectStore(container: container, stateRoot: root, cacheRoot: root)
+    let model = WorkspaceModel(containers: [container], client: client)
+    let manager = try BuildManager(store: store, client: client)
+    model.manager = manager
+    model.scheme = "App"
+    model.destinations = [Destination(id: "mac", name: "Mac", platform: "macOS")]
+    model.destinationID = "mac"
+    model.sanitizers = original
+    model.queue(.test)
+    for request in model.queuedRequests.values { await request.value }
+    let id = try #require(model.selectedRecordID)
+    await manager.wait(id)
+    let failed = try #require(try store.records().first)
+    #expect(failed.phase == .testFailed)
+    #expect((failed.sanitizers ?? Sanitizers()) == original)
+    #expect(model.sanitizers == Sanitizers())
+
+    model.sanitizers = next
+    model.resultMenu(path: try #require(failed.resultBundlePath), record: failed)
+    model.menu?.query = "Rerun failed tests"
+    model.activateMenu()
+    await model.pending?.value
+    try await finishSanitizerActivity(model)
+    let attempts = await runner.attempts
+    try #require(attempts.count == 2)
+    #expect(attempts[1].contains("-only-testing:AppTests/Suite/testA()"))
+    #expect(attempts[1].filter { $0.contains("Sanitizer") } == attempts[0].filter { $0.contains("Sanitizer") })
+    #expect(model.selectedRecord?.sanitizers == failed.sanitizers)
+    #expect(model.sanitizers == next)
+}
