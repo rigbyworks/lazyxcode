@@ -38,7 +38,14 @@ final class WorkspaceModel {
     let containers: [Container]
     var container: Container
     var schemes: [String] = []
-    var scheme = ""
+    var scheme = "" {
+        didSet {
+            launchForm = nil
+            hasLaunchOverrides = manager?.store.hasLaunchOverrides(for: scheme, client: client) == true
+        }
+    }
+    var launchForm: LaunchEditor?
+    var hasLaunchOverrides = false
     var destinations: [Destination] = []
     var destinationID = ""
     /// The project's build configurations, read from its files when the Configuration picker or the Build settings
@@ -48,7 +55,14 @@ final class WorkspaceModel {
     var schemeConfigurations = SchemeConfigurations()
     var configurationsLoad: Task<Void, Never>?
     @ObservationIgnored var configurationsLoadID = UUID()
-    var manager: BuildManager?
+    var manager: BuildManager? {
+        didSet {
+            oldValue?.onLaunchSettings = nil
+            manager?.onLaunchSettings = { [weak self] scheme, active in
+                if self?.scheme == scheme { self?.hasLaunchOverrides = active }
+            }
+        }
+    }
     var preferences: Preferences
     /// Where `savePreferences` writes. Tests point it at a temporary folder.
     @ObservationIgnored var preferencesRoot = Store.stateRoot
@@ -417,6 +431,7 @@ final class WorkspaceModel {
             // The fresh scheme list below replaces it if the scheme was removed.
             chooseScheme(remembered)
         } else if !scheme.isEmpty {
+            hasLaunchOverrides = manager?.store.hasLaunchOverrides(for: scheme, client: client) == true
             // Refresh both queries concurrently when we already know a scheme.
             destinationRefresh?.cancel()
             destinationRefresh = nil

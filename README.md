@@ -72,6 +72,14 @@ The workspace has three panes: **Build** (scheme, destination, and configuration
 6. Press `a` to relaunch or reinstall the app without building it. See [Reset the app without rebuilding](#reset-the-app-without-rebuilding).
 7. Press `:` to search every available action.
 
+### Launch arguments and environment variables
+
+Press `e` in Local mode to edit the selected scheme’s Run settings. In the editor, press `a` to add an argument or `e` to add a variable such as `MODE=preview`. An argument row can include a flag and its value, such as `-name "Test User"`. Use quotes to keep spaces together.
+
+Use the arrows to select a row, Space to turn it on or off, Enter to edit, and `x` to remove it. While typing, Ctrl-U clears the line, Enter saves, and Esc cancels. Press Esc to close the list, then `r` to run.
+
+The Build pane shows **Overrides** when you’ve changed launch settings. lazyxcode saves edits in plain text in its local state for this project and scheme and leaves the `.xcscheme` file untouched. If you switch to a revision that omits a row, its edits apply again when the row returns. Press `R` in the list to discard all edits, including those for missing rows, and use the scheme defaults again.
+
 ### Build, run, or test on every save
 
 Press `w` and choose what lazyxcode does when a file in the project changes: **Build**, **Build and run**, or **Test**, which runs the same tests as the latest test run of the selected scheme, with the same repetition mode, or all tests once if there's none. Choose **Off** to stop. Watch mode is off until you turn it on, and lazyxcode remembers the choice for each project.
@@ -81,7 +89,7 @@ Press `w` and choose what lazyxcode does when a file in the project changes: **B
 - If the activity that watch mode started is still running when another change lands, lazyxcode cancels it, waits for it to stop, and starts again. A run's app quits first.
 - Changes under the directory that holds the project or workspace count, including new, deleted, and renamed files. Changes in `DerivedData`, `.git`, `.build`, Xcode's `xcuserdata`, `.DS_Store` files, and files that git ignores don't. Neither do `Package.resolved` and package checkouts in `SourcePackages`, which package actions and Xcode's package resolution write, so a build that resolves packages doesn't start itself again.
 - A change during a package action waits for the action to finish, then starts the watched action. Watch mode never cancels a package action.
-- It uses the scheme and destination selected when the change lands. While Cloud mode is showing, changes start nothing.
+- It uses the scheme and destination selected when the change lands. A watched run reads that scheme’s current [launch arguments and environment variables](#launch-arguments-and-environment-variables) each time. While Cloud mode is showing, changes start nothing.
 - Pinned sanitizers apply to every activity that watch mode starts. Sanitizers chosen without pinning apply only to the next activity, whether you or watch mode starts it. A save that cancels that activity starts the next one without them, so pin sanitizers to keep them across saves. See [Run with sanitizers](#run-with-sanitizers).
 
 From a shell, `lazyxcode build --watch` and `lazyxcode test --watch` do the same. See [Build, run, and test from a shell](#build-run-and-test-from-a-shell).
@@ -131,6 +139,7 @@ To test onboarding or a first launch again, press `a` in Local mode. These actio
 | Show and copy app data folder | Shows the folder with the app's Documents, Library, and tmp, and copies its path | Simulator |
 | Erase simulator | After you confirm, shuts the simulator down and erases all its content and settings | Simulator |
 
+- Relaunch and Reinstall use the current [launch arguments and environment variables](#launch-arguments-and-environment-variables) for the selected scheme.
 - Relaunch and Reinstall run in Activity like a run, with the app's console in Output, and say that a build is required when there is no build of the scheme for that destination, or its DerivedData has been cleared.
 - Uninstall stops this scheme's run on that destination first. Uninstalling and finding the data folder need a booted simulator, so lazyxcode opens the simulator first.
 - You can't erase a simulator while a build, run, test, or screen capture is using it. Until erasing ends, builds, runs, tests, screenshots, recordings, simulator actions, and command-line or MCP requests can't start on it. Erasing is also in the Devices window: press `d`, then Enter on a simulator.
@@ -189,6 +198,7 @@ Apps that log with `Logger` or `os_log` print nothing to the console, so those m
 
 ```sh
 lazyxcode build                                   # saved scheme and destination
+lazyxcode run --arg -Debug --env MODE=preview     # for this run only
 lazyxcode run                                     # streams app output until the app exits or you press Ctrl-C
 lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
 lazyxcode build --scheme App --destination "iPhone 16"
@@ -201,6 +211,7 @@ lazyxcode test --watch                            # test now and again after eac
 lazyxcode analyze                                 # analyzer issues, marked new, unchanged, or resolved
 ```
 
+- For `run`, each `--arg <value>` appends one argument to the saved launch settings. Each `--env KEY=VALUE` sets or replaces a variable. Repeat either option for more. These flags apply to one run only.
 - `--watch`, for `build` and `test`, builds or tests at once and again each time files in the current directory change, with the same 500 ms wait, ignored files, and cancelling of an activity still running as [watch mode](#build-run-or-test-on-every-save). `test --watch` runs the tests that `--only` names, or all of them, each time with the same `--repeat`, `--retry`, or `--until-failure` mode. It prints a line naming the changed file before each one and runs until you press Ctrl-C, which exits with status 130. It can't be combined with `--json`. `--scheme`, `--destination`, and `--configuration` apply to every build or test it starts.
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
 - `--configuration <name>` does the same for the build configuration. It must be one of the project's configurations; otherwise the command lists them and exits with status 2. A saved configuration that the project no longer has, as after switching branches, is reported the same way, and lazyxcode won't build with it until you choose again. Without a saved configuration, `build` and `run` use the scheme's Run configuration and `test` its Test configuration, as Xcode does. `analyze` always uses the scheme's Analyze configuration, unless you pass `--configuration`.
@@ -390,6 +401,7 @@ Press `?` in the app for the full list.
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |
+| `e` | Edit launch arguments and environment variables in Local mode |
 | `w` | Watch files: build, run, or test after each save |
 | `z` | Analyze with the static analyzer |
 | `x` | Cancel the selected activity |

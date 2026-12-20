@@ -72,6 +72,7 @@ public struct ControlMessage: Codable, Sendable {
     public var type: Kind
     /// `hello`: the protocol version, the directory the server serves, and its process.
     public var version: Int?
+    public var supportsLaunchSettings: Bool?
     public var supportsTestRepetition: Bool?
     public var directory: String?
     public var processID: Int32?
@@ -100,6 +101,7 @@ public struct ControlMessage: Codable, Sendable {
     public static func hello(directory: String) -> ControlMessage {
         var message = ControlMessage(.hello)
         message.version = ControlSocket.version
+        message.supportsLaunchSettings = true
         message.supportsTestRepetition = true
         message.directory = directory
         message.processID = ProcessInfo.processInfo.processIdentifier

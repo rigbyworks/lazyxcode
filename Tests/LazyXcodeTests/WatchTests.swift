@@ -231,6 +231,53 @@ private actor SlowXcode: CommandRunning {
     await model.shutdown()
 }
 
+@Test @MainActor func watchedRunsUseTheSelectedSchemesLaunchSettingsAndConfiguration() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    let client = XcodeClient(runner: fixture.xcode)
+    let model = WorkspaceModel(containers: [store.container], client: client)
+    model.preferencesRoot = fixture.state
+    let manager = try BuildManager(store: store, client: client)
+    model.manager = manager
+    model.preferences.watch[store.container.path] = WatchMode.run.rawValue
+    let directory = fixture.project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    for scheme in ["App", "Other"] {
+        let xml = """
+            <Scheme><LaunchAction buildConfiguration="Debug"><CommandLineArguments>
+              <CommandLineArgument argument="-\(scheme)" isEnabled="YES"/>
+            </CommandLineArguments></LaunchAction></Scheme>
+            """
+        try Data(xml.utf8).write(to: directory.appendingPathComponent(scheme + ".xcscheme"))
+        model.chooseScheme(scheme)
+        await model.destinationRefresh?.value
+        model.chooseDestination("SIM-1")
+        if scheme == "App" {
+            model.chooseConfiguration("Release")
+            let view = WorkspaceView(model: model, live: false)
+            for key in "eeMODE=preview" { _ = view.handle(KeyPress(.character(key))) }
+            _ = view.handle(KeyPress(.return))
+            _ = view.handle(KeyPress(.escape))
+            let screen = render(model)
+            #expect(screen.contains("Watch: Run"))
+            #expect(screen.contains("Overrides"))
+            #expect(screen.contains("Release"))
+        }
+        model.runWatchedAction(changed: ["App.swift"])
+        await model.watchRestart?.value
+        let id = try #require(model.watchRecordID)
+        await manager.wait(id)
+        #expect(model.selectedRecord?.phase == .succeeded)
+        #expect(model.selectedRecord?.scheme == scheme)
+        #expect(model.selectedRecord?.configuration == (scheme == "App" ? "Release" : "Debug"))
+    }
+    let launches = await fixture.xcode.calls.filter { $0.starts(with: ["xcrun", "simctl", "launch"]) }
+    #expect(launches.map { Array($0.dropFirst(6)) } == [["com.example.app", "-App"], ["com.example.app", "-Other"]])
+    #expect(await fixture.xcode.environments == [["SIMCTL_CHILD_MODE": "preview"], [:]])
+    await model.shutdown()
+}
+
 @Test @MainActor func turningWatchOffDuringACancellationStartsNothing() async throws {
     let fixture = try WatchFixture()
     defer { fixture.remove() }

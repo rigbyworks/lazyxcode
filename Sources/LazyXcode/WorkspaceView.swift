@@ -21,6 +21,12 @@ struct WorkspaceView: View {
                     } else {
                         WorkspacePanes(model: model, build: BuildPaneState(model: model), layout: layout)
                     }
+                    if let editor = model.launchForm {
+                        LaunchEditorView(
+                            editor: editor, scheme: model.scheme, width: min(76, width - 2),
+                            height: min(16, layout.contentHeight)
+                        ).background(.background)
+                    }
                     if model.showingDevices {
                         DevicesView(
                             state: DevicesState(model: model), width: min(76, width - 2),
@@ -88,6 +94,12 @@ struct WorkspaceView: View {
             if press.modifiers == .ctrl && press.key == .character("c") {
                 return model.requestQuit() ? .ignored : .handled
             }
+            if press.modifiers == .ctrl && press.key == .character("u"), model.menu == nil,
+                model.launchForm?.draft != nil
+            {
+                model.launchForm?.draft?.text = ""
+                return .handled
+            }
             if press.modifiers == .ctrl && press.key == .character("u"), model.simulatorDraft != nil,
                 model.simulatorCreation == nil
             {
@@ -108,6 +120,10 @@ struct WorkspaceView: View {
                 return .handled
             }
             return .ignored
+        }
+        if model.launchForm != nil && model.menu == nil {
+            model.handleLaunchKey(press)
+            return .handled
         }
         if model.textPrompt != nil && model.menu == nil {
             switch press.key {
@@ -250,6 +266,7 @@ struct WorkspaceView: View {
         case .escape: model.back()
         case .character("n"): model.highlightLocation(1)
         case .character("N"): model.highlightLocation(-1)
+        case .character("e"): if !model.cloudMode { model.openLaunchEditor() }
         case .character("p"): if !model.cloudMode { model.showPackages() }
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
@@ -310,6 +327,7 @@ struct WorkspaceView: View {
           r               Build and run
           a               Relaunch, reinstall, or uninstall the app, show
                           its data folder, or erase the simulator
+          e               Edit launch arguments and environment variables
           t               Tests, repetition, coverage, and sanitizers
           w               Watch files: build, run, or test after each change
           z               Analyze with Xcode's static analyzer
@@ -489,6 +507,7 @@ private struct BuildPane: View {
         Pane(
             title: state.cloudMode
                 ? "[1] Build · read only" : "[1] Build" + (state.watch.map { " · Watch: \($0)" } ?? ""),
+            caption: state.cloudMode ? "" : state.hasLaunchOverrides ? "[e] Launch · Overrides" : "[e] Launch settings",
             focused: state.focused, width: width, height: height
         ) {
             ForEach(Array(state.settings.enumerated()), id: \.offset) { index, setting in
@@ -863,6 +882,10 @@ extension WorkspaceModel {
                 MenuItem("Build and run") {
                     self.closeMenu()
                     self.queue(.run)
+                },
+                MenuItem("Launch arguments and environment variables") {
+                    self.closeMenu()
+                    self.openLaunchEditor()
                 },
                 MenuItem("Relaunch, reinstall, or uninstall the app without building") { self.openAppActions() },
                 MenuItem("Run tests...") { self.testMenu() },

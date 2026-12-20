@@ -61,28 +61,58 @@ extension XcodeClient {
         return names.sorted()
     }
 
-    /// The build configuration each of the scheme's actions uses by default, from its shared or personal scheme
-    /// file. Empty for a scheme that Xcode generates, which has no file.
-    public func schemeConfigurations(_ container: Container, scheme: String) -> SchemeConfigurations {
+    private func schemeRoot(_ container: Container, scheme: String) -> XMLElement? {
+        guard !scheme.contains("/") else { return nil }
         let file = scheme + ".xcscheme"
         for bundle in Self.bundles(container) {
             for path in ["xcshareddata/xcschemes/" + file, "xcuserdata/\(NSUserName()).xcuserdatad/xcschemes/" + file] {
                 guard let data = try? Data(contentsOf: bundle.appendingPathComponent(path)),
                     let root = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]).rootElement()
                 else { continue }
-                func configuration(_ action: String) -> String? {
-                    guard
-                        let name = root.elements(forName: action).first?.attribute(forName: "buildConfiguration")?
-                            .stringValue, !name.isEmpty
-                    else { return nil }
-                    return name
-                }
-                return SchemeConfigurations(
-                    run: configuration("LaunchAction"), test: configuration("TestAction"),
-                    analyze: configuration("AnalyzeAction"))
+                return root
             }
         }
-        return SchemeConfigurations()
+        return nil
+    }
+
+    public func launchSettings(_ container: Container, scheme: String) -> LaunchSettings {
+        guard let action = schemeRoot(container, scheme: scheme)?.elements(forName: "LaunchAction").first
+        else { return LaunchSettings() }
+        var rows: [LaunchSettings.Row] = []
+        for item in action.elements(forName: "CommandLineArguments").first?.elements(forName: "CommandLineArgument")
+            ?? []
+        {
+            guard let value = item.attribute(forName: "argument")?.stringValue else { continue }
+            rows.append(.init(value: value, enabled: item.attribute(forName: "isEnabled")?.stringValue != "NO"))
+        }
+        for item in action.elements(forName: "EnvironmentVariables").first?.elements(forName: "EnvironmentVariable")
+            ?? []
+        {
+            guard let key = item.attribute(forName: "key")?.stringValue, !key.isEmpty, !key.contains("=") else {
+                continue
+            }
+            rows.append(
+                .init(
+                    key: key, value: item.attribute(forName: "value")?.stringValue ?? "",
+                    enabled: item.attribute(forName: "isEnabled")?.stringValue != "NO"))
+        }
+        return LaunchSettings(rows: rows)
+    }
+
+    /// The build configuration each of the scheme's actions uses by default, from its shared or personal scheme
+    /// file. Empty for a scheme that Xcode generates, which has no file.
+    public func schemeConfigurations(_ container: Container, scheme: String) -> SchemeConfigurations {
+        guard let root = schemeRoot(container, scheme: scheme) else { return SchemeConfigurations() }
+        func configuration(_ action: String) -> String? {
+            guard
+                let name = root.elements(forName: action).first?.attribute(forName: "buildConfiguration")?
+                    .stringValue, !name.isEmpty
+            else { return nil }
+            return name
+        }
+        return SchemeConfigurations(
+            run: configuration("LaunchAction"), test: configuration("TestAction"),
+            analyze: configuration("AnalyzeAction"))
     }
 
     /// The project or workspace and, for a workspace, the projects and workspaces it refers to.

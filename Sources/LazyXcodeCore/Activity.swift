@@ -9,6 +9,7 @@ public struct ActivityRequest: Codable, Hashable, Sendable {
     public var destination: String?
     /// Test identifiers for `-only-testing`, such as `AppTests/LoginTests/testSignIn()`. Tests only.
     public var only: [String]
+    public var launch: LaunchOptions?
     public var repetition: TestRepetition?
     /// A build configuration, such as `Release`.
     public var configuration: String?
@@ -35,6 +36,7 @@ public struct ActivityPlan: Sendable {
     public var targets: [String]
     public var scope: String
     public var coverage: Bool
+    public var launch: LaunchOptions? = nil
     public var repetition: TestRepetition?
 }
 
@@ -206,7 +208,8 @@ public struct ActivityResolver: Sendable {
             container: container, scheme: scheme, configuration: configuration, destination: destination,
             operation: request.operation,
             targets: request.only, scope: request.only.isEmpty ? "All tests" : "Selected tests",
-            coverage: preferences.coverageDisabled[container.path] != true, repetition: request.repetition)
+            coverage: preferences.coverageDisabled[container.path] != true, launch: request.launch,
+            repetition: request.repetition)
     }
 
     private func scheme(_ requested: String?, container: Container, cache: DiscoveryCache) async throws -> String {
@@ -577,7 +580,8 @@ public struct ActivityRunner {
         let id = try await manager.start(
             container: plan.container, scheme: plan.scheme, configuration: plan.configuration,
             destination: plan.destination, operation: plan.operation, targets: plan.targets, scope: plan.scope,
-            coverage: plan.coverage, repetition: plan.repetition, requester: requester, console: console,
+            coverage: plan.coverage, repetition: plan.repetition, requester: requester,
+            launch: plan.launch, console: console,
             onTests: { tests = $0 },
             onPhase: { record in
                 guard record.phase == .running, !launched else { return }

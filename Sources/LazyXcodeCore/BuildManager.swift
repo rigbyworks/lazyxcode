@@ -13,6 +13,8 @@ public final class BuildManager {
     @ObservationIgnored private var phaseObservers: [String: @MainActor (BuildRecord) -> Void] = [:]
     /// Activities this process started. Saving the history keeps other processes' activities as they are on disk.
     @ObservationIgnored private var owned: Set<String> = []
+    /// Reports whether the settings read for this run include saved overrides from any window.
+    @ObservationIgnored public var onLaunchSettings: (@MainActor (_ scheme: String, _ hasOverrides: Bool) -> Void)?
     /// Awaited before a run launches its app, such as to start streaming the app's unified log so it misses no
     /// startup messages.
     @ObservationIgnored public var beforeLaunch: (@MainActor (BuildRecord) async -> Void)?
@@ -36,17 +38,29 @@ public final class BuildManager {
     ///   - onPhase: Called after each phase change of this activity, including the last.
     ///   - configuration: The build configuration. Nil uses the scheme's default.
     ///   - requester: Who started the activity from outside the TUI, such as `cli`.
+    ///   - launch: One-run additions to the selected scheme’s launch settings.
     ///   - reusing: For a run, an app an earlier activity built, to launch without building it again.
     public func start(
         container: Container, scheme: String, configuration: String? = nil, destination: Destination,
         operation: Operation, targets: [String] = [], scope: String = "All tests", coverage: Bool = true,
         repetition: TestRepetition? = nil, sanitizers: Sanitizers = Sanitizers(), requester: String? = nil,
+        launch: LaunchOptions? = nil,
         reusing: (app: BuiltApp, kind: Reuse)? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         if let reason = unavailable[destination.id] { throw AppError(reason) }
+        var options = LaunchOptions()
+        if operation == .run {
+            let settings = try store.launchSettings(for: scheme, client: client)
+            onLaunchSettings?(scheme, settings.hasOverrides)
+            options = settings.options
+            if let launch {
+                options.arguments += launch.arguments
+                options.environment.merge(launch.environment) { _, value in value }
+            }
+        }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
@@ -103,7 +117,7 @@ public final class BuildManager {
         logs[id] = log
         leases[id] = lease
         phaseObservers[id] = onPhase
-        tasks[id] = Task { await self.execute(record, log: log, console: console, onTests: onTests) }
+        tasks[id] = Task { await self.execute(record, log: log, options: options, console: console, onTests: onTests) }
         return id
     }
     private func leaseForActivity(
@@ -136,7 +150,7 @@ public final class BuildManager {
         return lease
     }
     private func execute(
-        _ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?,
+        _ record: BuildRecord, log: ActivityLog, options: LaunchOptions, console: (@Sendable (Data) -> Void)?,
         onTests: (@MainActor ([TestCase]) -> Void)?
     ) async {
         defer {
@@ -198,7 +212,7 @@ public final class BuildManager {
                 setPhase(record.id, .running)
                 let launchedAt = Date()
                 let ending = try await client.launch(
-                    product, on: record.simulator, log: log, console: console,
+                    product, on: record.simulator, log: log, options: options, console: console,
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })

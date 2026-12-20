@@ -27,6 +27,7 @@ enum ActivityCommand {
             "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>] [--configuration <name>]",
             String(repeating: " ", count: 18 + operation.rawValue.count)
                 + (test ? "[--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch] " : "")
+                + (operation == .run ? "[--arg <value>]... [--env KEY=VALUE]... " : "")
                 + (watches ? "[--json | --watch]" : "[--json]") + " [--standalone]",
             "",
             summary,
@@ -45,6 +46,12 @@ enum ActivityCommand {
                 ? "  --configuration <name>      Use this build configuration, such as Release, instead of the scheme's"
                 : "  --configuration <name>      Use this build configuration, such as Release, instead of the saved one",
         ]
+        if operation == .run {
+            lines += [
+                "  --arg <value>               Append one launch argument. Repeat for more.",
+                "  --env KEY=VALUE             Set or replace a launch variable. Repeat for more.",
+            ]
+        }
         if test {
             lines += [
                 "  --only <test>               Run only this test target, class, or test, such as",
@@ -123,7 +130,7 @@ enum ActivityCommand {
                 if let inline {
                     value = inline
                 } else {
-                    guard index < arguments.endIndex, !arguments[index].hasPrefix("--") else {
+                    guard index < arguments.endIndex, flag == "--arg" || !arguments[index].hasPrefix("--") else {
                         throw UsageError("\(flag) needs a value")
                     }
                     value = arguments[index]
@@ -138,6 +145,15 @@ enum ActivityCommand {
             case "--scheme": options.request.scheme = try value()
             case "--destination": options.request.destination = try value()
             case "--configuration": options.request.configuration = try value()
+            case "--arg" where operation == .run:
+                if options.request.launch == nil { options.request.launch = LaunchOptions() }
+                options.request.launch?.arguments.append(try value())
+            case "--env" where operation == .run:
+                guard let variable = LaunchSettings.Row.variable(try value()), let key = variable.key else {
+                    throw UsageError("--env needs KEY=VALUE")
+                }
+                if options.request.launch == nil { options.request.launch = LaunchOptions() }
+                options.request.launch?.environment[key] = variable.value
             case "--only" where operation == .test: options.request.only.append(try value())
             case "--repeat", "--retry", "--until-failure":
                 guard operation == .test else { throw UsageError("\(flag) applies to lazyxcode test") }
@@ -286,12 +302,14 @@ enum ActivityCommand {
         if !options.standalone, FileManager.default.fileExists(atPath: socket.path) {
             if let (connection, hello) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value
             {
-                if options.request.repetition == nil || hello.supportsTestRepetition == true {
+                if options.request.repetition == nil || hello.supportsTestRepetition == true,
+                    operation != .run || hello.supportsLaunchSettings == true
+                {
                     return await runInSession(
                         options.request, requester: options.requester, json: json, connection: connection,
                         reporter: reporter)
                 }
-                // An older window would silently ignore repetition and run once. Use the standalone path.
+                // Run locally if an older window would ignore repetition or launch settings.
                 connection.close()
             }
         }

@@ -10,12 +10,19 @@ import Testing
 private actor AppActionsRunner: CommandRunning {
     static let dataFolder = "/Users/me/Library/Developer/CoreSimulator/Devices/PHONE/data/Containers/Data/Application/1"
     var commands: [[String]] = []
+    var launchEnvironment: [String: String] = [:]
     let appPath: String
     /// Whether `simctl shutdown` reports that the simulator is already shut down.
     let shutDown: Bool
     init(appPath: String, shutDown: Bool = false) {
         self.appPath = appPath
         self.shutDown = shutDown
+    }
+    func run(
+        _ executable: String, _ arguments: [String], environment: [String: String], output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
+        if arguments.starts(with: ["simctl", "launch"]) { launchEnvironment = environment }
+        return try await run(executable, arguments, output: output)
     }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         commands.append([executable] + arguments)
@@ -142,6 +149,48 @@ private let mac = Destination(id: "MAC", name: "My Mac", platform: "macOS")
     let computer = try AppProject(on: mac)
     computer.model.openAppActions()
     #expect(computer.model.menu?.items.map(\.title) == ["Relaunch without building"])
+}
+
+@Test(arguments: ["Relaunch", "Reinstall"]) @MainActor
+func appActionsUseCurrentLaunchSettings(action: String) async throws {
+    let app = try AppProject()
+    let directory = app.root.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let xml = """
+        <Scheme><LaunchAction>
+          <CommandLineArguments><CommandLineArgument argument="-scheme" isEnabled="YES"/></CommandLineArguments>
+          <EnvironmentVariables><EnvironmentVariable key="MODE" value="preview" isEnabled="YES"/></EnvironmentVariables>
+        </LaunchAction></Scheme>
+        """
+    try Data(xml.utf8).write(to: directory.appendingPathComponent("App.xcscheme"))
+    let view = WorkspaceView(model: app.model, live: false)
+    func type(_ text: String) { for character in text { _ = view.handle(KeyPress(.character(character))) } }
+
+    type("ea-extra")
+    _ = view.handle(KeyPress(.return))
+    type("eLOG=1")
+    _ = view.handle(KeyPress(.return))
+    _ = view.handle(KeyPress(.escape))
+    try await app.choose(action, view: view)
+
+    #expect(app.model.selectedRecord?.phase == .succeeded)
+    let commands = await app.runner.actions
+    #expect(!commands.contains { $0.first == "xcodebuild" })
+    #expect(commands.last?.suffix(3) == ["com.example.App", "-scheme", "-extra"])
+    #expect(await app.runner.launchEnvironment == ["SIMCTL_CHILD_MODE": "preview", "SIMCTL_CHILD_LOG": "1"])
+}
+
+@Test @MainActor func relaunchReflectsLaunchSettingsChangedInAnotherWindow() async throws {
+    let app = try AppProject()
+    var settings = try app.store.launchSettings(for: "App", client: app.model.client)
+    settings.rows.append(.init(value: "-preview"))
+    try app.store.saveLaunchSettings(&settings, for: "App")
+    try await app.choose("Relaunch")
+    #expect(app.render().contains("Overrides"))
+    settings.reset()
+    try app.store.saveLaunchSettings(&settings, for: "App")
+    try await app.choose("Relaunch")
+    #expect(!app.render().contains("Overrides"))
 }
 
 @Test @MainActor func relaunchStartsTheLastBuiltAppWithoutBuildingOrInstalling() async throws {

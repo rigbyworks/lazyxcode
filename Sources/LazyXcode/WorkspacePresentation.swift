@@ -25,6 +25,7 @@ struct BuildPaneState: Equatable {
         var busy = false
     }
     let cloudMode: Bool
+    let hasLaunchOverrides: Bool
     let focused: Bool
     let selectedRow: Int
     let settings: [Setting]
@@ -36,6 +37,7 @@ struct BuildPaneState: Equatable {
 
     @MainActor init(model: WorkspaceModel) {
         cloudMode = model.cloudMode
+        hasLaunchOverrides = model.hasLaunchOverrides
         focused = model.pane == 0
         selectedRow = model.buildRow
         if cloudMode {
@@ -189,6 +191,11 @@ extension WorkspaceModel {
     }
     func footer(width: Int) -> String {
         if menu != nil { return " [Enter] Select   [Esc] Back" }
+        if let launchForm {
+            return launchForm.draft == nil
+                ? " [R] Reset to scheme   [Esc] Close"
+                : " [Enter] Save  [Esc] Cancel  [Ctrl-U] Clear"
+        }
         if textPrompt != nil { return " [Enter] Send  [Esc] Cancel  [Ctrl-U] Clear" }
         if simulatorDraft != nil {
             return simulatorCreation == nil

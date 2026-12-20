@@ -8,6 +8,13 @@ public protocol CommandRunning: Sendable {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data
+
+    @discardableResult
+    func run(
+        _ executable: String, _ arguments: [String], environment: [String: String],
+        output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data
+
     /// Wait for `readyMessage` on stderr when provided. Interrupt on stop and wait for the file to finalize.
     func record(
         _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
@@ -15,6 +22,14 @@ public protocol CommandRunning: Sendable {
 }
 
 extension CommandRunning {
+    public func run(
+        _ executable: String, _ arguments: [String], environment: [String: String],
+        output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
+        guard environment.isEmpty else { throw AppError("This runner doesn't support a custom environment") }
+        return try await run(executable, arguments, output: output)
+    }
+
     public func record(
         _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
         started: @escaping @Sendable () async -> Void
@@ -109,6 +124,13 @@ public struct CommandRunner: CommandRunning {
         try await run(executable, arguments, output: output, recording: nil)
     }
 
+    public func run(
+        _ executable: String, _ arguments: [String], environment: [String: String],
+        output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
+        try await run(executable, arguments, environment: environment, output: output, recording: nil)
+    }
+
     public func record(
         _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
         started: @escaping @Sendable () async -> Void
@@ -124,7 +146,7 @@ public struct CommandRunner: CommandRunning {
     }
 
     private func run(
-        _ executable: String, _ arguments: [String],
+        _ executable: String, _ arguments: [String], environment: [String: String] = [:],
         output: (@Sendable (Data) -> Void)?, recording: Recording?
     ) async throws -> Data {
         let handle = ProcessHandle()
@@ -137,7 +159,7 @@ public struct CommandRunner: CommandRunning {
                     process.executableURL = URL(
                         fileURLWithPath: executable.hasPrefix("/") ? executable : "/usr/bin/\(executable)")
                     process.arguments = arguments
-                    process.environment = Self.childEnvironment()
+                    process.environment = Self.childEnvironment().merging(environment) { _, value in value }
                     process.standardInput = FileHandle.nullDevice
                     let pipe = Pipe()
                     process.standardOutput = pipe
