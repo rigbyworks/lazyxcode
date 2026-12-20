@@ -5,6 +5,21 @@ public struct LaunchOptions: Codable, Hashable, Sendable {
     public var arguments: [String] = []
     public var environment: [String: String] = [:]
     public init() {}
+
+    var simulatorEnvironment: [String: String] {
+        Dictionary(uniqueKeysWithValues: environment.map { ("SIMCTL_CHILD_" + $0.key, $0.value) })
+    }
+
+    /// A launcher diagnostic can echo the command. Remove longer values first so a shorter
+    /// argument cannot leave part of an overlapping value in the saved diagnostic.
+    func redactingOptions(in diagnostic: String) -> String {
+        let fields = Set(arguments).union(environment.keys).union(environment.values)
+        var result = diagnostic
+        for field in fields.sorted(by: { $0.utf8.count > $1.utf8.count }) where !field.isEmpty {
+            result = result.replacingOccurrences(of: field, with: "…", options: .literal)
+        }
+        return result
+    }
 }
 
 public struct LaunchSettings: Sendable {

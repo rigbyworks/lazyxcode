@@ -74,6 +74,10 @@ struct WorkspaceView: View {
                 return handle(key)
             }
         }
+        .onTerminationRequest { request in
+            // The foreground child receives Ctrl-C too. Let it handle the interrupt.
+            request == .signal("SIGINT") && model.debugging ? .cancel : .allow
+        }
         .task {
             guard live else { return }
             while !Task.isCancelled {
@@ -325,6 +329,7 @@ struct WorkspaceView: View {
           Esc             Stop and save a recording
           b               Build
           r               Build and run
+          :debug          Debug the selected run or run with debugger
           a               Relaunch, reinstall, or uninstall the app, show
                           its data folder, or erase the simulator
           e               Edit launch arguments and environment variables
@@ -882,6 +887,14 @@ extension WorkspaceModel {
                 MenuItem("Build and run") {
                     self.closeMenu()
                     self.queue(.run)
+                },
+            ]
+            if let run = selectedRecord, canDebug(run) {
+                items.append(debuggerAction("Debug", on: run.simulator) { self.debug(run) })
+            }
+            items += [
+                debuggerAction("Run with debugger", on: destination) {
+                    self.queue(.run, debugger: self.attachDebugger)
                 },
                 MenuItem("Launch arguments and environment variables") {
                     self.closeMenu()

@@ -29,9 +29,12 @@ public final class BuildManager {
     public func log(_ id: String) -> ActivityLog? { logs[id] }
     /// Returns when the activity has finished, or at once if it isn't running in this process.
     public func wait(_ id: String) async { await tasks[id]?.value }
+    public typealias Debugger = @MainActor @Sendable (pid_t) async throws -> Void
+
     /// Starts an activity and returns its ID.
     ///
     /// - Parameters:
+    ///   - debugger: Launch paused and hand the process ID to the terminal debugger before the app runs.
     ///   - console: Receives the app's console output during a run, as it arrives. A Mac app then runs attached
     ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
     ///   - onTests: Receives the test cases read from the retained result bundle, if available.
@@ -46,6 +49,7 @@ public final class BuildManager {
         repetition: TestRepetition? = nil, sanitizers: Sanitizers = Sanitizers(), requester: String? = nil,
         launch: LaunchOptions? = nil,
         reusing: (app: BuiltApp, kind: Reuse)? = nil,
+        debugger: Debugger? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
@@ -60,6 +64,10 @@ public final class BuildManager {
                 options.arguments += launch.arguments
                 options.environment.merge(launch.environment) { _, value in value }
             }
+        }
+        // Reject unsupported debugger requests before stopping any run we own.
+        guard debugger == nil || destination.isSimulator || destination.isMac else {
+            throw AppError(XcodeClient.deviceDebuggingUnavailable)
         }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
@@ -117,7 +125,10 @@ public final class BuildManager {
         logs[id] = log
         leases[id] = lease
         phaseObservers[id] = onPhase
-        tasks[id] = Task { await self.execute(record, log: log, options: options, console: console, onTests: onTests) }
+        tasks[id] = Task {
+            await self.execute(
+                record, log: log, options: options, console: console, debugger: debugger, onTests: onTests)
+        }
         return id
     }
     private func leaseForActivity(
@@ -151,6 +162,7 @@ public final class BuildManager {
     }
     private func execute(
         _ record: BuildRecord, log: ActivityLog, options: LaunchOptions, console: (@Sendable (Data) -> Void)?,
+        debugger: Debugger?,
         onTests: (@MainActor ([TestCase]) -> Void)?
     ) async {
         defer {
@@ -212,7 +224,7 @@ public final class BuildManager {
                 setPhase(record.id, .running)
                 let launchedAt = Date()
                 let ending = try await client.launch(
-                    product, on: record.simulator, log: log, options: options, console: console,
+                    product, on: record.simulator, log: log, options: options, console: console, debugger: debugger,
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })
@@ -244,7 +256,10 @@ public final class BuildManager {
                     : current == .testing
                         ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
                         : current == .building ? .buildFailed : .runFailed
-            let message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
+            var message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
+            if debugger != nil, current == .running, phase == .runFailed {
+                message = options.redactingOptions(in: message)
+            }
             setPhase(record.id, phase, error: message)
         }
         log.finish()

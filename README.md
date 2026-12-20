@@ -72,6 +72,12 @@ The workspace has three panes: **Build** (scheme, destination, and configuration
 6. Press `a` to relaunch or reinstall the app without building it. See [Reset the app without rebuilding](#reset-the-app-without-rebuilding).
 7. Press `:` to search every available action.
 
+### Debug with LLDB
+
+Type `:debug` to filter the Actions menu. Choose **Debug** to attach to the running app selected in Activity, or **Run with debugger** to build the selected scheme and launch it paused. A paused run uses the selected build configuration and the scheme’s [launch arguments and environment variables](#launch-arguments-and-environment-variables). Both work on simulators and the Mac. Debugging physical devices isn't supported yet.
+
+LLDB takes over the same terminal. Set breakpoints, then type `continue`. To leave the app running, type `process detach` and then `quit`. When LLDB exits, lazyxcode redraws the workspace. If LLDB couldn't attach, the Output pane shows the error.
+
 ### Launch arguments and environment variables
 
 Press `e` in Local mode to edit the selected scheme’s Run settings. In the editor, press `a` to add an argument or `e` to add a variable such as `MODE=preview`. An argument row can include a flag and its value, such as `-name "Test User"`. Use quotes to keep spaces together.

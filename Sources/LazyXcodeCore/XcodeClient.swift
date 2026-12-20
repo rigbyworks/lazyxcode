@@ -317,8 +317,13 @@ public struct XcodeClient: Sendable {
     public func launch(
         _ product: Product, on destination: Destination, log: ActivityLog, options: LaunchOptions = LaunchOptions(),
         console: (@Sendable (Data) -> Void)? = nil,
-        onOpen: (@Sendable () -> Void)? = nil, pollInterval: Duration = .milliseconds(200)
+        debugger: BuildManager.Debugger? = nil, onOpen: (@Sendable () -> Void)? = nil,
+        pollInterval: Duration = .milliseconds(200)
     ) async throws -> AppEnding {
+        if let debugger {
+            try await launchPaused(product, on: destination, log: log, options: options, debugger: debugger)
+            return .unknown
+        }
         let output: @Sendable (Data) -> Void = { data in
             log.append(data)
             console?(data)
@@ -343,7 +348,7 @@ public struct XcodeClient: Sendable {
         var environment: [String: String] = [:]
         if destination.isSimulator {
             arguments = ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id]
-            for (key, value) in options.environment { environment["SIMCTL_CHILD_" + key] = value }
+            environment = options.simulatorEnvironment
         } else {
             arguments = [
                 "devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device",
@@ -451,12 +456,15 @@ public struct XcodeClient: Sendable {
 
     /// The executable inside a macOS app bundle. iOS apps running on a Mac have no Contents folder and open instead.
     static func macExecutable(_ appPath: String) -> String? {
-        let contents = URL(fileURLWithPath: appPath).appendingPathComponent("Contents")
+        bundleExecutable(URL(fileURLWithPath: appPath).appendingPathComponent("Contents"), directory: "MacOS")
+    }
+
+    static func bundleExecutable(_ contents: URL, directory: String = "") -> String? {
         guard let data = try? Data(contentsOf: contents.appendingPathComponent("Info.plist")),
             let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-            let name = info["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/")
+            let name = info["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/"), !name.contains("\0")
         else { return nil }
-        let executable = contents.appendingPathComponent("MacOS/\(name)").path
+        let executable = contents.appendingPathComponent(directory).appendingPathComponent(name).path
         return FileManager.default.isExecutableFile(atPath: executable) ? executable : nil
     }
 }

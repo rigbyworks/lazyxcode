@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import LazyXcodeCore
 import Observation
+import SwiftTUI
 
 @MainActor
 struct MenuItem: Identifiable {
@@ -186,6 +187,8 @@ final class WorkspaceModel {
         return NSPasteboard.general.setString(text, forType: .string)
     }
     @ObservationIgnored var editing = false
+    @ObservationIgnored var debugging = false
+    @ObservationIgnored var debuggerHandoff = TerminalHandoffAction { try await TerminalHandoffAction.perform($0) }
     /// Starts the watch mode's action after files in the project change.
     @ObservationIgnored var watchTask: Task<Void, Never>?
     /// The activity that watch mode started last, which the next change cancels if it still runs.
@@ -611,7 +614,7 @@ final class WorkspaceModel {
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
         original: BuildRecord? = nil, repetition: TestRepetition? = nil,
-        onStart: (@MainActor (String) -> Void)? = nil
+        onStart: (@MainActor (String) -> Void)? = nil, debugger: BuildManager.Debugger? = nil
     ) -> Task<Void, Never>? {
         guard !shuttingDown, !cloudMode, let manager else { return nil }
         if operation.packageTitle != nil {
@@ -624,7 +627,7 @@ final class WorkspaceModel {
                 manager, operation, container: container, scheme: scheme, configuration: nil,
                 checkingConfiguration: false, destination: Destination(id: "", name: container.name), targets: [],
                 scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil,
-                onStart: onStart)
+                debugger: nil, onStart: onStart)
         }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
@@ -664,7 +667,7 @@ final class WorkspaceModel {
                 manager, operation, container: container, scheme: scheme, configuration: configuration,
                 checkingConfiguration: chosen != nil, destination: destination, targets: targets, scope: scope,
                 coverage: coverage, repetition: repetition, sanitizers: flags, reservation: reservation,
-                onStart: onStart)
+                debugger: debugger, onStart: onStart)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -681,7 +684,7 @@ final class WorkspaceModel {
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
         configuration: String?, checkingConfiguration: Bool, destination: Destination, targets: [String],
         scope: String, coverage: Bool, repetition: TestRepetition?, sanitizers: Sanitizers, reservation: Int?,
-        onStart: (@MainActor (String) -> Void)?
+        debugger: BuildManager.Debugger?, onStart: (@MainActor (String) -> Void)?
     ) -> Task<Void, Never> {
         let token = generation
         let requestID = UUID()
@@ -711,7 +714,7 @@ final class WorkspaceModel {
                 let id = try await manager.start(
                     container: container, scheme: scheme, configuration: configuration, destination: destination,
                     operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition,
-                    sanitizers: sanitizers)
+                    sanitizers: sanitizers, debugger: debugger)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()

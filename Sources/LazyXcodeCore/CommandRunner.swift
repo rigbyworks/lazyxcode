@@ -3,6 +3,9 @@ import Foundation
 import Synchronization
 
 public protocol CommandRunning: Sendable {
+    func debug(pid: pid_t) async throws
+    func launchSuspended(_ executable: String, options: LaunchOptions, output: URL) throws -> pid_t
+
     @discardableResult
     func run(
         _ executable: String, _ arguments: [String],
@@ -22,6 +25,11 @@ public protocol CommandRunning: Sendable {
 }
 
 extension CommandRunning {
+    public func debug(pid: pid_t) async throws { throw AppError("Interactive debugging unavailable") }
+    public func launchSuspended(_ executable: String, options: LaunchOptions, output: URL) throws -> pid_t {
+        throw AppError("Suspended launch unavailable")
+    }
+
     public func run(
         _ executable: String, _ arguments: [String], environment: [String: String],
         output: (@Sendable (Data) -> Void)?
@@ -338,4 +346,110 @@ public final class ActivityLog: Sendable {
         state.withLock { (String(decoding: $0.data, as: UTF8.self), $0.version, $0.failure) }
     }
     public func summary() -> BuildOutput { state.withLock { $0.summary } }
+}
+
+extension CommandRunner {
+    /// A terminal child stays in the foreground process group. A suspended app starts in its own group with
+    /// both output streams going to the run's console file.
+    static func spawn(
+        _ argv: [String], name: String, environment: [String: String], terminal: Bool, suspendedOutput: URL? = nil
+    ) throws -> pid_t {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        var flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
+        if suspendedOutput != nil { flags |= POSIX_SPAWN_START_SUSPENDED }
+        if !terminal {
+            flags |= POSIX_SPAWN_SETPGROUP
+            posix_spawnattr_setpgroup(&attributes, 0)
+        }
+        posix_spawnattr_setflags(&attributes, Int16(flags))
+        var defaults = sigset_t()
+        sigfillset(&defaults)
+        sigdelset(&defaults, SIGKILL)
+        sigdelset(&defaults, SIGSTOP)
+        posix_spawnattr_setsigdefault(&attributes, &defaults)
+        var mask = sigset_t()
+        sigemptyset(&mask)
+        posix_spawnattr_setsigmask(&attributes, &mask)
+
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        for descriptor in Int32(0)...2 {
+            if terminal {
+                posix_spawn_file_actions_addinherit_np(&actions, descriptor)
+            } else if let suspendedOutput, descriptor != STDIN_FILENO {
+                posix_spawn_file_actions_addopen(&actions, descriptor, suspendedOutput.path, O_WRONLY | O_APPEND, 0)
+            } else {
+                posix_spawn_file_actions_addopen(
+                    &actions, descriptor, "/dev/null", descriptor == 0 ? O_RDONLY : O_WRONLY, 0)
+            }
+        }
+
+        let arguments = argv.map { strdup($0) } + [nil]
+        let variables = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { for pointer in arguments + variables { free(pointer) } }
+        var pid: pid_t = 0
+        let result = posix_spawn(&pid, argv[0], &actions, &attributes, arguments, variables)
+        guard result == 0 else {
+            throw AppError("Could not start \(name): \(String(cString: strerror(result)))")
+        }
+        return pid
+    }
+
+    /// Waits for the process to exit without holding a thread, since a GUI editor such as `code -w` can stay open
+    /// for hours. Returns its exit status, or 128 plus the signal that ended it.
+    static func wait(_ pid: pid_t, terminateOnCancel: Bool = false) async -> Int32 {
+        final class Watch: @unchecked Sendable {
+            // Touched only on `queue`.
+            var cancelled = false
+            var source: (any DispatchSourceProcess)?
+            var continuation: CheckedContinuation<Int32, Never>?
+        }
+        let queue = DispatchQueue(label: "lazyxcode.child-exit")
+        let watch = Watch()
+        // LLDB shares our foreground group. Signal only the child, serialized with waitpid so a
+        // late cancellation cannot reach a reused PID.
+        @Sendable func terminate() {
+            guard watch.continuation != nil else { return }
+            kill(pid, SIGTERM)
+            queue.asyncAfter(deadline: .now() + 2) {
+                if watch.continuation != nil { kill(pid, SIGKILL) }
+            }
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    watch.continuation = continuation
+                    @Sendable func reap(_ options: Int32) {
+                        guard let continuation = watch.continuation else { return }
+                        var status: Int32 = 0
+                        var result = waitpid(pid, &status, options)
+                        while result < 0 && errno == EINTR { result = waitpid(pid, &status, options) }
+                        guard result != 0 else { return }
+                        watch.continuation = nil
+                        watch.source?.cancel()
+                        watch.source = nil
+                        let signal = status & 0x7F
+                        continuation.resume(
+                            returning: result < 0 ? -1 : signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
+                    }
+                    let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+                    // Cover exits before registration, including cancellation before the wait started.
+                    source.setRegistrationHandler { reap(WNOHANG) }
+                    source.setEventHandler { reap(0) }
+                    watch.source = source
+                    source.activate()
+                    if watch.cancelled { terminate() }
+                }
+            }
+        } onCancel: {
+            guard terminateOnCancel else { return }
+            queue.async {
+                watch.cancelled = true
+                terminate()
+            }
+        }
+    }
 }
