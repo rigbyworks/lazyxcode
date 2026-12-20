@@ -31,6 +31,8 @@ struct BuildPaneState: Equatable {
     let destinationDetail: String
     let cacheDetail: String
     var cacheWarning = false
+    /// What watch mode starts after a change, such as "Test", or nil while it's off.
+    var watch: String?
 
     @MainActor init(model: WorkspaceModel) {
         cloudMode = model.cloudMode
@@ -61,6 +63,7 @@ struct BuildPaneState: Equatable {
                         ?? (model.destinationRefresh != nil ? "Loading…" : "Choose a destination…"),
                     busy: model.destinationRefresh != nil),
             ]
+            watch = model.watchMode == .off ? nil : model.watchLabel(model.watchMode)
             destinationDetail =
                 model.destination.map { [$0.platform, $0.os].filter { !$0.isEmpty }.joined(separator: " · ") }
                 ?? "[R] Refresh destinations"
