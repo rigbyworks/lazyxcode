@@ -62,8 +62,8 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 
 1. In Build, pick a **Scheme** and **Target** with the arrow keys and Enter. Type to filter any picker.
 2. Press `b` to build or `r` to build and run.
-3. Press `t` to choose which tests to run. Coverage is on by default.
-4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
+3. Press `t` to choose which tests to run. Coverage is on by default. To repeat tests, set **Mode** before choosing the tests. Choose **Retry failures up to N times**, **Run N times**, or **Run until failure**. You can also turn on **Relaunch app between repetitions** for that run.
+4. Activity shows the mode and how many iterations ran (the most attempts for any test). Select a finished test activity and press Enter to see failures, coverage, and attachments, or rerun failed tests. In **Browse test results**, tests that both passed and failed are marked **Flaky**. Choose a repeated test to see each iteration, with the first failure selected. Press Enter for its details, then Enter again for **Export attachments**.
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
 6. Press `:` to search every available action.
 
@@ -147,12 +147,16 @@ lazyxcode build                                   # saved scheme and destination
 lazyxcode run                                     # streams app output until the app exits or you press Ctrl-C
 lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
 lazyxcode build --scheme App --destination "iPhone 16"
+lazyxcode test --repeat 10 --relaunch             # run each test 10 times, restarting between runs
+lazyxcode test --until-failure --only AppTests    # stop each test at its first failure (up to 100 runs)
+lazyxcode test --retry 2                          # retry failures twice after the initial attempt
 lazyxcode test --json                             # one JSON document for tools
 lazyxcode analyze                                 # analyzer issues, marked new, unchanged, or resolved
 ```
 
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
+- Choose one of `--repeat N`, `--until-failure`, or `--retry N`. Add `--relaunch` to restart the app between iterations. Repeated tests share one result bundle. A test that passes on retry is still listed as flaky.
 - `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
 - `analyze` lists the analyzer's issues after the compiler's diagnostics, each as `path:line:col: warning: message [checker]`, marked `new`, `unchanged`, or `resolved` when the scheme has an earlier analysis. See [Analyze with the static analyzer](#analyze-with-the-static-analyzer). In JSON, `diagnostics` has only the compiler's, and `analysis` has `baseline` (the earlier analysis's `id` and `startedAt`, when there is one), `counts` (`total`, `new`, `unchanged`, `resolved`), `issues`, and `resolved`. Each issue has `file`, `line`, `column`, `checker`, `category`, `message`, and `change`. Issues don't change the exit status.
 - When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.
@@ -254,6 +258,18 @@ Press `d` to open the Devices window. It lists every simulator and physical devi
 - Enter opens actions for the highlighted device, like opening a simulator or making it the build target.
 - `p` pins the highlighted device to the top of the list, marked with `★`, or unpins it. Pins apply to every project and are remembered by device UDID. A pinned device that is unplugged or deleted drops out of the list, and comes back to the top if it reappears.
 - `n` creates a simulator from an installed runtime. If no runtimes are listed, install one in Xcode > Settings > Components.
+
+#### Simulator actions
+
+Enter on a booted simulator in the Devices window also offers these actions. They're in the `:` menu too, under `Simulator:`, where they act on the selected build target. Without a simulator target, the `:` menu still lists them and says to choose one.
+
+- **Open URL** opens a URL, such as a deep link or a universal link, on the simulator. It offers the 10 URLs used most recently in this project.
+- **Send push** sends a payload file to the selected scheme's app. It offers the project's `.apns` and `.json` files, leaving out build output, dependencies, asset catalogs, hidden folders, and links to files outside the project. The payload needs an `aps` key and must be 4 KB or less. You can also enter a path, relative to the project folder.
+- **Permissions** grants, revokes, or resets a privacy service for the app: location, photos, contacts, calendar, reminders, camera, microphone, media library, motion, Siri, or all of them. A change can quit the app if it's running. simctl can't change the notification permission, so the menu explains how to reset it instead.
+- **Location** sets the simulated location to a coordinate entered as `latitude,longitude`, and offers the 10 coordinates used most recently in this project.
+- **Appearance** switches the simulator to light or dark mode.
+
+Each action first checks that the simulator is booted. Send push and Permissions also check that the app is installed on it. The app is the one the selected scheme last ran on that simulator, or the one its build settings name for that simulator. Recent URLs and coordinates are saved in lazyxcode's preferences for each project.
 
 ### Xcode Cloud
 

@@ -102,13 +102,33 @@ private func analysis(
     #expect(lastReport["analysis"]["resolved"].array.first?["checker"].string == "core.DivideZero")
 }
 
-@Test @MainActor func analyzeHelpDescribesTheComparison() {
+@Test @MainActor func analyzeHelpDescribesTheComparison() throws {
     #expect(ActivityCommand.operations["analyze"] == .analyze)
     let help = ActivityCommand.help(.analyze)
     #expect(help.hasPrefix("Usage: lazyxcode analyze [--scheme <name>] [--destination <udid|name>] [--json]"))
     #expect(help.contains("new, unchanged, or resolved"))
     #expect(!help.contains("--only"))
     #expect(CLI.help.contains("lazyxcode build | run | test | analyze"))
+    #expect(try ActivityCommand.parse(.analyze, ["--scheme", "App", "--json"]).request.operation == .analyze)
+    // Test-only flags are refused rather than ignored.
+    for (arguments, message) in [
+        (["--only", "AppTests"], "--only applies to lazyxcode test"),
+        (["--repeat", "3"], "--repeat applies to lazyxcode test"),
+        (["--retry", "2"], "--retry applies to lazyxcode test"),
+        (["--until-failure"], "--until-failure applies to lazyxcode test"),
+        (["--relaunch"], "--relaunch requires --repeat, --retry or --until-failure"),
+    ] {
+        #expect(throws: ActivityCommand.UsageError(message)) { try ActivityCommand.parse(.analyze, arguments) }
+    }
+}
+
+@Test func theResolverRefusesToRepeatAnAnalysis() async throws {
+    var request = ActivityRequest(operation: .analyze)
+    request.repetition = TestRepetition(.fixed(2))
+    let resolver = ActivityResolver(
+        client: XcodeClient(runner: ResultBundles(results: [:])), preferences: Preferences())
+    let container = Container(kind: .project, name: "App.xcodeproj", path: "/App.xcodeproj")
+    await #expect(throws: ActivityUsageError.self) { try await resolver.plan(request, container: container) }
 }
 
 /// Answers `xcresulttool get build-results` with each result bundle's own issues.

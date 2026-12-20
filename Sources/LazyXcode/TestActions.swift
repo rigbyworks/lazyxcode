@@ -2,7 +2,7 @@ import Foundation
 import LazyXcodeCore
 
 extension WorkspaceModel {
-    func testMenu() {
+    func testMenu(repetition: TestRepetition? = nil) {
         guard !cloudMode else { return }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
@@ -20,7 +20,7 @@ extension WorkspaceModel {
         func run(_ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests") {
             guard selectionIsCurrent() else { return }
             closeMenu()
-            queue(operation, targets: targets, scope: scope)
+            queue(operation, targets: targets, scope: scope, repetition: repetition)
         }
         func runKind(ui: Bool) {
             guard selectionIsCurrent() else { return }
@@ -28,18 +28,58 @@ extension WorkspaceModel {
                 run(.test, targets: targets, scope: ui ? "UI tests" : "Unit tests")
             }
         }
+        var items = [
+            MenuItem("All tests") { run(.test) },
+            MenuItem("Unit tests") { runKind(ui: false) },
+            MenuItem("UI tests") { runKind(ui: true) },
+            MenuItem("Individual test...") { run(.discoverTests, scope: "Discover tests") },
+            MenuItem("Coverage: \(coverage ? "on" : "off")") {
+                self.toggleCoverage()
+                self.testMenu(repetition: repetition)
+            },
+            MenuItem("Mode: " + (repetition?.mode.label ?? "Run once")) {
+                guard selectionIsCurrent() else { return }
+                self.repetitionMenu { mode in
+                    guard selectionIsCurrent() else { return }
+                    self.testMenu(repetition: mode.map { TestRepetition($0, relaunch: repetition?.relaunch ?? false) })
+                }
+            },
+        ]
+        if let repetition {
+            items.append(
+                MenuItem("Relaunch app between repetitions: " + (repetition.relaunch ? "on" : "off")) {
+                    guard selectionIsCurrent() else { return }
+                    self.testMenu(repetition: TestRepetition(repetition.mode, relaunch: !repetition.relaunch))
+                })
+        }
+        showMenu("Run tests", items)
+    }
+
+    private func repetitionMenu(choose: @escaping @MainActor (TestRepetition.Mode?) -> Void) {
+        func count(_ prompt: String, mode: @escaping (Int) -> TestRepetition.Mode) {
+            showMenu(
+                "Repeat tests",
+                [
+                    MenuItem("Enter a positive whole number") {
+                        guard let count = Int(self.menu?.query ?? ""), count > 0, count < Int.max else {
+                            self.status = "Enter a positive whole number"
+                            return
+                        }
+                        choose(mode(count))
+                    }
+                ], nested: true)
+            menu?.numberPrompt = prompt
+        }
         showMenu(
-            "Run tests",
+            "Test mode",
             [
-                MenuItem("All tests") { run(.test) },
-                MenuItem("Unit tests") { runKind(ui: false) },
-                MenuItem("UI tests") { runKind(ui: true) },
-                MenuItem("Individual test...") { run(.discoverTests, scope: "Discover tests") },
-                MenuItem("Coverage: \(coverage ? "on" : "off")") {
-                    self.toggleCoverage()
-                    self.testMenu()
+                MenuItem("Run once") { choose(nil) },
+                MenuItem("Retry failures up to N times...") {
+                    count("Maximum retries:", mode: TestRepetition.Mode.retry)
                 },
-            ])
+                MenuItem("Run N times...") { count("Iterations:", mode: TestRepetition.Mode.fixed) },
+                MenuItem("Run until failure") { choose(.untilFailure) },
+            ], nested: true)
     }
     private func runTestKind(ui: Bool, run: @escaping @MainActor ([String]) -> Void) {
         let client = client
@@ -72,7 +112,9 @@ extension WorkspaceModel {
                 tests.map { identifier in
                     MenuItem(identifier) {
                         self.closeMenu()
-                        self.queue(.test, targets: [identifier], scope: identifier, original: record)
+                        self.queue(
+                            .test, targets: [identifier], scope: identifier, original: record,
+                            repetition: record.repetition)
                     }
                 },
                 promptKind: prompting ? .question : nil,
@@ -130,12 +172,31 @@ extension WorkspaceModel {
             self.showMenu(
                 "Test results",
                 tests.map { test in
-                    MenuItem("\(test.result) · \(test.name) · \(test.duration)", id: test.id) {
-                        self.showTest(test, path: path, record: record)
+                    let label = test.flaky ? "Flaky · " + test.result : test.result
+                    return MenuItem("\(label) · \(test.name) · \(test.duration)", id: test.id) {
+                        if test.iterations.isEmpty {
+                            self.showTest(test, path: path, record: record)
+                        } else {
+                            self.showIterations(test, path: path, record: record)
+                        }
                     }
                 }, nested: true)
         }
     }
+    private func showIterations(_ test: TestCase, path: String, record: BuildRecord?) {
+        let items = test.iterations.enumerated().map { index, iteration in
+            MenuItem("Iteration \(iteration.number) · \(iteration.result) · \(iteration.duration)", id: String(index)) {
+                let header = "\(test.name)\nIteration \(iteration.number) · \(iteration.result) · \(iteration.duration)"
+                let text = ([header] + iteration.failures.map(\.compilerStyle)).joined(separator: "\n")
+                self.closeMenu()
+                self.showDetail(
+                    text, actions: self.testActions(test, path: path, record: record, iteration: iteration.number))
+            }
+        }
+        let failed = test.iterations.firstIndex(where: \.failed)
+        showMenu((test.flaky ? "Flaky · " : "") + test.name, items, nested: true, selectedID: failed.map(String.init))
+    }
+
     func showTest(_ test: TestCase, path: String, record: BuildRecord?) {
         load("Reading test details...") {
             let text = try await self.client.testDetails(path, id: test.id)
@@ -144,9 +205,11 @@ extension WorkspaceModel {
             self.showDetail(text, actions: self.testActions(test, path: path, record: record))
         }
     }
-    func testActions(_ test: TestCase, path: String, record: BuildRecord?) -> [MenuItem] {
+    func testActions(_ test: TestCase, path: String, record: BuildRecord?, iteration: Int? = nil) -> [MenuItem] {
         var items = [
-            MenuItem("Test details") { self.showTest(test, path: path, record: record) },
+            MenuItem(iteration == nil ? "Test details" : "Full test details") {
+                self.showTest(test, path: path, record: record)
+            },
             MenuItem("Activities") {
                 self.load("Reading test activities...") {
                     let text = try await self.client.testDetails(path, id: test.id, activities: true)
@@ -159,22 +222,27 @@ extension WorkspaceModel {
                 self.load("Exporting attachments...") {
                     let directory = try await self.client.exportAttachments(path, id: test.id)
                     try Task.checkCancellation()
+                    let numbers = XcodeClient.attachmentIterations(in: directory)
                     let files =
                         FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey])?
                         .allObjects.compactMap { $0 as? URL }.filter {
                             (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                                && $0.pathExtension != "json"
+                                && $0.lastPathComponent != "manifest.json"
                         } ?? []
                     self.showMenu(
                         "Attachments",
                         files.map { file in
-                            MenuItem(file.lastPathComponent, id: file.path) {
+                            let prefix = numbers[file.lastPathComponent].map { "Iteration \($0) · " } ?? ""
+                            return MenuItem(prefix + file.lastPathComponent, id: file.path) {
                                 self.closeMenu()
                                 self.load("Opening attachment...") {
                                     try await self.client.runner.run("open", [file.path])
                                 }
                             }
-                        }, nested: true)
+                        }, nested: true,
+                        selectedID: iteration.flatMap { number in
+                            files.first { numbers[$0.lastPathComponent] == number }?.path
+                        })
                     self.status =
                         files.isEmpty
                         ? "No attachments recorded. Export directory: \(directory.path)"
