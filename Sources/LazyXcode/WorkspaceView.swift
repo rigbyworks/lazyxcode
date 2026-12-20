@@ -254,6 +254,7 @@ struct WorkspaceView: View {
         case .escape: model.back()
         case .character("n"): model.highlightLocation(1)
         case .character("N"): model.highlightLocation(-1)
+        case .character("p"): if !model.cloudMode { model.showPackages() }
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
@@ -305,6 +306,7 @@ struct WorkspaceView: View {
           q / Ctrl-C      Quit and cancel active commands
 
         Local
+          p               Packages and dependency actions
           :               Screenshot, Record, Clean status bar
           Esc             Stop and save a recording
           b               Build
@@ -554,7 +556,8 @@ private struct ActivityPane: View {
             let flags = record.sanitizers.map { $0.label + " " } ?? ""
             let requester = record.requester.map { "[\($0)] " } ?? ""
             let operation =
-                record.repetitionLabel.map { $0 + " · " + requester } ?? (requester + record.operationLabel + " · ")
+                record.repetitionLabel.map { $0 + " · " + requester }
+                ?? (requester + record.operationLabel + (record.scheme.isEmpty ? "" : " · "))
             return Row(
                 id: record.id, status: record.statusLabel, title: flags + operation + record.scheme,
                 detail: record.simulator.name, duration: record.duration)
@@ -842,10 +845,11 @@ extension WorkspaceModel {
             ]
         } else {
             items += [
+                MenuItem("Packages") { self.showPackages() },
                 MenuItem("Create simulator") {
                     self.closeMenu()
                     self.newSimulator()
-                }
+                },
             ]
             items += targetSimulatorItems()
             items += captureActions()

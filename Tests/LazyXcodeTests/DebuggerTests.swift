@@ -45,6 +45,33 @@ import Testing
     await model.shutdown()
 }
 
+@Test(arguments: [LazyXcodeCore.Operation.resolvePackages, .resolveStrictly, .updatePackages, .resetPackageCache])
+@MainActor func packageActionsNeverStartTheDebugger(_ operation: LazyXcodeCore.Operation) async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    if operation == .resolveStrictly {
+        let pins = fixture.project.appendingPathComponent("App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm")
+        try FileManager.default.createDirectory(at: pins, withIntermediateDirectories: true)
+        try Data(#"{"version":3,"pins":[]}"#.utf8).write(to: pins.appendingPathComponent("Package.resolved"))
+    }
+    let mac = Destination(id: "MAC-1", name: "My Mac", platform: "macOS")
+    let model = try debuggerModel(fixture, destination: mac)
+    model.debuggerHandoff = TerminalHandoffAction { _ in Issue.record("Package action handed the terminal to LLDB") }
+    model.showPackages()
+    try #require(model.detailActions.first { $0.title == operation.packageTitle }).action()
+    if operation == .updatePackages || operation == .resetPackageCache {
+        try #require(model.menu?.items.first { $0.title == operation.packageTitle }).action()
+    }
+    for task in model.queuedRequests.values { await task.value }
+    let id = try #require(model.selectedRecordID)
+    await model.manager?.wait(id)
+    #expect(model.selectedRecord?.operation == operation)
+    #expect(model.selectedRecord?.phase == .succeeded)
+    let calls = await fixture.xcode.calls
+    #expect(calls.count == 1 && calls.first?.contains("-resolvePackageDependencies") == true)
+    await model.shutdown()
+}
+
 /// A simulator whose installed copy of the app is a stand-in process in the fixture directory.
 private actor DebugSimulator: CommandRunning {
     let xcode: FakeXcode
