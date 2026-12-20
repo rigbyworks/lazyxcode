@@ -249,6 +249,23 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     await model.shutdown()
 }
 
+@Test @MainActor func aSaveWhileTheSimulatorIsErasedStartsNothing() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    model.setWatchMode(.build)
+    let erase = Task<Void, Never> {}
+    model.erasing = (try #require(model.destination), erase)
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.status == "Wait for Phone to finish erasing" && model.watchRestart == nil }
+    #expect(model.records.isEmpty)
+    // Once erasing has ended, the next save builds.
+    model.erasing = nil
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.count == 1 }
+    await model.shutdown()
+}
+
 @Test @MainActor func watchedTestsRunTheLatestTestSet() async throws {
     let fixture = try WatchFixture()
     defer { fixture.remove() }
