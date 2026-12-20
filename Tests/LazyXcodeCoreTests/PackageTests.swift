@@ -155,8 +155,12 @@ private struct PackageFixture: Sendable {
     defer { fixture.remove() }
     try FileManager.default.removeItem(at: fixture.file)
     let failure = try await fixture.run(.updatePackages) { _ in
-        let client = XcodeClient(runner: Resolver { _ in Issue.record("Discovery raced with update") })
+        let client = XcodeClient(runner: Resolver { _ in Issue.record("Xcode query raced with update") })
         await #expect(throws: AppError.self) { try await client.schemes(fixture.store.container) }
+        await #expect(throws: AppError.self) {
+            try await client.appBundleID(
+                fixture.store.container, scheme: "App", destination: Destination(id: "test", name: "Test"))
+        }
         try Data().write(to: fixture.file)
         throw AppError(
             "Fetching https://host/ok.git\nremote: Repository not found.\nfatal: repository 'https://host/private.git/' not found"

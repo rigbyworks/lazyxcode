@@ -30,12 +30,15 @@ public final class BuildManager {
     /// - Parameters:
     ///   - console: Receives the app's console output during a run, as it arrives. A Mac app then runs attached
     ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
+    ///   - onTests: Receives the test cases read from the retained result bundle, if available.
     ///   - onPhase: Called after each phase change of this activity, including the last.
     ///   - requester: Who started the activity from outside the TUI, such as `cli`.
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
-        targets: [String] = [], scope: String = "All tests", coverage: Bool = true, requester: String? = nil,
-        console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
+        targets: [String] = [], scope: String = "All tests", coverage: Bool = true, repetition: TestRepetition? = nil,
+        requester: String? = nil,
+        console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
+        onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         let packages = operation.packageTitle != nil
@@ -77,6 +80,7 @@ public final class BuildManager {
                 record.testScope = scope
                 record.testTargets = targets
                 record.coverage = coverage
+                record.repetition = repetition
                 if operation == .test {
                     record.resultBundlePath = directory.appendingPathComponent("TestResults.xcresult").path
                 } else {
@@ -94,13 +98,14 @@ public final class BuildManager {
         logs[id] = log
         leases[id] = lease
         phaseObservers[id] = onPhase
-        tasks[id] = Task { await self.execute(record, log: log, console: console) }
+        tasks[id] = Task { await self.execute(record, log: log, console: console, onTests: onTests) }
         return id
     }
-    private func execute(_ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?) async {
+    private func execute(
+        _ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?,
+        onTests: (@MainActor ([TestCase]) -> Void)?
+    ) async {
         defer {
-            log.finish()
-            if let error = log.snapshot().error { lastError = "Could not persist complete log: \(error)" }
             tasks[record.id] = nil
             logs[record.id] = nil
             phaseObservers[record.id] = nil
@@ -108,7 +113,7 @@ public final class BuildManager {
             trimHistory()
         }
         var crash: CrashSummary?
-        do {
+        activity: do {
             try Task.checkCancellation()
             if record.operation?.packageTitle != nil {
                 setPhase(record.id, .resolving)
@@ -118,7 +123,7 @@ public final class BuildManager {
                     records[index].packageSummary = summary
                 }
                 setPhase(record.id, .succeeded)
-                return
+                break activity
             }
             if (record.operation == .test || record.operation == .discoverTests) && record.simulator.isSimulator {
                 setPhase(record.id, .booting)
@@ -176,6 +181,21 @@ public final class BuildManager {
             let message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
             setPhase(record.id, phase, error: message)
         }
+        log.finish()
+        if let error = log.snapshot().error { lastError = "Could not persist complete log: \(error)" }
+        // The test command has ended. Reading its results must not turn a completed run into a cancellation.
+        guard record.operation == .test, record.repetition != nil || onTests != nil,
+            let phase = records.first(where: { $0.id == record.id })?.phase,
+            phase == .succeeded || phase == .testFailed,
+            let path = record.resultBundlePath, FileManager.default.fileExists(atPath: path),
+            let tests = try? await Task(operation: { try await client.testResults(path) }).value
+        else { return }
+        // Only failed tests retry. Count rounds, not the sum of attempts across the suite.
+        if record.repetition != nil, let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index].testIterations = tests.map { $0.iterations.last?.number ?? 1 }.max() ?? 0
+            persist()
+        }
+        onTests?(tests)
     }
     private func setPhase(_ id: String, _ phase: Phase, error: String? = nil, crash: CrashSummary? = nil) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
