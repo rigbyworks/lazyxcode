@@ -249,7 +249,7 @@ extension BuildRecord {
     }
     var operationLabel: String {
         switch operation {
-        case .run: "Run"
+        case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
         default: "Build"

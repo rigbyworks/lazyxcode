@@ -32,10 +32,12 @@ public final class BuildManager {
     ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
     ///   - onPhase: Called after each phase change of this activity, including the last.
     ///   - requester: Who started the activity from outside the TUI, such as `cli`.
+    ///   - reusing: For a run, an app an earlier activity built, to launch without building it again.
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
         targets: [String] = [], scope: String = "All tests", coverage: Bool = true, requester: String? = nil,
-        console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
+        reusing: (app: BuiltApp, kind: Reuse)? = nil, console: (@Sendable (Data) -> Void)? = nil,
+        onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
@@ -49,12 +51,18 @@ public final class BuildManager {
             await task.value
             try Task.checkCancellation()
         }
-        let lease = try store.leaseDerivedData()
+        // A reused app stays in the slot it was built in.
+        let lease = try reusing.map { store.leaseDerivedData(at: $0.app.derivedData) } ?? store.leaseDerivedData()
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
-            operation: operation, derivedData: lease.url.path, logPath: store.logURL(id: id).path)
+            operation: operation, derivedData: reusing?.app.derivedData ?? lease?.url.path ?? "",
+            logPath: store.logURL(id: id).path)
         record.requester = requester
+        if let reusing, operation == .run {
+            record.product = reusing.app.product
+            record.reuse = reusing.kind
+        }
         let log: ActivityLog
         do {
             if operation == .test || operation == .discoverTests {
@@ -73,7 +81,7 @@ public final class BuildManager {
             records = try store.save([record] + records, owned: owned)
         } catch {
             owned.remove(id)
-            lease.release()
+            lease?.release()
             throw error
         }
         logs[id] = log
@@ -97,15 +105,29 @@ public final class BuildManager {
                 setPhase(record.id, .booting)
                 try await client.boot(record.simulator)
             }
-            setPhase(record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
-            try await client.build(record, log: log)
+            if record.reuse == nil {
+                setPhase(
+                    record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
+                try await client.build(record, log: log)
+            }
             if record.operation == .run {
-                let product = try await client.product(record)
-                recordProduct(product, for: record.id)
+                let product: Product
+                if record.reuse != nil, let built = record.product {
+                    product = built
+                } else {
+                    product = try await client.product(record)
+                    recordProduct(product, for: record.id)
+                }
                 setPhase(record.id, .booting)
                 try await client.boot(record.simulator)
-                setPhase(record.id, .installing)
-                try await client.install(product, on: record.simulator)
+                // A relaunch launches the app that is installed.
+                if record.reuse != .relaunch {
+                    setPhase(record.id, .installing)
+                    if record.reuse == .reinstall {
+                        try await client.uninstall(product.bundleID, from: record.simulator)
+                    }
+                    try await client.install(product, on: record.simulator)
+                }
                 setPhase(record.id, .launching)
                 if let beforeLaunch, let current = records.first(where: { $0.id == record.id }) {
                     await beforeLaunch(current)
@@ -166,6 +188,21 @@ public final class BuildManager {
         let record = records[index]
         persist()
         phaseObservers[id]?(record)
+    }
+    /// The app the newest activity that built `scheme` for `destination` made, and where. A run records its app. For a
+    /// build, Xcode is asked where it put the app, as a run does, which takes a few seconds. The app may have been
+    /// removed since, with its DerivedData.
+    public func lastBuiltApp(scheme: String, destination: Destination) async -> BuiltApp? {
+        for record in records where record.scheme == scheme && record.simulator.id == destination.id {
+            // A run records its app only once its build has succeeded.
+            if let product = record.product { return BuiltApp(product: product, derivedData: record.derivedDataKey) }
+            guard record.operation ?? .build == .build, record.phase == .succeeded,
+                let product = try? await client.product(record)
+            else { continue }
+            recordProduct(product, for: record.id)
+            return BuiltApp(product: product, derivedData: record.derivedDataKey)
+        }
+        return nil
     }
     /// Records the app an activity built, saved with the activity's next phase change.
     public func recordProduct(_ product: Product, for id: String) {

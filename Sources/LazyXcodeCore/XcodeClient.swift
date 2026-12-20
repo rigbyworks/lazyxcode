@@ -219,10 +219,17 @@ public struct XcodeClient: Sendable {
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
     }
     public func product(_ record: BuildRecord) async throws -> Product {
+        try await product(
+            record.container, scheme: record.scheme, destination: record.simulator, derivedData: record.derivedDataKey)
+    }
+    /// The app the scheme builds for the destination, and where a build in `derivedData` puts it.
+    public func product(_ container: Container, scheme: String, destination: Destination, derivedData: String)
+        async throws -> Product
+    {
         let arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
-                "-derivedDataPath", record.derivedDataKey, "-showBuildSettings", "-json",
+            container.arguments + [
+                "-scheme", scheme, "-destination", "id=\(destination.id)", "-derivedDataPath", derivedData,
+                "-showBuildSettings", "-json",
             ]
         let data = try await runner.run("xcodebuild", arguments)
         let products = try JSONValue.decode(data).array.compactMap { value -> Product? in
@@ -266,6 +273,23 @@ public struct XcodeClient: Sendable {
             ? ["simctl", "install", destination.id, product.appPath]
             : ["devicectl", "device", "install", "app", "--device", destination.id, product.appPath]
         try await runner.run("xcrun", arguments)
+    }
+    /// Removes the app and its data from a booted simulator or a device.
+    public func uninstall(_ bundleID: String, from destination: Destination) async throws {
+        guard !destination.isMac else { throw AppError("lazyxcode can't uninstall a Mac app") }
+        let arguments =
+            destination.isSimulator
+            ? ["simctl", "uninstall", destination.id, bundleID]
+            : ["devicectl", "device", "uninstall", "app", "--device", destination.id, bundleID]
+        try await runner.run("xcrun", arguments)
+    }
+    /// The folder that holds the app's Documents, Library, and tmp on a booted simulator.
+    public func appDataFolder(_ bundleID: String, on destination: Destination) async throws -> String {
+        guard destination.isSimulator else { throw AppError("Only a simulator's app data folder can be shown") }
+        let data = try await runner.run("xcrun", ["simctl", "get_app_container", destination.id, bundleID, "data"])
+        let path = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard path.hasPrefix("/") else { throw AppError("Xcode did not return the app's data folder") }
+        return path
     }
     /// Launches the app and returns when it exits, with its output in the log. With a `console` observer, a Mac app
     /// runs attached so cancelling quits it. Otherwise it opens on its own as usual, and cancelling stops only the

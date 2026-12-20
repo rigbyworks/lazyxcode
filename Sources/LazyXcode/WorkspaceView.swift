@@ -195,7 +195,7 @@ struct WorkspaceView: View {
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
         case .character("L"): if model.cloudMode && !model.cloudPage.next.isEmpty { model.refreshCloud(older: true) }
-        case .character("a"): if model.cloudMode { model.openArtifacts() }
+        case .character("a"): if model.cloudMode { model.openArtifacts() } else { model.openAppActions() }
         case .character("o"): model.openProject()
         case .character("m"): model.toggleMode()
         case .character("v"): if model.showingUnifiedLog { model.toggleUnifiedLog() } else { model.toggleOutput() }
@@ -239,6 +239,8 @@ struct WorkspaceView: View {
         Local
           b               Build
           r               Build and run
+          a               Relaunch, reinstall, or uninstall the app, show
+                          its data folder, or erase the simulator
           t               All / unit / UI / individual tests and coverage
           x               Cancel the selected activity
           c               Clear managed DerivedData
@@ -756,6 +758,7 @@ extension WorkspaceModel {
                     self.closeMenu()
                     self.queue(.run)
                 },
+                MenuItem("Relaunch, reinstall, or uninstall the app without building") { self.openAppActions() },
                 MenuItem("Run tests...") { self.testMenu() },
                 MenuItem("Inspect test activity") {
                     if let record = self.selectedRecord { self.openTestActivity(record) }

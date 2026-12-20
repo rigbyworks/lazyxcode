@@ -272,6 +272,7 @@ extension WorkspaceModel {
                             self.refreshDevices(force: true, note: self.status)
                         }
                     })
+                actions.append(MenuItem("Erase content and settings...") { self.requestErase(device) })
             }
         }
         actions.append(
