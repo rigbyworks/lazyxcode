@@ -28,6 +28,13 @@ struct WorkspaceView: View {
                         )
                         .background(.background)
                     }
+                    if model.settingsBrowser != nil {
+                        BuildSettingsView(
+                            // Full width, since values such as paths are long.
+                            state: BuildSettingsState(model: model), width: width, height: layout.contentHeight
+                        )
+                        .background(.background)
+                    }
                     // The quit confirmation can open over the name form.
                     if let draft = model.simulatorDraft {
                         SimulatorNameView(
@@ -91,6 +98,15 @@ struct WorkspaceView: View {
                 model.textPrompt?.text = ""
                 return .handled
             }
+            // A URL or payload prompt opened over the view keeps its own Ctrl-U.
+            if press.modifiers == .ctrl, model.settingsBrowser != nil, model.textPrompt == nil, model.menu == nil {
+                switch press.key {
+                case .character("r"): model.reloadBuildSettings()
+                case .character("u"): model.editBuildSettingsFilter { $0 = "" }
+                default: return .ignored
+                }
+                return .handled
+            }
             return .ignored
         }
         if model.textPrompt != nil && model.menu == nil {
@@ -117,6 +133,30 @@ struct WorkspaceView: View {
             case .character(let character): model.simulatorDraft?.name.append(character)
             case .space: model.simulatorDraft?.name.append(" ")
             default: return .handled
+            }
+            return .handled
+        }
+        // Typing filters the settings, so workspace keys wait until the view closes.
+        if model.settingsBrowser != nil && model.menu == nil {
+            switch press.key {
+            case .escape:
+                if model.settingsBrowser?.query.isEmpty == false {
+                    model.editBuildSettingsFilter { $0 = "" }
+                } else {
+                    model.closeBuildSettings()
+                }
+            case .return: if press.modifiers.isEmpty { model.copyBuildSetting() }
+            case .tab: model.openBuildSettingsOptions()
+            case .arrowUp: model.moveBuildSetting(-1)
+            case .arrowDown: model.moveBuildSetting(1)
+            case .pageUp: model.moveBuildSetting(-10)
+            case .pageDown: model.moveBuildSetting(10)
+            case .home: model.moveBuildSetting(-Int.max / 2)
+            case .end: model.moveBuildSetting(Int.max / 2)
+            case .backspace: model.editBuildSettingsFilter { if !$0.isEmpty { $0.removeLast() } }
+            case .character(let character): model.editBuildSettingsFilter { $0.append(character) }
+            case .space: model.editBuildSettingsFilter { $0.append(" ") }
+            default: break
             }
             return .handled
         }
@@ -199,6 +239,7 @@ struct WorkspaceView: View {
         case .character("2"): model.pane = 1
         case .character("3"): model.pane = 2
         case .character("d"): model.showDevices()
+        case .character("s"): model.showBuildSettings()
         case .arrowUp, .character("k"): model.move(-1)
         case .arrowDown, .character("j"): model.move(1)
         case .pageUp: if model.pane >= 2 { model.move(-10) }
@@ -216,7 +257,7 @@ struct WorkspaceView: View {
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
         case .character("L"): if model.cloudMode && !model.cloudPage.next.isEmpty { model.refreshCloud(older: true) }
-        case .character("a"): if model.cloudMode { model.openArtifacts() }
+        case .character("a"): if model.cloudMode { model.openArtifacts() } else { model.openAppActions() }
         case .character("o"): model.openProject()
         case .character("m"): model.toggleMode()
         case .character("v"): if model.showingUnifiedLog { model.toggleUnifiedLog() } else { model.toggleOutput() }
@@ -249,6 +290,7 @@ struct WorkspaceView: View {
         Navigation
           1 / 2 / 3       Build / Activity / Output
           d               Simulators and devices
+          s               Build settings of the scheme and destination
           Tab / Shift-Tab Cycle panes
           j / k / arrows  Select or scroll
           g / G           First / last, top / follow output
@@ -261,6 +303,8 @@ struct WorkspaceView: View {
         Local
           b               Build
           r               Build and run
+          a               Relaunch, reinstall, or uninstall the app, show
+                          its data folder, or erase the simulator
           t               All / unit / UI / individual tests and coverage
           A               Archive for a device or the Mac, or export
                           an archive
@@ -278,6 +322,15 @@ struct WorkspaceView: View {
           Esc             Clear the filter, then close
           d               Close
           Ctrl-U          Clear the new simulator name
+
+        Build settings
+          Type            Filter by setting name or value
+          Enter           Copy NAME = value
+          Tab             Show another configuration, or compare
+                          with a configuration or destination
+          Ctrl-R          Ask Xcode again
+          Ctrl-U          Clear the filter
+          Esc             Clear the filter, then close
 
         Cloud, read-only
           m               Switch Local / Cloud
@@ -789,6 +842,7 @@ extension WorkspaceModel {
                     self.closeMenu()
                     self.queue(.run)
                 },
+                MenuItem("Relaunch, reinstall, or uninstall the app without building") { self.openAppActions() },
                 MenuItem("Run tests...") { self.testMenu() },
                 MenuItem("Archive for distribution") { self.startArchive() },
                 MenuItem("Export an archive...") { self.exportArchiveMenu() },
@@ -810,6 +864,10 @@ extension WorkspaceModel {
                 MenuItem("Set up editor completion (buildServer.json)") {
                     self.closeMenu()
                     self.setUpEditor()
+                },
+                MenuItem("Search and compare build settings") {
+                    self.closeMenu()
+                    self.showBuildSettings()
                 },
                 MenuItem("Reload schemes and destinations") {
                     self.closeMenu()

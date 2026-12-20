@@ -56,9 +56,10 @@ public struct EditorBuildSettings: Equatable, Sendable {
             ?? records.first { $0.simulator.id == destinationID }?.simulator
         settings.destination = destination?.label ?? destinationID
         let builds = records.filter { record in
-            // An archive builds the Release configuration into its own intermediates, which an editor doesn't index.
-            guard record.scheme == scheme, record.operation != .archive, record.phase.built(record.operation),
-                let destinationID
+            // A run that reused an earlier build didn't compile anything. An archive builds the Release configuration
+            // into its own intermediates, which an editor doesn't index.
+            guard record.scheme == scheme, record.reuse == nil, record.operation != .archive,
+                record.phase.built(record.operation), let destinationID
             else { return false }
             let sameDestination =
                 destination.map { $0.platform == record.simulator.platform } ?? (record.simulator.id == destinationID)
