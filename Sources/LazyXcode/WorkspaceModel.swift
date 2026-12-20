@@ -57,6 +57,16 @@ final class WorkspaceModel {
     var simulatorDraft: SimulatorDraft?
     var simulatorCreation: Task<Void, Never>?
     @ObservationIgnored var deviceRefreshID = UUID()
+    /// The Build settings view, while it's open.
+    var settingsBrowser: BuildSettingsBrowser?
+    /// Resolved settings, kept for the session per scheme, configuration, and destination.
+    var buildSettingsResults: [BuildSettingsKey: BuildSettingsResult] = [:]
+    var buildSettingsLoads: [BuildSettingsKey: Task<Void, Never>] = [:]
+    /// The project's build configurations, read when the Build settings view opens.
+    var buildConfigurations: [String] = []
+    @ObservationIgnored var configurationsLoad: Task<Void, Never>?
+    /// Copies text to the clipboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyText: @MainActor (String) -> Bool = WorkspaceModel.copyToPasteboard
     var buildRow = 0
     var selectedRecordID: String?
     var raw = false
@@ -314,6 +324,8 @@ final class WorkspaceModel {
             return
         }
         recentDestinations = [:]
+        // The project may have changed, so settings are asked for again.
+        forgetBuildSettings()
         discovery?.cancel()
         discoveryID = UUID()
         let requestID = discoveryID
@@ -531,6 +543,8 @@ final class WorkspaceModel {
         if wasActive && !active { refreshCacheSize() }
         wasActive = active
         updateUnifiedLogs(now: now)
+        // A scheme or destination chosen since, or a reload, needs settings the view hasn't asked for.
+        if settingsBrowser != nil { ensureBuildSettings() }
         if !cloudMode {
             // Retry an empty first load once, even if Xcode is still listing schemes. Subsequent
             // failures use the normal polling interval so unsupported schemes don't spin.
@@ -979,9 +993,9 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch,
+                simulatorCreation, sourceFileSearch, configurationsLoad,
             ].compactMap { $0 }
-            + Array(queuedRequests.values)
+            + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()

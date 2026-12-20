@@ -28,6 +28,13 @@ struct WorkspaceView: View {
                         )
                         .background(.background)
                     }
+                    if model.settingsBrowser != nil {
+                        BuildSettingsView(
+                            // Full width, since values such as paths are long.
+                            state: BuildSettingsState(model: model), width: width, height: layout.contentHeight
+                        )
+                        .background(.background)
+                    }
                     // The quit confirmation can open over the name form.
                     if let draft = model.simulatorDraft {
                         SimulatorNameView(
@@ -81,6 +88,14 @@ struct WorkspaceView: View {
                 model.simulatorDraft?.name = ""
                 return .handled
             }
+            if press.modifiers == .ctrl, model.settingsBrowser != nil, model.menu == nil {
+                switch press.key {
+                case .character("r"): model.reloadBuildSettings()
+                case .character("u"): model.editBuildSettingsFilter { $0 = "" }
+                default: return .ignored
+                }
+                return .handled
+            }
             return .ignored
         }
         if model.simulatorDraft != nil && model.menu == nil {
@@ -96,6 +111,30 @@ struct WorkspaceView: View {
             case .character(let character): model.simulatorDraft?.name.append(character)
             case .space: model.simulatorDraft?.name.append(" ")
             default: return .handled
+            }
+            return .handled
+        }
+        // Typing filters the settings, so workspace keys wait until the view closes.
+        if model.settingsBrowser != nil && model.menu == nil {
+            switch press.key {
+            case .escape:
+                if model.settingsBrowser?.query.isEmpty == false {
+                    model.editBuildSettingsFilter { $0 = "" }
+                } else {
+                    model.closeBuildSettings()
+                }
+            case .return: if press.modifiers.isEmpty { model.copyBuildSetting() }
+            case .tab: model.openBuildSettingsOptions()
+            case .arrowUp: model.moveBuildSetting(-1)
+            case .arrowDown: model.moveBuildSetting(1)
+            case .pageUp: model.moveBuildSetting(-10)
+            case .pageDown: model.moveBuildSetting(10)
+            case .home: model.moveBuildSetting(-Int.max / 2)
+            case .end: model.moveBuildSetting(Int.max / 2)
+            case .backspace: model.editBuildSettingsFilter { if !$0.isEmpty { $0.removeLast() } }
+            case .character(let character): model.editBuildSettingsFilter { $0.append(character) }
+            case .space: model.editBuildSettingsFilter { $0.append(" ") }
+            default: break
             }
             return .handled
         }
@@ -178,6 +217,7 @@ struct WorkspaceView: View {
         case .character("2"): model.pane = 1
         case .character("3"): model.pane = 2
         case .character("d"): model.showDevices()
+        case .character("s"): model.showBuildSettings()
         case .arrowUp, .character("k"): model.move(-1)
         case .arrowDown, .character("j"): model.move(1)
         case .pageUp: if model.pane >= 2 { model.move(-10) }
@@ -227,6 +267,7 @@ struct WorkspaceView: View {
         Navigation
           1 / 2 / 3       Build / Activity / Output
           d               Simulators and devices
+          s               Build settings of the scheme and destination
           Tab / Shift-Tab Cycle panes
           j / k / arrows  Select or scroll
           g / G           First / last, top / follow output
@@ -254,6 +295,15 @@ struct WorkspaceView: View {
           Esc             Clear the filter, then close
           d               Close
           Ctrl-U          Clear the new simulator name
+
+        Build settings
+          Type            Filter by setting name or value
+          Enter           Copy NAME = value
+          Tab             Show another configuration, or compare
+                          with a configuration or destination
+          Ctrl-R          Ask Xcode again
+          Ctrl-U          Clear the filter
+          Esc             Clear the filter, then close
 
         Cloud, read-only
           m               Switch Local / Cloud
@@ -751,6 +801,10 @@ extension WorkspaceModel {
                 MenuItem("Build") {
                     self.closeMenu()
                     self.queue(.build)
+                },
+                MenuItem("Search and compare build settings") {
+                    self.closeMenu()
+                    self.showBuildSettings()
                 },
                 MenuItem("Build and run") {
                     self.closeMenu()

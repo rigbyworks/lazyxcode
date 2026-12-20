@@ -219,20 +219,17 @@ public struct XcodeClient: Sendable {
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
     }
     public func product(_ record: BuildRecord) async throws -> Product {
-        let arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
-                "-derivedDataPath", record.derivedDataKey, "-showBuildSettings", "-json",
-            ]
+        let arguments = Self.buildSettingsArguments(
+            record.container, scheme: record.scheme, destination: record.simulator.id,
+            derivedData: record.derivedDataKey)
         let data = try await runner.run("xcodebuild", arguments)
-        let products = try JSONValue.decode(data).array.compactMap { value -> Product? in
-            let settings = value["buildSettings"]
-            guard settings["WRAPPER_EXTENSION"].string == "app", settings["SKIP_INSTALL"].string != "YES",
-                !settings["PRODUCT_BUNDLE_IDENTIFIER"].string.isEmpty, !settings["FULL_PRODUCT_NAME"].string.isEmpty
+        let products = try Self.parseBuildSettings(data).compactMap { target -> Product? in
+            let settings = target.settings
+            guard settings["WRAPPER_EXTENSION"] == "app", settings["SKIP_INSTALL"] != "YES",
+                let bundleID = settings["PRODUCT_BUNDLE_IDENTIFIER"], !bundleID.isEmpty,
+                let name = settings["FULL_PRODUCT_NAME"], !name.isEmpty
             else { return nil }
-            return Product(
-                appPath: settings["TARGET_BUILD_DIR"].string + "/" + settings["FULL_PRODUCT_NAME"].string,
-                bundleID: settings["PRODUCT_BUNDLE_IDENTIFIER"].string)
+            return Product(appPath: (settings["TARGET_BUILD_DIR"] ?? "") + "/" + name, bundleID: bundleID)
         }
         guard products.count == 1 else { throw AppError("Expected one runnable app product, found \(products.count)") }
         return products[0]
