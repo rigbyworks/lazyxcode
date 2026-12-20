@@ -85,7 +85,7 @@ extension WorkspaceModel {
         managers.values.contains(where: \.active) || manager?.active == true || !queuedRequests.isEmpty
     }
     func requestQuit() -> Bool {
-        guard hasActiveActivities || simulatorCreation != nil else {
+        guard hasActiveActivities || simulatorCreation != nil || captureTask != nil else {
             quitRequested = true
             return true
         }
@@ -211,6 +211,8 @@ extension WorkspaceModel {
             ]
         } else if showingDevices {
             hints = deviceShortcuts
+        } else if let recording, detailText == recording.message {
+            hints = recording.phase == .saving ? [] : ["[Esc] \(recording.action)"]
         } else if pane == 2 && highlightedLocation != nil {
             hints = ["[Enter] Open in editor", "[n/N] Next/previous", "[Esc] Clear"]
         } else if pane == 2 {
@@ -265,6 +267,7 @@ extension BuildRecord {
         case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
+        case .analyze: "Analyze"
         default: "Build"
         }
     }
