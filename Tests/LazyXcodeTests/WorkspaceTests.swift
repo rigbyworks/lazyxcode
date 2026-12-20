@@ -499,7 +499,8 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     func type(_ text: String) { for character in text { _ = view.handle(KeyPress(.character(character))) } }
     func enter() { _ = view.handle(KeyPress(.return)) }
     func toggle() { _ = view.handle(KeyPress(.space)) }
-    type("a")
+    #expect(render().contains("[e] Launch settings"))
+    type("e")
     try #require(render().contains("[ ] Env  MODE=old"))
     toggle()
     type("j")
@@ -532,7 +533,7 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     let launch = try #require(await fixture.xcode.calls.first { $0.contains("launch") })
     #expect(Array(launch.dropFirst(6)) == ["com.example.app", "-debug2"])
     #expect(await fixture.xcode.environments == [["SIMCTL_CHILD_MODE": "new"]])
-    type("a")
+    type("e")
     let editor = render()
     #expect(editor.contains("[ ] Arg  -original"))
     if let directory = ProcessInfo.processInfo.environment["LAZYXCODE_SNAPSHOT_DIR"] {
@@ -548,12 +549,21 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
 
     // Reset should also clear edits to rows temporarily absent from the scheme.
-    type("a")
+    type("e")
     toggle()
     _ = view.handle(KeyPress(.escape))
     try Data("<Scheme/>".utf8).write(to: scheme)
-    type("aR")
+    type("eR")
     _ = view.handle(KeyPress(.escape))
     try data.write(to: scheme)
     #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
+
+    model.cloudMode = true
+    type("e")
+    #expect(model.launchForm == nil)
+    type("a")
+    #expect(model.status == "Wait for build details to load")
+    model.cloudMode = false
+    type("a")
+    #expect(model.launchForm == nil)
 }

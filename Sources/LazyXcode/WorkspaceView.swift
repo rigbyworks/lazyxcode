@@ -204,6 +204,7 @@ struct WorkspaceView: View {
         case .escape: model.back()
         case .character("n"): model.highlightLocation(1)
         case .character("N"): model.highlightLocation(-1)
+        case .character("e"): if !model.cloudMode { model.openLaunchEditor() }
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
@@ -211,7 +212,7 @@ struct WorkspaceView: View {
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
         case .character("L"): if model.cloudMode && !model.cloudPage.next.isEmpty { model.refreshCloud(older: true) }
-        case .character("a"): if model.cloudMode { model.openArtifacts() } else { model.openLaunchEditor() }
+        case .character("a"): if model.cloudMode { model.openArtifacts() }
         case .character("o"): model.openProject()
         case .character("m"): model.toggleMode()
         case .character("v"): if model.showingUnifiedLog { model.toggleUnifiedLog() } else { model.toggleOutput() }
@@ -255,8 +256,8 @@ struct WorkspaceView: View {
         Local
           b               Build
           r               Build and run
-          a               Launch arguments and environment variables
           t               All / unit / UI / individual tests and coverage
+          e               Edit launch arguments and environment variables
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations
@@ -435,7 +436,7 @@ private struct BuildPane: View {
                     Text(state.destinationDetail).foregroundStyle(.muted).lineLimit(1)
                 }
                 if height >= 10 {
-                    Text("[a] Launch settings").foregroundStyle(.info).lineLimit(1)
+                    Text("[e] Launch settings").foregroundStyle(.info).lineLimit(1)
                     Text("[b] Build  [r] Run  [t] Test").foregroundStyle(.info).lineLimit(1)
                     Text(state.cacheDetail).foregroundStyle(state.cacheWarning ? .warning : .muted).lineLimit(1)
                 }

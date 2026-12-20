@@ -91,7 +91,10 @@ public struct LaunchSettings: Sendable {
     }
     private let defaults: [Row]
     public var hasOverrides: Bool { rows != defaults }
-    public mutating func reset() { rows = defaults }
+    public mutating func reset() {
+        rows = defaults
+        absent = Overrides()
+    }
 
     /// Save only the fields the user changed. Toggling a variable must not pin its value.
     fileprivate struct Overrides: Codable, Equatable {
@@ -105,8 +108,10 @@ public struct LaunchSettings: Sendable {
         var added: [Row] = []
     }
     fileprivate var saved = Overrides()
+    // A different revision may omit scheme rows. Keep their overrides until an explicit reset.
+    private var absent = Overrides()
     fileprivate var overrides: Overrides {
-        var result = Overrides()
+        var result = absent
         for original in defaults {
             guard let source = original.source else { continue }
             guard let row = rows.first(where: { $0.source == source }) else {
@@ -126,6 +131,9 @@ public struct LaunchSettings: Sendable {
 
     fileprivate mutating func apply(_ overrides: Overrides) {
         saved = overrides
+        let sources = Set(defaults.compactMap(\.source))
+        absent.edits = overrides.edits.filter { !sources.contains($0.key) }
+        absent.removed = overrides.removed.subtracting(sources)
         rows =
             defaults.compactMap { row in
                 guard let source = row.source, !overrides.removed.contains(source) else { return nil }
@@ -167,7 +175,7 @@ extension ProjectStore {
                 throw AppError("Settings changed in another window. Reopen to edit.")
             }
             let overrides = settings.overrides
-            if settings.hasOverrides {
+            if overrides != LaunchSettings.Overrides() {
                 try Store.write(overrides, to: url)
             } else if FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)

@@ -112,3 +112,50 @@ private func saveSchemes(_ names: [String], in bundle: URL) throws {
     let updated = try fixture.store.launchSettings(for: "Private", client: client)
     #expect(updated.options.environment == ["MODE": "new"])
 }
+
+@Test(arguments: [false, true])
+func absentLaunchRowsSurviveUnrelatedSavesUntilReset(undoAddition: Bool) throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let project = URL(fileURLWithPath: fixture.container.path)
+    try saveSchemes(["App"], in: project)
+    let file = project.appendingPathComponent("xcshareddata/xcschemes/App.xcscheme")
+    let scheme = Data(
+        """
+        <Scheme><LaunchAction><CommandLineArguments>
+          <CommandLineArgument argument="-feature" isEnabled="YES"/>
+          <CommandLineArgument argument="-removed" isEnabled="YES"/>
+        </CommandLineArguments></LaunchAction></Scheme>
+        """.utf8)
+    func load() throws -> LaunchSettings {
+        try fixture.store.launchSettings(for: "App", client: XcodeClient())
+    }
+    try scheme.write(to: file)
+    var original = try load()
+    try #require(original.rows.count == 2)
+    original.rows[0].enabled = false
+    original.rows.removeLast()
+    try fixture.store.saveLaunchSettings(&original, for: "App")
+
+    try Data("<Scheme/>".utf8).write(to: file)
+    var other = try load()
+    #expect(!other.hasOverrides)
+    other.rows.append(.init(key: "MODE", value: "preview"))
+    try fixture.store.saveLaunchSettings(&other, for: "App")
+    if undoAddition {
+        other.rows.removeLast()
+        try fixture.store.saveLaunchSettings(&other, for: "App")
+    }
+    try scheme.write(to: file)
+    let restored = try load()
+    #expect(restored.rows.filter { $0.key == nil } == original.rows)
+    #expect(restored.options.environment["MODE"] == (undoAddition ? nil : "preview"))
+
+    try Data("<Scheme/>".utf8).write(to: file)
+    var reset = try load()
+    reset.reset()
+    try fixture.store.saveLaunchSettings(&reset, for: "App")
+    try scheme.write(to: file)
+    #expect(try load().options.arguments == ["-feature", "-removed"])
+    #expect(try !load().hasOverrides)
+}

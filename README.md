@@ -68,11 +68,11 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 
 ### Launch arguments and environment variables
 
-Press `a` in Local mode to see the selected scheme’s Run settings. Press `a` again to add an argument or `e` to add a variable such as `MODE=preview`. An argument row can include a flag and its value, such as `-name "Test User"`. Use quotes to keep spaces together.
+Press `e` in Local mode to edit the selected scheme’s Run settings. In the editor, press `a` to add an argument or `e` to add a variable such as `MODE=preview`. An argument row can include a flag and its value, such as `-name "Test User"`. Use quotes to keep spaces together.
 
 Use the arrows to select a row, Space to turn it on or off, Enter to edit, and `x` to remove it. While typing, Ctrl-U clears the line, Enter saves, and Esc cancels. Press Esc to close the list, then `r` to run.
 
-The Build pane shows **Overrides** when you’ve changed launch settings. lazyxcode saves edits in plain text in its local state for this project and scheme and leaves the `.xcscheme` file untouched. Press `R` in the list to discard all edits and use the scheme defaults again.
+The Build pane shows **Overrides** when you’ve changed launch settings. lazyxcode saves edits in plain text in its local state for this project and scheme and leaves the `.xcscheme` file untouched. If you switch to a revision that omits a row, its edits apply again when the row returns. Press `R` in the list to discard all edits, including those for missing rows, and use the scheme defaults again.
 
 ### Open diagnostics in your editor
 
@@ -277,8 +277,8 @@ Press `?` in the app for the full list.
 | `n` / `N` | Highlight the next / previous diagnostic or test failure in Output |
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
-| `a` | Edit launch arguments and environment variables in Local mode |
 | `t` | Run tests |
+| `e` | Edit launch arguments and environment variables in Local mode |
 | `x` | Cancel the selected activity |
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |
