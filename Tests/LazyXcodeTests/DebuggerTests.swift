@@ -87,14 +87,16 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
         fromPropertyList: ["CFBundleExecutable": "Runner"], format: .xml, options: 0
     ).write(to: app.appendingPathComponent("Info.plist"))
     let source = fixture.root.appendingPathComponent("app.c")
-    try "#include <unistd.h>\nint main(void) { sleep(60); }".write(to: source, atomically: true, encoding: .utf8)
+    // Keep the fixture alive until teardown, even when other UI tests occupy the main actor.
+    process.standardInput = Pipe()
+    try "#include <stdio.h>\nint main(void) { getchar(); }".write(to: source, atomically: true, encoding: .utf8)
     try await CommandRunner().run("xcrun", ["clang", "-o", executable.path, source.path])
     process.executableURL = executable
     try process.run()
     return (app, process)
 }
 
-@Test @MainActor func debuggerLaunchDetachAndReattachFromActions() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func debuggerLaunchDetachAndReattachFromActions() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }
     let (app, process) = try await runningApp(fixture)
@@ -104,16 +106,23 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     let model = try debuggerModel(fixture, destination: sim, runner: runner)
     var handoffs = 0
     var returns = 0
+    let (returned, signal) = AsyncStream<Int>.makeStream()
+    defer { signal.finish() }
     model.debuggerHandoff = TerminalHandoffAction { operation in
         handoffs += 1
-        defer { returns += 1 }
+        defer {
+            returns += 1
+            signal.yield(returns)
+        }
         try await operation()
     }
     let view = debugMenu(model)
     #expect(model.menu?.filtered.map(\.title) == ["Run with debugger"])
     _ = view.handle(KeyPress(.return))
-    let deadline = Date().addingTimeInterval(10)
-    while returns < 1 && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    // Wait for the first handoff to finish. The app stays active after detach.
+    var handoffReturns = returned.makeAsyncIterator()
+    let firstReturn = await handoffReturns.next()
+    try #require(firstReturn == 1)
     #expect(await fixture.xcode.calls.contains { $0.first == "xcodebuild" && $0.last == "build" })
     #expect(await runner.attachments == [process.processIdentifier])
     #expect(model.selectedRecord?.phase == .running)
