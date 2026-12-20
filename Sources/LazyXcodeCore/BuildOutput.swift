@@ -33,11 +33,16 @@ public struct BuildOutput: Sendable {
         ("Package", ["CopySwiftLibs", "ExtractAppIntentsMetadata", "GenerateDSYMFile", "Touch "]),
         ("Sign", ["CodeSign "]),
         ("Validate", ["Validate ", "RegisterExecutionPolicyException", "RegisterWithLaunchServices"]),
+        // Last, since saved logs name steps by their index.
+        ("Analyze", ["Analyze ", "AnalyzeShallow "]),
     ]
     private var pending: [UInt8] = []
     private var longLine = false
     /// Deduplicated compiler, linker, and test diagnostics in the order they first appeared.
     public private(set) var diagnostics: [Diagnostic] = []
+    /// The static analyzer's warnings among `diagnostics`, which clang prints with the checker that found them.
+    public private(set) var analyzerIssues: [AnalyzerIssue] = []
+    private var analyzerWarnings = Set<String>()
     private var seenDiagnostics = Set<String>()
     private var locatedMessages = Set<String>()
     private var steps: [Int: Step] = [:]
@@ -330,6 +335,14 @@ public struct BuildOutput: Sendable {
         guard seenDiagnostics.insert(diagnostic.compilerStyle).inserted else { return }
         if diagnostics.count < 256 {
             diagnostics.append(diagnostic)
+            if diagnostic.severity == "warning", let (message, checker) = AnalyzerIssue.checker(in: diagnostic.message)
+            {
+                analyzerWarnings.insert(diagnostic.compilerStyle)
+                analyzerIssues.append(
+                    AnalyzerIssue(
+                        file: diagnostic.file, line: diagnostic.line, column: diagnostic.column, checker: checker,
+                        message: message))
+            }
         } else {
             seenDiagnostics.remove(diagnostic.compilerStyle)
             if limited { summaryLimited = true }
@@ -392,6 +405,11 @@ public struct BuildOutput: Sendable {
         return nil
     }
 
+    /// The diagnostics that aren't the static analyzer's, which an analysis lists apart.
+    public var compilerDiagnostics: [Diagnostic] {
+        analyzerWarnings.isEmpty ? diagnostics : diagnostics.filter { !analyzerWarnings.contains($0.compilerStyle) }
+    }
+
     /// One entry per build phase, in build order, including time spent so far in an unfinished phase.
     public func stepTimings(now: Date = Date()) -> [StepTiming] {
         steps.keys.sorted().map { index in
@@ -407,7 +425,10 @@ public struct BuildOutput: Sendable {
         if value < 60 { return String(format: "%.1fs", value) }
         return String(format: "%dm%02ds", Int(value) / 60, Int(value) % 60)
     }
-    public func text(now: Date = Date(), phase: Phase? = nil) -> String {
+    /// The concise summary.
+    ///
+    /// - Parameter analyzer: For an analysis, its issues, which are listed apart from the compiler's diagnostics.
+    public func text(now: Date = Date(), phase: Phase? = nil, analyzer: AnalyzerResults? = nil) -> String {
         var lines: [String] = []
         if !steps.isEmpty {
             lines.append(testing && !buildFailedBeforeTests ? "BUILD PREPARATION" : "BUILD STEPS")
@@ -445,9 +466,11 @@ public struct BuildOutput: Sendable {
                 if !suite.current.isEmpty && !complete { lines.append("      ↳ \(suite.current)") }
             }
         }
+        let diagnostics = analyzer == nil ? diagnostics : compilerDiagnostics
         if !diagnostics.isEmpty {
             lines += ["", "DIAGNOSTICS (\(diagnostics.count))"] + diagnostics.map { "  " + $0.summary }
         }
+        if let analyzer { lines += [""] + analyzer.lines(active: phase?.active == true) }
         if !deployment.isEmpty { lines += ["", "DEPLOYMENT"] + deployment.map { "  " + $0 } }
         if !outcome.isEmpty { lines += ["", outcome] }
         if summaryLimited { lines.append("[Summary limit reached; see the complete log for remaining details.]") }

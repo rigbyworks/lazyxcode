@@ -12,6 +12,9 @@ actor FakeXcode: CommandRunning {
     var calls: [[String]] = []
     var buildOutput = "SwiftCompile normal arm64 /src/App.swift\nLd App\n** BUILD SUCCEEDED **\n"
     var buildFails = false
+    /// What `xcresulttool get build-results` reports for the next analysis, and for each result bundle so far.
+    var buildResults = #"{"analyzerWarnings":[],"warnings":[],"errors":[]}"#
+    var bundleResults: [String: String] = [:]
     /// Keeps builds going until they are cancelled.
     var buildBlocks = false
     /// How long a build takes.
@@ -42,6 +45,11 @@ actor FakeXcode: CommandRunning {
     func delayLaunch(_ delay: Duration) { launchDelay = delay }
     func blockBuilds() { buildBlocks = true }
     func delayBuilds(_ delay: Duration) { buildDelay = delay }
+    /// Makes the next analysis print `log` and report `results` from `xcresulttool get build-results`.
+    func analyzerFinds(log: String, results: String) {
+        buildOutput = log
+        buildResults = results
+    }
     func failBuild(_ output: String) {
         buildOutput = output
         buildFails = true
@@ -66,6 +74,9 @@ actor FakeXcode: CommandRunning {
             output?(Data(Self.unifiedLog.utf8))
             try await Task.sleep(for: .seconds(60))
             return Data()
+        case "xcrun" where arguments.starts(with: ["xcresulttool", "get", "build-results"]):
+            let path = arguments.firstIndex(of: "--path").map { arguments[$0 + 1] } ?? ""
+            return Data((bundleResults[path] ?? buildResults).utf8)
         case "xcrun" where arguments.starts(with: ["xcresulttool"]):
             return Data(
                 #"{"testNodes":[{"nodeType":"Unit test bundle","name":"AppTests","children":[{"nodeType":"Test Case","nodeIdentifier":"Suite/testA()","nodeIdentifierURL":"test://a","result":"Failed","children":[{"nodeType":"Failure Message","name":"XCTAssertTrue failed","sourceLocation":{"filePath":"/src/AppTests.swift","lineNumber":7}}]},{"nodeType":"Test Case","nodeIdentifier":"Suite/testB()","nodeIdentifierURL":"test://b","result":"Passed"}]}]}"#
@@ -87,6 +98,7 @@ actor FakeXcode: CommandRunning {
             if let index = arguments.firstIndex(of: "-resultBundlePath") {
                 try FileManager.default.createDirectory(
                     atPath: arguments[index + 1], withIntermediateDirectories: true)
+                bundleResults[arguments[index + 1]] = buildResults
             }
             try await Task.sleep(for: buildDelay)
             output?(Data(buildOutput.utf8))

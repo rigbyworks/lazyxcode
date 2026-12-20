@@ -67,6 +67,9 @@ public final class BuildManager {
                 } else {
                     record.enumerationPath = directory.appendingPathComponent("tests.json").path
                 }
+            } else if operation == .analyze {
+                let directory = try store.resultDirectory(id: id)
+                record.resultBundlePath = directory.appendingPathComponent("Analysis.xcresult").path
             }
             log = try ActivityLog(url: store.logURL(id: id))
             owned.insert(id)
@@ -98,6 +101,10 @@ public final class BuildManager {
                 try await client.boot(record.simulator)
             }
             setPhase(record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
+            if record.operation == .analyze {
+                let derivedData = record.derivedDataKey
+                await Task.detached { XcodeClient.removeAnalyzerResults(in: derivedData) }.value
+            }
             try await client.build(record, log: log)
             if record.operation == .run {
                 let product = try await client.product(record)

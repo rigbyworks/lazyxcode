@@ -252,6 +252,7 @@ extension BuildRecord {
         case .run: "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
+        case .analyze: "Analyze"
         default: "Build"
         }
     }
