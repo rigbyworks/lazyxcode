@@ -439,7 +439,9 @@ final class WorkspaceModel {
         }
     }
     func refreshDestinations(force: Bool = false) {
-        guard destinationRefresh == nil, !scheme.isEmpty else { return }
+        guard destinationRefresh == nil, !scheme.isEmpty,
+            !records.contains(where: { $0.operation?.packageTitle != nil && manager?.log($0.id) != nil })
+        else { return }
         guard force || Date().timeIntervalSince(lastDestinationRefresh) >= 15 else { return }
         destinationRefreshID = UUID()
         let requestID = destinationRefreshID
@@ -513,6 +515,17 @@ final class WorkspaceModel {
         original: BuildRecord? = nil, repetition: TestRepetition? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
+        if operation.packageTitle != nil {
+            guard discovery == nil, destinationRefresh == nil else {
+                status = "Wait for project discovery to finish"
+                return
+            }
+            self.start(
+                manager, operation, container: container, scheme: scheme,
+                destination: Destination(id: "", name: container.name), targets: [], scope: "", coverage: false,
+                repetition: nil, sanitizers: Sanitizers(), reservation: nil)
+            return
+        }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return
@@ -578,7 +591,13 @@ final class WorkspaceModel {
                 resetOutput()
                 pane = 2
                 if operation == .discoverTests { discoveryRecordID = id }
-                status = "Started \(operation.rawValue)"
+                if let title = operation.packageTitle {
+                    raw = false
+                    unifiedLogShown = false
+                    status = title
+                } else {
+                    status = "Started \(operation.rawValue)"
+                }
                 syncTerminalStatus()
             } catch {
                 guard !Task.isCancelled, token == generation else { return }
@@ -831,9 +850,13 @@ final class WorkspaceModel {
         }
         guard let record = selectedRecord else {
             return
-                "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n\nPress ? for keyboard help."
+                "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n[p] Manage packages\n\nPress ? for keyboard help."
         }
         if raw { return pageEnd == nil ? OutputFormatter.rawWindow(outputText) : outputText }
+        if let title = record.operation?.packageTitle {
+            let heading = "\(title) · \(record.container.name)\n\(record.statusLabel) · \(record.duration)"
+            return heading + "\n\n" + (record.error ?? record.packageSummary ?? "Resolving packages…")
+        }
         let flags = record.sanitizers.map { " · " + $0.label } ?? ""
         let header =
             "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\(flags)\n\n"
@@ -957,7 +980,7 @@ final class WorkspaceModel {
         } else if cloudMode {
             openArtifacts(resultsOnly: true)
         } else if let record = selectedRecord {
-            openTestActivity(record)
+            if record.operation?.packageTitle != nil { showPackages() } else { openTestActivity(record) }
         }
     }
     func openBuildSetting(_ row: Int) {

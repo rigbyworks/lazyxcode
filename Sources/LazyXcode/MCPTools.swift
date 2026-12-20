@@ -127,7 +127,7 @@ enum MCPTools {
                 let arguments = try Arguments(arguments, allowed: Set(properties.keys))
                 if let kind = try arguments.string("kind") {
                     guard let operation = LazyXcodeCore.Operation(rawValue: kind.lowercased()),
-                        operation != .discoverTests
+                        operation.isBuildRequest
                     else { throw UsageError("kind must be build, run, or test, not \(kind)") }
                     options.kind = operation
                 }

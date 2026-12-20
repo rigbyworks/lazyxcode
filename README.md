@@ -297,6 +297,17 @@ This writes `buildServer.json` in that directory, and sourcekit-lsp then starts 
 - A file added to the project gets arguments after the next build.
 - `lazyxcode lsp setup` won't replace a `buildServer.json` that starts another build server, such as xcode-build-server, unless you pass `--force`.
 
+### Swift packages
+
+In Local mode, press `p` or choose **Packages** from `:` to see each repository and its pinned version or revision in the selected project's or workspace's `Package.resolved`. Press Enter to choose an action.
+
+- **Resolve packages** asks Xcode to fetch missing dependencies and resolve the package graph.
+- **Resolve strictly** requires an existing `Package.resolved` and fails if Xcode can't use those pins.
+- **Update packages** asks for confirmation, resolves the newest versions allowed by the project, and lists added, removed, and changed pins. A failed or cancelled update restores the original file.
+- **Reset package cache** asks for confirmation, removes the `SourcePackages` checkout in this project's primary lazyxcode DerivedData slot, and resolves again. Xcode's global caches and other projects are left alone.
+
+Each action appears in Activity. Press `x` to cancel or `p` to read the pins again.
+
 ### Simulators and devices
 
 Press `d` to open the Devices window. It lists every simulator and physical device Xcode knows about.
@@ -364,6 +375,7 @@ Press `?` in the app for the full list.
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |
 | `d` | Simulators and devices |
+| `p` | Packages (pin or unpin a device in Devices) |
 | `s` | Search and compare build settings |
 | `v` | Toggle concise / raw output |
 | `u` | Unified log of the selected run |
@@ -390,7 +402,7 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 
 - **The package won't compile.** Check `swift --version`. Building lazyxcode requires Swift 6.4.
 - **Discovery or builds fail.** Check `xcode-select -p` and `xcodebuild -version`. Select a full Xcode install rather than the Command Line Tools, make sure the scheme is shared, and install a compatible simulator runtime. Then press `R`.
-- **Xcode could not resolve the project's Swift packages.** lazyxcode lists schemes and destinations from the local package cache. When the cache lacks a pinned revision, it asks Xcode to fetch it. If that also fails, open the project in Xcode, choose File > Packages > Reset Package Caches, and press `R`. For private packages, check that this Mac can sign in to the repository.
+- **Xcode could not resolve the project's Swift packages.** Press `p`, then Enter, choose **Reset package cache**, and press `R` after it finishes to reload schemes and destinations. If discovery still fails, use File > Packages > Reset Package Caches in Xcode to clear its separate cache. For private packages, check that this Mac can sign in to the repository.
 - **A scheme or device is missing.** If the first lookup fails or returns no destinations, lazyxcode keeps your saved choices and retries after two seconds. Opening **Target** during that wait retries immediately. Press `R` to refresh both schemes and destinations.
 - **Results or coverage are missing.** Press `i` for the full log path, or `v` to read the raw output.
 

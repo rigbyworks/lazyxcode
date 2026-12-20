@@ -161,7 +161,7 @@ public struct ActivityResolver: Sendable {
     }
 
     public func plan(_ request: ActivityRequest, container: Container) async throws -> ActivityPlan {
-        guard request.operation != .discoverTests else { throw ActivityUsageError("Unsupported operation.") }
+        guard request.operation.isBuildRequest else { throw ActivityUsageError("Unsupported operation.") }
         guard request.only.isEmpty || request.operation == .test else {
             throw ActivityUsageError("--only applies to lazyxcode test.")
         }
