@@ -26,7 +26,11 @@ struct MenuState {
     var index = 0
     var promptKind: ProgramStatus.BlockedKind? = nil
     var promptMessage: String? = nil
-    var filtered: [MenuItem] { items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
+    var numberPrompt: String?
+    var filtered: [MenuItem] {
+        if numberPrompt != nil { return items }
+        return items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+    }
 }
 
 @MainActor @Observable
@@ -474,7 +478,7 @@ final class WorkspaceModel {
     }
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil
+        original: BuildRecord? = nil, repetition: TestRepetition? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
         guard !waitingForBuildChoices else {
@@ -493,7 +497,7 @@ final class WorkspaceModel {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                targets: targets, scope: scope, coverage: coverage, repetition: repetition)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -507,7 +511,7 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
+        destination: Destination, targets: [String], scope: String, coverage: Bool, repetition: TestRepetition?
     ) {
         let token = generation
         let requestID = UUID()
@@ -516,7 +520,7 @@ final class WorkspaceModel {
             do {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
