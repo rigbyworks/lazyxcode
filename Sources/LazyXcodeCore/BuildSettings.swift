@@ -78,7 +78,9 @@ extension XcodeClient {
         _ container: Container, scheme: String, configuration: String? = nil, destination: String? = nil,
         derivedData: String? = nil
     ) async throws -> [TargetBuildSettings] {
-        try Self.parseBuildSettings(
+        let lock = try container.lockPackages()
+        defer { try? lock?.close() }
+        return try Self.parseBuildSettings(
             await metadata(
                 Self.buildSettingsArguments(
                     container, scheme: scheme, configuration: configuration, destination: destination,

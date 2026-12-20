@@ -19,6 +19,8 @@ public struct SchemeConfigurations: Equatable, Sendable {
         case .test, .discoverTests: test
         case .analyze: analyze
         case .build, .run: run
+        // Package actions resolve dependencies and build nothing.
+        case .resolvePackages, .resolveStrictly, .updatePackages, .resetPackageCache: nil
         }
     }
 }

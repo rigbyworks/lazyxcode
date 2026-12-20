@@ -234,9 +234,11 @@ final class WorkspaceModel {
     /// The configuration that builds and runs use, as the Build pane shows it.
     var configurationLabel: String { configuration ?? schemeConfigurations.run ?? "Scheme default" }
     /// The configuration `operation` uses: the chosen one, else the scheme's default for it, if the scheme names one.
-    /// The choice is for builds, runs, and tests. An analysis keeps the scheme's Analyze configuration.
+    /// The choice is for builds, runs, and tests. An analysis keeps the scheme's Analyze configuration, and package
+    /// actions build nothing.
     func buildConfiguration(for operation: LazyXcodeCore.Operation) -> String? {
-        operation == .analyze
+        guard operation.packageTitle == nil else { return nil }
+        return operation == .analyze
             ? schemeConfigurations.analyze : configuration ?? schemeConfigurations.configuration(for: operation)
     }
     var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
@@ -469,7 +471,9 @@ final class WorkspaceModel {
         }
     }
     func refreshDestinations(force: Bool = false) {
-        guard destinationRefresh == nil, !scheme.isEmpty else { return }
+        guard destinationRefresh == nil, !scheme.isEmpty,
+            !records.contains(where: { $0.operation?.packageTitle != nil && manager?.log($0.id) != nil })
+        else { return }
         guard force || destinationClock().timeIntervalSince(lastDestinationRefresh) >= 15 else { return }
         destinationRefreshID = UUID()
         let requestID = destinationRefreshID
@@ -576,6 +580,18 @@ final class WorkspaceModel {
         original: BuildRecord? = nil, repetition: TestRepetition? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
+        if operation.packageTitle != nil {
+            guard discovery == nil, destinationRefresh == nil else {
+                status = "Wait for project discovery to finish"
+                return
+            }
+            // Package actions build nothing, so no configuration applies or is checked.
+            self.start(
+                manager, operation, container: container, scheme: scheme, configuration: nil,
+                checkingConfiguration: false, destination: Destination(id: "", name: container.name), targets: [],
+                scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil)
+            return
+        }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return
@@ -663,7 +679,13 @@ final class WorkspaceModel {
                 resetOutput()
                 pane = 2
                 if operation == .discoverTests { discoveryRecordID = id }
-                status = "Started \(operation.rawValue)"
+                if let title = operation.packageTitle {
+                    raw = false
+                    unifiedLogShown = false
+                    status = title
+                } else {
+                    status = "Started \(operation.rawValue)"
+                }
                 syncTerminalStatus()
             } catch {
                 guard !Task.isCancelled, token == generation else { return }
@@ -916,9 +938,13 @@ final class WorkspaceModel {
         }
         guard let record = selectedRecord else {
             return
-                "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n\nPress ? for keyboard help."
+                "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n[p] Manage packages\n\nPress ? for keyboard help."
         }
         if raw { return pageEnd == nil ? OutputFormatter.rawWindow(outputText) : outputText }
+        if let title = record.operation?.packageTitle {
+            let heading = "\(title) · \(record.container.name)\n\(record.statusLabel) · \(record.duration)"
+            return heading + "\n\n" + (record.error ?? record.packageSummary ?? "Resolving packages…")
+        }
         let flags = record.sanitizers.map { " · " + $0.label } ?? ""
         let header =
             ([record.scheme, record.simulator.label] + [record.configuration].compactMap { $0 }).joined(
@@ -1062,7 +1088,7 @@ final class WorkspaceModel {
         } else if cloudMode {
             openArtifacts(resultsOnly: true)
         } else if let record = selectedRecord {
-            openTestActivity(record)
+            if record.operation?.packageTitle != nil { showPackages() } else { openTestActivity(record) }
         }
     }
     func openBuildSetting(_ row: Int) {

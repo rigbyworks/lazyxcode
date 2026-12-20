@@ -226,6 +226,34 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     await model.shutdown()
 }
 
+@Test @MainActor func packageActionsIgnoreTheChosenConfiguration() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let container = try fixture.container
+    let client = XcodeClient(runner: fixture.xcode)
+    // Beta is chosen but gone from the project, which a build would refuse.
+    var preferences = Preferences()
+    preferences.configurations[container.path + "\0App"] = "Beta"
+    let model = WorkspaceModel(containers: [container], preferences: preferences, client: client)
+    model.preferencesRoot = fixture.state
+    let manager = try BuildManager(
+        store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
+    model.manager = manager
+    model.managers[container.path] = manager
+    model.scheme = "App"
+    model.queue(.resolvePackages)
+    for request in model.queuedRequests.values { await request.value }
+    let record = try #require(model.records.first)
+    await manager.wait(record.id)
+    #expect(model.records.first?.operation == .resolvePackages)
+    #expect(model.records.first?.configuration == nil)
+    #expect(!model.status.contains("no longer has a Beta configuration"))
+    let resolve = try #require(await fixture.xcode.calls.last { $0.contains("-resolvePackageDependencies") })
+    #expect(!resolve.contains("-configuration"))
+    #expect(model.configuration == "Beta")
+    await model.shutdown()
+}
+
 @Test(arguments: [(80, 24), (120, 30), (60, 15), (44, 10)]) @MainActor
 func buildPaneFitsTheConfigurationRow(width: Int, height: Int) {
     let model = WorkspaceModel(containers: [

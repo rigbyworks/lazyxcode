@@ -129,7 +129,7 @@ enum HistoryCommand {
             switch (name, flag) {
             case (.last, "--kind"):
                 let text = try value()
-                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind != .discoverTests else {
+                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind.isBuildRequest else {
                     throw UsageError("--kind must be build, run, test, or analyze, not \(text)")
                 }
                 options.kind = kind

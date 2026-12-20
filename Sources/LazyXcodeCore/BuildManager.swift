@@ -60,12 +60,8 @@ public final class BuildManager {
         }
         // Checked again, since the destination may have become unavailable while an earlier activity stopped.
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        let lease =
-            try reusing.map {
-                try leaseReused(
-                    $0.app, kind: $0.kind, scheme: scheme, configuration: configuration, destination: destination)
-            }
-            ?? store.leaseDerivedData()
+        let lease = try leaseForActivity(
+            operation, scheme: scheme, configuration: configuration, destination: destination, reusing: reusing)
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
@@ -76,7 +72,7 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
-        } else if sanitizers != Sanitizers(), operation != .analyze {
+        } else if sanitizers != Sanitizers(), operation != .analyze, operation.packageTitle == nil {
             record.sanitizers = sanitizers
         }
         let log: ActivityLog
@@ -110,6 +106,35 @@ public final class BuildManager {
         tasks[id] = Task { await self.execute(record, log: log, console: console, onTests: onTests) }
         return id
     }
+    private func leaseForActivity(
+        _ operation: Operation, scheme: String, configuration: String?, destination: Destination,
+        reusing: (app: BuiltApp, kind: Reuse)?
+    ) throws -> SlotLease? {
+        let packages = operation.packageTitle != nil
+        guard
+            !records.contains(where: {
+                $0.phase.active && (packages || $0.operation?.packageTitle != nil) && owned.contains($0.id)
+            })
+        else {
+            throw AppError("Wait for the active project activity to finish before managing packages or building.")
+        }
+        let lease =
+            try reusing.map {
+                try leaseReused(
+                    $0.app, kind: $0.kind, scheme: scheme, configuration: configuration, destination: destination)
+            }
+            ?? store.leaseDerivedData()
+        // Package actions must use the primary build slot's SourcePackages checkout.
+        if packages {
+            guard reusing == nil, let lease, lease.url.path == store.derivedData(slot: 0).path,
+                Store.contains(lease.url, in: store.cache)
+            else {
+                lease?.release()
+                throw AppError("The project's package checkout is in use.")
+            }
+        }
+        return lease
+    }
     private func execute(
         _ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?,
         onTests: (@MainActor ([TestCase]) -> Void)?
@@ -122,8 +147,18 @@ public final class BuildManager {
             trimHistory()
         }
         var crash: CrashSummary?
-        do {
+        activity: do {
             try Task.checkCancellation()
+            if record.operation?.packageTitle != nil {
+                setPhase(record.id, .resolving)
+                let summary = try await client.resolvePackages(record, log: log)
+                log.append(Data("\n\(summary)\n".utf8))
+                if let index = records.firstIndex(where: { $0.id == record.id }) {
+                    records[index].packageSummary = summary
+                }
+                setPhase(record.id, .succeeded)
+                break activity
+            }
             if (record.operation == .test || record.operation == .discoverTests) && record.simulator.isSimulator {
                 setPhase(record.id, .booting)
                 try await client.boot(record.simulator)
@@ -190,9 +225,11 @@ public final class BuildManager {
             let phase: Phase =
                 Task.isCancelled || error is CancellationError
                 ? .cancelled
-                : current == .testing
-                    ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
-                    : current == .building ? .buildFailed : .runFailed
+                : current == .resolving
+                    ? .packageFailed
+                    : current == .testing
+                        ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
+                        : current == .building ? .buildFailed : .runFailed
             let message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
             setPhase(record.id, phase, error: message)
         }

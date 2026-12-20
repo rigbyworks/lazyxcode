@@ -248,6 +248,7 @@ extension BuildRecord {
         if operation == .discoverTests && phase == .testing { return "LIST" }
         switch phase {
         case .queued: return "QUEUE"
+        case .resolving: return "PKGS"
         case .building: return "BUILD"
         case .testing: return "TEST"
         case .booting: return "BOOT"
@@ -261,7 +262,8 @@ extension BuildRecord {
         }
     }
     var operationLabel: String {
-        switch operation {
+        if let title = operation?.packageTitle { return title }
+        return switch operation {
         case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"

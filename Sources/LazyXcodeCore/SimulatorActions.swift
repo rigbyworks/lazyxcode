@@ -160,6 +160,8 @@ extension XcodeClient {
             container.arguments + ["-scheme", scheme] + (configuration.map { ["-configuration", $0] } ?? []) + [
                 "-destination", "id=\(destination.id)", "-showBuildSettings", "-json",
             ]
+        let lock = try container.lockPackages()
+        defer { try? lock?.close() }
         return try Self.runnableProduct(await runner.run("xcodebuild", arguments)).bundleID
     }
 
