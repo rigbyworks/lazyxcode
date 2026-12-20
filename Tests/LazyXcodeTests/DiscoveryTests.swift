@@ -37,6 +37,14 @@ private actor DiscoveryRunner: CommandRunning {
     }
 }
 
+/// Saves the model's preferences, such as the scheme chosen for /DiscoveryTestApp, to a temporary folder, not the
+/// user's.
+@MainActor private func isolated(_ model: WorkspaceModel) -> WorkspaceModel {
+    model.preferencesRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "lazyxcode-discovery-tests/\(UUID().uuidString)")
+    return model
+}
+
 @Test(arguments: [0, 3]) @MainActor
 func cachedDiscoveryAppearsImmediatelyThenRefreshesAndPickerReusesResults(daysOld: Int) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -55,7 +63,7 @@ func cachedDiscoveryAppearsImmediatelyThenRefreshesAndPickerReusesResults(daysOl
         }
     }
     let runner = DiscoveryRunner()
-    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: runner))
+    let model = isolated(WorkspaceModel(containers: [container], client: XcodeClient(runner: runner)))
     model.manager = try BuildManager(store: store)
 
     model.reload(useCache: true)
@@ -96,9 +104,10 @@ func cachedDiscoveryAppearsImmediatelyThenRefreshesAndPickerReusesResults(daysOl
 
 @Test @MainActor func coldDiscoveryRetainsRememberedDestinationUntilLiveResultsArrive() async throws {
     let runner = DiscoveryRunner()
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
     model.preferences.simulators[model.container.path + "\0App"] = "live"
     model.reload()
     await model.discovery?.value
@@ -118,9 +127,10 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try Data("<Scheme version=\"1.3\"/>".utf8).write(to: directory.appendingPathComponent(local + ".xcscheme"))
     let runner = DiscoveryRunner(holdSchemes: true)
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: project.path)],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: project.path)],
+            client: XcodeClient(runner: runner)))
     model.reload(useCache: true)
     #expect(model.schemes == [local])
     #expect(model.scheme == local)
@@ -149,9 +159,10 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
         """.utf8
     ).write(to: project.appendingPathComponent("project.pbxproj"))
     let runner = DiscoveryRunner(holdSchemes: true)
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "Example", path: project.path)],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "Example", path: project.path)],
+            client: XcodeClient(runner: runner)))
     model.reload(useCache: true)
     #expect(model.schemes == ["App"])
     #expect(model.destinationRefresh != nil)
@@ -174,7 +185,7 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
     try Data("<Scheme version=\"1.3\"/>".utf8).write(to: directory.appendingPathComponent("FirstFrame.xcscheme"))
     let runner = DiscoveryRunner(holdSchemes: true)
     let container = Container(kind: .project, name: "App", path: project.path)
-    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: runner))
+    let model = isolated(WorkspaceModel(containers: [container], client: XcodeClient(runner: runner)))
     model.managers[project.path] = try BuildManager(
         store: ProjectStore(container: container, stateRoot: root, cacheRoot: root))
     _ = TerminalApplication(model: model)
@@ -199,7 +210,8 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
     let cache = DiscoveryCache(store: store)
     cache.saveSchemes(["App"])
     cache.saveDestinations([Destination(id: "cached", name: "My Mac", platform: "macOS")], scheme: "App")
-    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: DiscoveryRunner(fail: true)))
+    let model = isolated(
+        WorkspaceModel(containers: [container], client: XcodeClient(runner: DiscoveryRunner(fail: true))))
     model.manager = try BuildManager(store: store)
     model.reload(useCache: true)
     await model.discovery?.value
@@ -219,9 +231,10 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try Data("<Scheme version=\"1.3\"/>".utf8).write(to: directory.appendingPathComponent("App.xcscheme"))
     let runner = DiscoveryRunner(holdSchemes: true)
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: project.path)],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: project.path)],
+            client: XcodeClient(runner: runner)))
     model.preferences.schemes[project.path] = "New"
     model.reload(useCache: true)
     #expect(model.scheme == "New")
@@ -238,9 +251,10 @@ func coldStartupShowsLocalSchemesAndStartsDestinationsBeforeXcodeListsSchemes(lo
 @Test(arguments: ["App", "Removed"]) @MainActor
 func rememberedSchemeStartsDestinationsBeforeSchemeListFinishes(remembered: String) async {
     let runner = DiscoveryRunner(holdSchemes: true)
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
     model.preferences.schemes[model.container.path] = remembered
     model.preferences.simulators[model.container.path + "\0" + remembered] = "live"
     model.reload(useCache: true)
@@ -259,9 +273,10 @@ func rememberedSchemeStartsDestinationsBeforeSchemeListFinishes(remembered: Stri
 
 @Test(arguments: [false, true]) @MainActor
 func discoveryShowsBrailleSpinnerUntilSuccessOrFailure(fail: Bool) async {
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
-        client: XcodeClient(runner: DiscoveryRunner(fail: fail)))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: DiscoveryRunner(fail: fail))))
     func render() -> String {
         RenderOnce.render(
             WorkspaceView(model: model, live: false).frame(width: 80, height: 20), width: 80,
@@ -288,9 +303,10 @@ func discoveryShowsBrailleSpinnerUntilSuccessOrFailure(fail: Bool) async {
 
 @Test @MainActor func reselectingCurrentSchemeReusesFreshDestinations() async {
     let runner = DiscoveryRunner()
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
     model.chooseScheme("App")
     await model.destinationRefresh?.value
     model.chooseScheme("App")
@@ -304,9 +320,10 @@ func discoveryShowsBrailleSpinnerUntilSuccessOrFailure(fail: Bool) async {
 @Test(arguments: [false, true]) @MainActor
 func switchingBackToSchemeReusesItsRecentDestinationsUntilExpiredOrReloaded(expired: Bool) async {
     let runner = DiscoveryRunner()
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
-        client: XcodeClient(runner: runner))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
     model.chooseScheme("App")
     await model.destinationRefresh?.value
     model.chooseScheme("New")
@@ -336,9 +353,10 @@ func switchingBackToSchemeReusesItsRecentDestinationsUntilExpiredOrReloaded(expi
             return Data()
         }
     }
-    let model = WorkspaceModel(
-        containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
-        client: XcodeClient(runner: WaitingRunner()))
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: WaitingRunner())))
     model.preferences.schemes[model.container.path] = "App"
     model.reload()
     #expect(model.discovery != nil)
@@ -370,7 +388,7 @@ func emptyOrFailedStartupRetriesAutomaticallyOrWhenOpeningTarget(failure: Bool, 
         defer { try? FileManager.default.removeItem(at: root) }
         let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
         let runner = Runner(failure: failure)
-        let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: runner))
+        let model = isolated(WorkspaceModel(containers: [container], client: XcodeClient(runner: runner)))
         if cached {
             let store = ProjectStore(container: container, stateRoot: root, cacheRoot: root)
             model.manager = try BuildManager(store: store)
@@ -420,7 +438,7 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
     let cache = DiscoveryCache(store: store)
     cache.saveSchemes(["App"])
     cache.saveDestinations([Destination(id: "phone", name: "Phone", platform: "iOS", physical: true)], scheme: "New")
-    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: Runner()))
+    let model = isolated(WorkspaceModel(containers: [container], client: XcodeClient(runner: Runner())))
     model.manager = try BuildManager(store: store)
     model.preferences.schemes[container.path] = "New"
     model.preferences.simulators[container.path + "\0New"] = "sim"
@@ -447,7 +465,7 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
     let cache = DiscoveryCache(store: store)
     cache.saveSchemes(["App"])
     cache.saveDestinations([Destination(id: "cached", name: "Cached Mac", platform: "macOS")], scheme: "App")
-    let model = WorkspaceModel(containers: [container], client: XcodeClient(runner: DiscoveryRunner()))
+    let model = isolated(WorkspaceModel(containers: [container], client: XcodeClient(runner: DiscoveryRunner())))
     model.manager = try BuildManager(store: store)
     model.reload(useCache: true)
     model.testMenu()
@@ -473,7 +491,7 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
         """
     try Data(xml.utf8).write(to: directory.appendingPathComponent("App.xcscheme"))
     let container = Container(kind: .project, name: "App", path: project.path)
-    let model = WorkspaceModel(containers: [container])
+    let model = isolated(WorkspaceModel(containers: [container]))
     model.scheme = "App"
     model.testMenu()
     model.menu?.index = 1

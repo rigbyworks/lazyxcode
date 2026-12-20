@@ -139,6 +139,64 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     await model.shutdown()
 }
 
+@Test @MainActor func configurationAndSanitizersBothCarryIntoARerun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let container = try fixture.container
+    try fixture.writeConfigurations(["Debug", "Beta", "Release"])
+    let client = XcodeClient(runner: fixture.xcode)
+    var preferences = Preferences()
+    preferences.configurations[container.path + "\0App"] = "Beta"
+    let model = WorkspaceModel(containers: [container], preferences: preferences, client: client)
+    model.preferencesRoot = fixture.state
+    let manager = try BuildManager(
+        store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
+    model.manager = manager
+    model.scheme = "App"
+    model.destinations = [Destination(id: "MAC-1", name: "My Mac", platform: "macOS")]
+    model.destinationID = "MAC-1"
+    func settle() async {
+        for request in model.queuedRequests.values { await request.value }
+        for record in model.records { await manager.wait(record.id) }
+    }
+    func flags(_ call: [String]) -> [String] {
+        Array(call.drop { $0 != "-configuration" }.prefix(2)) + call.filter { $0.contains("Sanitizer") }
+    }
+
+    // A stale configuration starts nothing, so the one-shot sanitizers stay chosen for the next try.
+    try fixture.writeConfigurations(["Debug", "Release"])
+    model.sanitizers = Sanitizers(mode: .address)
+    model.queue(.test)
+    await settle()
+    #expect(model.status == "App.xcodeproj no longer has a Beta configuration. Choose one in Build.")
+    #expect(model.records.isEmpty)
+    #expect(model.sanitizers == Sanitizers(mode: .address))
+
+    model.chooseConfiguration("Release")
+    model.queue(.test)
+    await settle()
+    let original = try #require(model.records.first)
+    #expect(original.configuration == "Release")
+    #expect(original.sanitizers == Sanitizers(mode: .address))
+    #expect(model.sanitizers == Sanitizers())
+
+    // A rerun repeats the original's configuration and sanitizers, whatever is chosen now.
+    model.chooseConfiguration("Debug")
+    model.sanitizers = Sanitizers(mode: .thread)
+    model.queue(.test, original: original)
+    await settle()
+    let rerun = try #require(model.records.first)
+    #expect(rerun.id != original.id)
+    #expect(rerun.configuration == "Release")
+    #expect(rerun.sanitizers == Sanitizers(mode: .address))
+    let tests = await fixture.xcode.calls.filter { $0.first == "xcodebuild" && $0.contains("test") }
+    try #require(tests.count == 2)
+    #expect(flags(tests[1]) == ["-configuration", "Release", "-enableAddressSanitizer"])
+    #expect(flags(tests[1]) == flags(tests[0]))
+    #expect(model.sanitizers == Sanitizers(mode: .thread))
+    await model.shutdown()
+}
+
 @Test(arguments: [(80, 24), (120, 30), (60, 15), (44, 10)]) @MainActor
 func buildPaneFitsTheConfigurationRow(width: Int, height: Int) {
     let model = WorkspaceModel(containers: [
