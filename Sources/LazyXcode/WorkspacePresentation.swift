@@ -60,6 +60,7 @@ struct BuildPaneState: Equatable {
                     value: model.destination?.name
                         ?? (model.destinationRefresh != nil ? "Loading…" : "Choose a destination…"),
                     busy: model.destinationRefresh != nil),
+                Setting(label: "Configuration", value: model.configurationLabel),
             ]
             destinationDetail =
                 model.destination.map { [$0.platform, $0.os].filter { !$0.isEmpty }.joined(separator: " · ") }

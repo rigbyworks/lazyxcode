@@ -193,6 +193,7 @@ public struct ActivityListing: Codable, Sendable {
     /// The current phase while the activity is in progress.
     public var phase: Phase?
     public var scheme: String
+    public var configuration: String?
     public var destination: ActivityReport.Target
     public var startedAt: Date
     public var durationSeconds: Double
@@ -207,6 +208,7 @@ public struct ActivityListing: Codable, Sendable {
         status = record.phase.active ? .running : record.phase
         phase = record.phase.active ? record.phase : nil
         scheme = record.scheme
+        configuration = record.configuration
         destination = ActivityReport.Target(record.simulator)
         startedAt = record.startedAt
         durationSeconds = ((record.finishedAt ?? Date()).timeIntervalSince(record.startedAt) * 10).rounded() / 10

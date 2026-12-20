@@ -71,7 +71,7 @@ actor FakeXcode: CommandRunning {
                 #"{"testNodes":[{"nodeType":"Unit test bundle","name":"AppTests","children":[{"nodeType":"Test Case","nodeIdentifier":"Suite/testA()","nodeIdentifierURL":"test://a","result":"Failed","children":[{"nodeType":"Failure Message","name":"XCTAssertTrue failed","sourceLocation":{"filePath":"/src/AppTests.swift","lineNumber":7}}]},{"nodeType":"Test Case","nodeIdentifier":"Suite/testB()","nodeIdentifierURL":"test://b","result":"Passed"}]}]}"#
                     .utf8)
         case "xcodebuild" where arguments.contains("-list"):
-            return Data(#"{"project":{"schemes":["App","Other"]}}"#.utf8)
+            return Data(#"{"project":{"configurations":["Debug","Release"],"schemes":["App","Other"]}}"#.utf8)
         case "xcodebuild" where arguments.contains("-showdestinations"):
             return Data(
                 """
@@ -124,12 +124,22 @@ struct CommandFixture {
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
     var container: Container { get throws { try #require(try Container.discover(in: project).first) } }
-    func savePreferences(scheme: String? = "App", destination: String?) throws {
+    func savePreferences(scheme: String? = "App", destination: String?, configuration: String? = nil) throws {
         var preferences = Preferences()
         let path = try container.path
         preferences.schemes[path] = scheme
         preferences.simulators[path + "\0App"] = destination
+        preferences.configurations[path + "\0App"] = configuration
         try preferences.save(root: state)
+    }
+    /// Gives the project a shared App scheme that builds and runs in `run` and tests in `test` by default.
+    func shareScheme(run: String = "Debug", test: String = "Debug") throws {
+        let directory = project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Scheme><TestAction buildConfiguration="\(test)"/><LaunchAction buildConfiguration="\(run)"/></Scheme>
+        """.write(to: directory.appendingPathComponent("App.xcscheme"), atomically: true, encoding: .utf8)
     }
     @MainActor
     func run(_ operation: LazyXcodeCore.Operation, _ arguments: [String] = []) async -> (
@@ -171,6 +181,10 @@ struct CommandFixture {
     }
     #expect(throws: ActivityCommand.UsageError("--destination needs a value")) {
         try ActivityCommand.parse(.build, ["--destination="])
+    }
+    #expect(try ActivityCommand.parse(.run, ["--configuration", "Release"]).request.configuration == "Release")
+    #expect(throws: ActivityCommand.UsageError("--configuration needs a value")) {
+        try ActivityCommand.parse(.test, ["--configuration="])
     }
     #expect(throws: ActivityCommand.UsageError("unknown option --verbose")) {
         try ActivityCommand.parse(.run, ["--verbose"])
@@ -216,6 +230,43 @@ struct CommandFixture {
     #expect(report["steps"].array.map { $0["name"].string } == ["Compile sources", "Link"])
     #expect(report["logPath"].string.hasSuffix(".log"))
     #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+}
+
+@Test @MainActor func configurationFlagOverridesTheSavedConfigurationForOneCommand() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.shareScheme(run: "Debug")
+    try fixture.savePreferences(destination: "SIM-1")
+    func configurations() async -> [String] {
+        await fixture.xcode.calls.filter { $0.last == "build" || $0.contains("-showBuildSettings") }.map { call in
+            call.firstIndex(of: "-configuration").map { call[$0 + 1] } ?? "none"
+        }
+    }
+    // Without a choice, the scheme's default, which is named so the activity can show it.
+    let standard = await fixture.run(.build)
+    #expect(standard.status == 0)
+    #expect(standard.output.hasPrefix("Building App on iPhone 16 (18.4) in Debug...\n"))
+    #expect(await configurations() == ["Debug"])
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Debug")
+    let preferences = try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json"))
+    let release = await fixture.run(.build, ["--configuration", "release", "--json"])
+    #expect(release.status == 0)
+    let report = try JSONValue.decode(Data(release.output.utf8))
+    #expect(report["configuration"].string == "Release")
+    // The app path comes from the Release build's settings.
+    #expect(await configurations() == ["Debug", "Release", "Release"])
+    #expect(try fixture.history().map(\.configuration) == ["Release", "Debug"])
+    let rows = await fixture.history(.activities).output.split(separator: "\n")
+    #expect(rows[0].contains("SCHEME  CONFIGURATION  DESTINATION"))
+    #expect(rows[1].contains("  App     Release        iPhone 16 (18.4)"))
+    #expect(await fixture.history(.last).output.hasPrefix("Build · App · iPhone 16 (18.4) · Release · started "))
+    #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+    let saved = await fixture.run(.build)
+    #expect(saved.output.hasPrefix("Building App on iPhone 16 (18.4) in Debug...\n"))
+    let unknown = await fixture.run(.build, ["--configuration", "Profile"])
+    #expect(unknown.status == 2)
+    #expect(unknown.errors.contains("has no build configuration named “Profile”"))
+    #expect(unknown.errors.contains("Configurations:\n  Debug\n  Release"))
 }
 
 @Test @MainActor func testReportsFailedTestsInJSON() async throws {

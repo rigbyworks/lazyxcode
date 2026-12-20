@@ -18,6 +18,10 @@ public struct DiscoveryCache: Sendable {
     public func destinations(scheme: String) -> [Destination]? {
         read("destinations-" + Store.shortHash(scheme))
     }
+    public func configurations() -> [String]? { read("configurations") }
+    public func saveConfigurations(_ configurations: [String]) {
+        write(configurations, name: "configurations")
+    }
     public func saveSchemes(_ schemes: [String]) {
         write(schemes, name: "schemes")
     }

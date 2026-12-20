@@ -194,10 +194,7 @@ public struct XcodeClient: Sendable {
     }
     public func arguments(for record: BuildRecord) -> [String] {
         var arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
-                "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
-            ]
+            Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary"]
         if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
             if record.operation == .discoverTests, let path = record.enumerationPath {
@@ -215,15 +212,19 @@ public struct XcodeClient: Sendable {
         }
         return arguments
     }
+    /// The project, scheme, configuration, and destination of an activity. Xcode keeps each configuration's products
+    /// and intermediates in their own folders of the shared DerivedData, so switching back to one stays incremental.
+    private static func target(_ record: BuildRecord) -> [String] {
+        record.container.arguments + ["-scheme", record.scheme]
+            + (record.configuration.map { ["-configuration", $0] } ?? [])
+            + ["-destination", "id=\(record.simulator.id)"]
+    }
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
     }
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
-                "-derivedDataPath", record.derivedDataKey, "-showBuildSettings", "-json",
-            ]
+            Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildSettings", "-json"]
         let data = try await runner.run("xcodebuild", arguments)
         let products = try JSONValue.decode(data).array.compactMap { value -> Product? in
             let settings = value["buildSettings"]

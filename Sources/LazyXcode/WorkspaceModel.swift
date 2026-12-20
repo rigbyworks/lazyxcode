@@ -37,6 +37,12 @@ final class WorkspaceModel {
     var scheme = ""
     var destinations: [Destination] = []
     var destinationID = ""
+    /// The project's build configurations, which the Configuration picker offers.
+    var configurations: [String] = []
+    /// The configurations the selected scheme uses when none is chosen.
+    var schemeConfigurations = SchemeConfigurations()
+    var configurationLoad: Task<Void, Never>?
+    @ObservationIgnored var configurationLoadID = UUID()
     var manager: BuildManager?
     var preferences: Preferences
     var status = "Loading schemes and destinations..."
@@ -134,6 +140,8 @@ final class WorkspaceModel {
     @ObservationIgnored var editing = false
 
     @ObservationIgnored let client: XcodeClient
+    /// Where preferences are saved.
+    @ObservationIgnored let stateRoot: URL
     @ObservationIgnored var managers: [String: BuildManager] = [:]
     var discovery: Task<Void, Never>?
     @ObservationIgnored var discoveryID = UUID()
@@ -169,11 +177,13 @@ final class WorkspaceModel {
 
     init(
         containers: [Container], preferences: Preferences = Preferences(), client: XcodeClient = XcodeClient(),
-        buildCache: BuildCache? = nil, devicePins: DevicePins? = nil, terminalSession: TerminalSession? = nil
+        buildCache: BuildCache? = nil, devicePins: DevicePins? = nil, terminalSession: TerminalSession? = nil,
+        stateRoot: URL = Store.stateRoot
     ) {
         self.containers = containers
         self.preferences = preferences
         self.client = client
+        self.stateRoot = stateRoot
         self.buildCache = buildCache
         self.devicePins = devicePins
         self.terminalSession = terminalSession
@@ -185,6 +195,11 @@ final class WorkspaceModel {
     var selectedRecord: BuildRecord? { records.first { $0.id == selectedRecordID } ?? records.first }
     var selectedCloud: CloudResource? { cloudPage.items.first { $0.id == selectedCloudID } ?? cloudPage.items.first }
     var destination: Destination? { destinations.first { $0.id == destinationID } }
+    var configurationKey: String { container.path + "\0" + scheme }
+    /// The configuration chosen for the scheme. Nil uses the scheme's default.
+    var configuration: String? { scheme.isEmpty ? nil : preferences.configurations[configurationKey] }
+    /// The configuration that builds and runs use, as the Build pane shows it.
+    var configurationLabel: String { configuration ?? schemeConfigurations.run ?? "Scheme default" }
     var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
     var title: String { cloudMode ? "Xcode Cloud · read-only" : "Local" }
@@ -202,6 +217,9 @@ final class WorkspaceModel {
     }
     var menuDiscoveryStatus: String? {
         if menu?.title == "Scheme", discovery != nil { return "Loading schemes..." }
+        if menu?.title == "Configuration", configurationLoad != nil {
+            return configurations.isEmpty ? "Loading configurations..." : "Refreshing configurations..."
+        }
         if menu?.title == "Destination" {
             if destinationRefresh != nil { return "Loading destinations..." }
             if scheme.isEmpty && discovery != nil { return "Loading schemes..." }
@@ -248,23 +266,30 @@ final class WorkspaceModel {
         }
     }
     func savePreferences() {
-        do { try preferences.save() } catch { status = "Could not save preferences: \(error.localizedDescription)" }
+        do { try preferences.save(root: stateRoot) } catch {
+            status = "Could not save preferences: \(error.localizedDescription)"
+        }
     }
     func chooseContainer(_ value: Container, measureCache: Bool = true) {
         cancelPending()
         discovery?.cancel()
         destinationRefresh?.cancel()
+        configurationLoad?.cancel()
         discoveryID = UUID()
         destinationRefreshID = UUID()
+        configurationLoadID = UUID()
         cloudRefresh?.cancel()
         generation = UUID()
         cloudGeneration = UUID()
         discovery = nil
         destinationRefresh = nil
+        configurationLoad = nil
         container = value
         schemes = []
         scheme = ""
         destinations = []
+        configurations = []
+        schemeConfigurations = SchemeConfigurations()
         awaitingFirstDestinations = false
         retryInitialDestinations = false
         recentDestinations = [:]
@@ -322,6 +347,10 @@ final class WorkspaceModel {
         let cache = discoveryCache
         let cached = useCache ? cache?.schemes() ?? [] : []
         let initial = useCache && cached.isEmpty ? client.localSchemes(container) : cached
+        // The Configuration picker asks Xcode for the current list when it opens.
+        if useCache, configurations.isEmpty { configurations = cache?.configurations() ?? [] }
+        // The scheme's default may have changed, as after editing the scheme in Xcode.
+        if !scheme.isEmpty { schemeConfigurations = client.schemeConfigurations(container, scheme: scheme) }
         if !initial.isEmpty {
             schemes = initial
             let remembered = preferences.schemes[container.path] ?? ""
@@ -376,6 +405,8 @@ final class WorkspaceModel {
         destinationRefreshID = UUID()
         destinationRefresh = nil
         scheme = value
+        schemeConfigurations =
+            value.isEmpty ? SchemeConfigurations() : client.schemeConfigurations(container, scheme: value)
         retryInitialDestinations = false
         let recent = recentDestinations[value]
         destinations = value.isEmpty ? [] : recent?.destinations ?? discoveryCache?.destinations(scheme: value) ?? []
@@ -462,6 +493,48 @@ final class WorkspaceModel {
                     : startupNotice.take() ?? "Ready")
         }
     }
+    /// Lists the project's configurations again, then forgets a chosen one that the project no longer has.
+    func refreshConfigurations() {
+        configurationLoad?.cancel()
+        configurationLoadID = UUID()
+        let requestID = configurationLoadID
+        let token = generation
+        let container = container
+        let cache = discoveryCache
+        configurationLoad = Task {
+            defer { if requestID == configurationLoadID { configurationLoad = nil } }
+            do {
+                let found = try await client.configurations(container)
+                guard !Task.isCancelled, token == generation, requestID == configurationLoadID else { return }
+                cache?.saveConfigurations(found)
+                configurations = found
+                if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
+                    preferences.configurations[configurationKey] = nil
+                    savePreferences()
+                    status = "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default."
+                }
+                if var menu, menu.title == "Configuration" {
+                    let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
+                    menu.items = configurationItems()
+                    menu.index = menu.filtered.firstIndex(where: { $0.id == selected }) ?? 0
+                    self.menu = menu
+                }
+            } catch {
+                if !Task.isCancelled, token == generation, requestID == configurationLoadID,
+                    menu?.title == "Configuration"
+                {
+                    status = "Could not list configurations: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+    /// Saves the configuration for the project and scheme. Nil follows the scheme's default.
+    func chooseConfiguration(_ name: String?) {
+        guard !scheme.isEmpty else { return }
+        preferences.configurations[configurationKey] = name
+        savePreferences()
+        status = "Builds, runs, and tests of \(scheme) use \(configurationLabel)"
+    }
     func chooseDestination(_ id: String) {
         destinationID = id
         preferences.simulators[container.path + "\0" + scheme] = id
@@ -482,13 +555,16 @@ final class WorkspaceModel {
         }
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
+        // A rerun keeps the configuration it ran in.
+        let configuration =
+            original.map(\.configuration) ?? self.configuration ?? schemeConfigurations.configuration(for: operation)
         let coverage = original?.coverage ?? coverage
         let token = generation
         func start() {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
-                manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                manager, operation, container: container, scheme: scheme, configuration: configuration,
+                destination: destination, targets: targets, scope: scope, coverage: coverage)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -502,7 +578,7 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
+        configuration: String?, destination: Destination, targets: [String], scope: String, coverage: Bool
     ) {
         let token = generation
         let requestID = UUID()
@@ -510,7 +586,7 @@ final class WorkspaceModel {
             defer { queuedRequests[requestID] = nil }
             do {
                 let id = try await manager.start(
-                    container: container, scheme: scheme, destination: destination,
+                    container: container, scheme: scheme, configuration: configuration, destination: destination,
                     operation: operation, targets: targets, scope: scope, coverage: coverage)
                 guard token == generation else { return }
                 selectedRecordID = id
@@ -632,7 +708,7 @@ final class WorkspaceModel {
             let index = devices.firstIndex { $0.id == selectedDeviceID } ?? 0
             if !devices.isEmpty { selectedDeviceID = devices[min(devices.count - 1, max(0, index + amount))].id }
         } else if pane == 0 {
-            let count = cloudMode ? 3 : 2
+            let count = 3
             buildRow = ((buildRow + amount) % count + count) % count
         } else if pane == 1 {
             if cloudMode {
@@ -738,7 +814,10 @@ final class WorkspaceModel {
                 "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n\nPress ? for keyboard help."
         }
         if raw { return pageEnd == nil ? OutputFormatter.rawWindow(outputText) : outputText }
-        let header = "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\n\n"
+        let header =
+            ([record.scheme, record.simulator.label] + [record.configuration].compactMap { $0 }).joined(
+                separator: " · ")
+            + "\n\(record.statusLabel) · \(record.duration)\n\n"
         var text = header + (outputSummary?.text(now: clock, phase: record.phase) ?? "Loading build summary...")
         if let error = record.error, !error.isEmpty { text += "\n\n[\(record.statusLabel)] \(error)" }
         if !record.phase.active && record.resultBundlePath != nil {
@@ -828,6 +907,24 @@ final class WorkspaceModel {
             }
         }
     }
+    /// The scheme's default first, then the project's other configurations.
+    func configurationItems() -> [MenuItem] {
+        let fallback = schemeConfigurations.run
+        var names = configurations.filter { $0 != fallback }
+        // Keep a chosen configuration that the list doesn't have yet, such as while it loads.
+        if let configuration, configuration != fallback, !names.contains(configuration) { names.append(configuration) }
+        let first = MenuItem(fallback.map { "\($0) · scheme default" } ?? "Scheme default", id: "") {
+            self.closeMenu()
+            self.chooseConfiguration(nil)
+        }
+        return [first]
+            + names.map { name in
+                MenuItem(name, id: name) {
+                    self.closeMenu()
+                    self.chooseConfiguration(name)
+                }
+            }
+    }
     func schemeItems() -> [MenuItem] {
         schemes.map { value in
             MenuItem(value, id: value) {
@@ -864,7 +961,13 @@ final class WorkspaceModel {
         case 1:
             refreshDestinations(force: destinations.isEmpty || retryInitialDestinations)
             showMenu("Destination", destinationItems(), selectedID: destinationID)
-        default: toggleCoverage()
+        default:
+            guard !scheme.isEmpty else {
+                status = "Choose a scheme first"
+                return
+            }
+            showMenu("Configuration", configurationItems(), selectedID: configuration ?? "")
+            refreshConfigurations()
         }
     }
     func toggleCoverage() {
@@ -970,7 +1073,7 @@ final class WorkspaceModel {
             return
         }
         showDetail(
-            "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
+            "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\nConfiguration: \(configurationLabel)\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
                 + (selectedRecord?.crash.map { "\nCrash report: \($0.reportPath ?? "None found")" } ?? "")
         )
     }
@@ -978,8 +1081,8 @@ final class WorkspaceModel {
         shuttingDown = true
         let background =
             [
-                historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch,
+                historyLoad, pending, discovery, destinationRefresh, configurationLoad, cloudRefresh, cacheSizeTask,
+                deviceRefresh, simulatorCreation, sourceFileSearch,
             ].compactMap { $0 }
             + Array(queuedRequests.values)
         for task in background { task.cancel() }

@@ -7,7 +7,8 @@ enum CLI {
     static var version: String { BuildVersion.value }
     static let help = """
         Usage: lazyxcode [--help | --version | --snapshot]
-               lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json] [--standalone]
+               lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>]
+                                            [--configuration <name>] [--json] [--standalone]
                lazyxcode last [--kind build|run|test] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow [--unified]]
@@ -23,7 +24,8 @@ enum CLI {
           --help, -h  Show this help
           --version   Show the installed version
           --snapshot  Render a sample workspace without Xcode or a terminal
-          build       Build without the TUI, using the saved scheme and destination. See lazyxcode build --help.
+          build       Build without the TUI, using the saved scheme, destination, and configuration.
+                      See lazyxcode build --help.
           run         Build, run, and stream the app's output. See lazyxcode run --help.
           test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
           last        Show the latest build, run, or test result. See lazyxcode last --help.
@@ -116,6 +118,7 @@ enum EntryPoint {
                 Destination(id: "example", name: "iPhone Simulator", os: "18.4", platform: "iOS Simulator")
             ]
             model.destinationID = "example"
+            model.schemeConfigurations = SchemeConfigurations(run: "Debug", test: "Debug")
             model.status = "Ready"
             RenderOnce.print(WorkspaceView(model: model, live: false).frame(width: 110, height: 28), width: 110)
             return

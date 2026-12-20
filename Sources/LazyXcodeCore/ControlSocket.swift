@@ -17,7 +17,8 @@ import Synchronization
 ///    `cancelled` still follows a `cancel`.
 public enum ControlSocket {
     /// The protocol version in `hello`. A client that doesn't support it runs on its own instead.
-    public static let version = 1
+    /// Version 2 added a request's configuration, which a version 1 window would quietly ignore.
+    public static let version = 2
 
     /// The socket of a lazyxcode open in `directory`: `sockets/<hash>.sock` under the state root. `sun_path` holds
     /// only 103 bytes, so a deep state root falls back to a private directory in the per-user temporary directory.
@@ -77,9 +78,11 @@ public struct ControlMessage: Codable, Sendable {
     public var request: ActivityRequest?
     public var requester: String?
     public var includeProduct: Bool?
-    /// `started`: the activity in the Activity history, and the scheme and destination it resolved to.
+    /// `started`: the activity in the Activity history, and the scheme, configuration, and destination it resolved
+    /// to.
     public var activityID: String?
     public var scheme: String?
+    public var configuration: String?
     public var destination: Destination?
     /// `console`: app output during a run, base64 in JSON.
     public var data: Data?
@@ -110,10 +113,13 @@ public struct ControlMessage: Codable, Sendable {
         return message
     }
     public static let cancel = ControlMessage(.cancel)
-    public static func started(activityID: String, scheme: String, destination: Destination) -> ControlMessage {
+    public static func started(
+        activityID: String, scheme: String, configuration: String? = nil, destination: Destination
+    ) -> ControlMessage {
         var message = ControlMessage(.started)
         message.activityID = activityID
         message.scheme = scheme
+        message.configuration = configuration
         message.destination = destination
         return message
     }

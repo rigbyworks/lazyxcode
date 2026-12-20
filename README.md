@@ -51,15 +51,16 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
-- **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators is an incremental build. A second copy is made only while two builds run at once.
+- **Build configurations** such as Release for build, run, and test, chosen per scheme without editing it.
+- **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators or configurations is an incremental build. A second copy is made only while two builds run at once.
 - **Xcode Cloud** (optional, read-only): browse runs, logs, test results, and artifacts.
 - **Fast startup** shows saved schemes and destinations for up to 60 days while Xcode refreshes both in the background. On a first visit, lazyxcode reads shared schemes or uses a project's single app target to start loading destinations early.
 
 ## Usage
 
-The workspace has three panes: **Build** (scheme and destination), **Activity** (history of builds and tests), and **Output**. Press `1`, `2`, or `3` to focus one, or `?` for help at any time.
+The workspace has three panes: **Build** (scheme, destination, and configuration), **Activity** (history of builds and tests), and **Output**. Press `1`, `2`, or `3` to focus one, or `?` for help at any time.
 
-1. In Build, pick a **Scheme** and **Target** with the arrow keys and Enter. Type to filter any picker.
+1. In Build, pick a **Scheme**, **Target**, and **Configuration** with the arrow keys and Enter. Type to filter any picker. Configuration starts at the scheme's default, which its picker lists first. A choice is saved for the project and scheme, and build, run, and test use it. Each activity shows its configuration.
 2. Press `b` to build or `r` to build and run.
 3. Press `t` to choose which tests to run. Coverage is on by default.
 4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
@@ -123,19 +124,21 @@ Apps that log with `Logger` or `os_log` print nothing to the console, so those m
 
 ### Build, run, and test from a shell
 
-`lazyxcode build`, `lazyxcode run`, and `lazyxcode test` work without the TUI, so scripts and coding agents can check their changes the way you do. They use the scheme and destination saved for the project in the current directory, the same DerivedData, so a build after one in lazyxcode is incremental, and the same concise output. Each one is added to the project's Activity history, which lazyxcode shows the next time it opens the project.
+`lazyxcode build`, `lazyxcode run`, and `lazyxcode test` work without the TUI, so scripts and coding agents can check their changes the way you do. They use the scheme, destination, and configuration saved for the project in the current directory, the same DerivedData, so a build after one in lazyxcode is incremental, and the same concise output. Each one is added to the project's Activity history, which lazyxcode shows the next time it opens the project.
 
 ```sh
 lazyxcode build                                   # saved scheme and destination
 lazyxcode run                                     # streams app output until the app exits or you press Ctrl-C
 lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
 lazyxcode build --scheme App --destination "iPhone 16"
+lazyxcode run --configuration Release             # one run in Release; the saved choice stays
 lazyxcode test --json                             # one JSON document for tools
 ```
 
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
+- `--configuration <name>` does the same for the build configuration. It must be one of the project's configurations; otherwise the command lists them and exits with status 2. Without a saved configuration, `build` and `run` use the scheme's Run configuration and `test` its Test configuration, as Xcode does.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
-- `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
+- `--json` prints the status, configuration, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
 - When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.
 - When `run` ends, lazyxcode quits the app. Stopping a running app with Ctrl-C or SIGTERM counts as success.
 - When the app crashes, `run` prints the exception, the crashed thread's stack with your frames marked `▸` and their `path:line`, and the crash report's path, and exits with status 1. In JSON, `status` is `crashed` and `crash` has the details. See [When the app crashes](#when-the-app-crashes).
@@ -168,10 +171,10 @@ lazyxcode logs --follow            # stream the running app's output until it ex
 lazyxcode logs --follow --unified  # stream the running app's Logger and os_log messages instead
 ```
 
-- `last` shows the activity's kind, scheme, destination, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
+- `last` shows the activity's kind, scheme, destination, configuration, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
 - `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is `running`, `phase` is its current phase, such as `building`, and `exitCode` is `null`.
 - For a run whose app crashed, `status` is `crashed` and `crash` holds `exceptionType`, `exceptionSubtype`, `terminationReason`, `messages`, `crashedThread`, `threadName`, `frames` (each with `index`, `image`, `symbol`, and, when known, `file` and `line`; `inApp` marks your app's own), `reportPath`, and `exitStatus` when lazyxcode saw the signal. `reportPath` is missing when no report appeared.
-- `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, destination, times, and paths.
+- `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, configuration, destination, times, and paths.
 - `logs` prints the last `--lines` lines (100 by default) of the latest run's app console. `logs --follow` attaches to the app that's running now, whether lazyxcode or `lazyxcode run` started it. If the run is still building, it waits for the app to start. It exits when the app exits. If no run is in progress, it waits up to 15 seconds for one to start, so `lazyxcode run & lazyxcode logs --follow` works, and it never follows an earlier run that has already finished. During those 15 seconds, a run that starts takes over from the one it follows. A Mac app that lazyxcode opens runs on its own as usual, and its output is recorded until it quits. Stopping the run in lazyxcode stops the recording and leaves the app open. Until the app quits or runs again, its later output goes to a `lazyxcode-app-*.log` file in your temporary directory. Running a macOS app again quits a copy that an earlier run left open from the same DerivedData, so the new build opens.
 - `logs --follow --unified` streams the running app's unified log, in the same format as the unified log view, from when the command starts until the app exits. It picks and waits for a run the same way `logs --follow` does, so `lazyxcode run & lazyxcode logs --follow --unified` works, and it starts streaming once the app launches. The one earlier run it follows is a Mac app's whose app lazyxcode opened and is still open. A run that starts in the first 15 seconds takes over from it. It uses the project's saved filters. `--level <level>`, `--subsystem <name>`, and `--category <name>` override them for one command, and `all` clears a subsystem or category filter. It works on simulators and the Mac. For an app on a physical device, it says so and exits with status 1.
 - When nothing matches, such as `last --kind test` before any test run or `logs --follow` with no running app, the command prints why and exits with status 1. With `--json`, it prints `{"status": "not_found", ...}`. A usage error exits with status 2.

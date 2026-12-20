@@ -9,11 +9,17 @@ public struct ActivityRequest: Codable, Hashable, Sendable {
     public var destination: String?
     /// Test identifiers for `-only-testing`, such as `AppTests/LoginTests/testSignIn()`. Tests only.
     public var only: [String]
-    public init(operation: Operation, scheme: String? = nil, destination: String? = nil, only: [String] = []) {
+    /// A build configuration, such as `Release`.
+    public var configuration: String?
+    public init(
+        operation: Operation, scheme: String? = nil, destination: String? = nil, only: [String] = [],
+        configuration: String? = nil
+    ) {
         self.operation = operation
         self.scheme = scheme
         self.destination = destination
         self.only = only
+        self.configuration = configuration
     }
 }
 
@@ -21,6 +27,8 @@ public struct ActivityRequest: Codable, Hashable, Sendable {
 public struct ActivityPlan: Sendable {
     public var container: Container
     public var scheme: String
+    /// Nil to use the scheme's default without naming it, when its scheme file doesn't say which that is.
+    public var configuration: String?
     public var destination: Destination
     public var operation: Operation
     public var targets: [String]
@@ -31,17 +39,24 @@ public struct ActivityPlan: Sendable {
 /// A request that can't start as given. The command line exits with status 2.
 public struct ActivityUsageError: LocalizedError, Sendable {
     public var message: String
-    /// Choices to offer instead, when the problem is a missing or unknown scheme or destination.
+    /// Choices to offer instead, when the problem is a missing or unknown scheme, configuration, or destination.
     public var schemes: [String] = []
+    public var configurations: [String] = []
     public var destinations: [Destination] = []
-    public init(_ message: String, schemes: [String] = [], destinations: [Destination] = []) {
+    public init(
+        _ message: String, schemes: [String] = [], configurations: [String] = [], destinations: [Destination] = []
+    ) {
         self.message = message
         self.schemes = schemes
+        self.configurations = configurations
         self.destinations = destinations
     }
     public var errorDescription: String? {
         var text = message
         if !schemes.isEmpty { text += "\n\nSchemes:\n" + schemes.map { "  " + $0 }.joined(separator: "\n") }
+        if !configurations.isEmpty {
+            text += "\n\nConfigurations:\n" + configurations.map { "  " + $0 }.joined(separator: "\n")
+        }
         if !destinations.isEmpty {
             text +=
                 "\n\nAvailable destinations:\n"
@@ -70,6 +85,7 @@ public struct ActivityFailure: LocalizedError, Codable, Sendable {
     public var exitCode: Int32
     public var error: String
     public var schemes: [String]?
+    public var configurations: [String]?
     public var destinations: [Destination]?
 
     public init(_ error: any Error) {
@@ -83,12 +99,15 @@ public struct ActivityFailure: LocalizedError, Codable, Sendable {
         exitCode = usage != nil ? 2 : cancelled ? 130 : 1
         self.error = usage?.message ?? (cancelled ? "Cancelled" : error.localizedDescription)
         schemes = usage.flatMap { $0.schemes.isEmpty ? nil : $0.schemes }
+        configurations = usage.flatMap { $0.configurations.isEmpty ? nil : $0.configurations }
         destinations = usage.flatMap { $0.destinations.isEmpty ? nil : $0.destinations }
     }
 
     /// The message with any schemes or destinations to choose from.
     public var errorDescription: String? {
-        ActivityUsageError(error, schemes: schemes ?? [], destinations: destinations ?? []).errorDescription
+        ActivityUsageError(
+            error, schemes: schemes ?? [], configurations: configurations ?? [], destinations: destinations ?? []
+        ).errorDescription
     }
 
     public var json: String {
@@ -135,6 +154,11 @@ public struct ActivityResolver: Sendable {
         preferences.simulators[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// The configuration saved for the scheme, if any. Without one, the scheme's default is used.
+    public func savedConfiguration(for container: Container, scheme: String) -> String? {
+        preferences.configurations[container.path + "\0" + scheme].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// The project's shared schemes, from Xcode. Updates the list the TUI shows while it starts.
     public func schemes(in container: Container) async throws -> [String] {
         let schemes = try await client.schemes(container)
@@ -165,9 +189,12 @@ public struct ActivityResolver: Sendable {
         }
         let cache = cache(container)
         let scheme = try await scheme(request.scheme, container: container, cache: cache)
+        let configuration = try await configuration(
+            request.configuration, scheme: scheme, operation: request.operation, container: container, cache: cache)
         let destination = try await destination(request.destination, scheme: scheme, container: container, cache: cache)
         return ActivityPlan(
-            container: container, scheme: scheme, destination: destination, operation: request.operation,
+            container: container, scheme: scheme, configuration: configuration, destination: destination,
+            operation: request.operation,
             targets: request.only, scope: request.only.isEmpty ? "All tests" : "Selected tests",
             coverage: preferences.coverageDisabled[container.path] != true)
     }
@@ -192,6 +219,31 @@ public struct ActivityResolver: Sendable {
                 ? "\(container.name) has no shared schemes. Share a scheme in Xcode."
                 : "No scheme is saved for \(container.name). Pass --scheme, or choose one in lazyxcode.",
             schemes: schemes)
+    }
+
+    /// The requested configuration, else the one saved for the scheme, else the scheme's default for `operation`.
+    private func configuration(
+        _ requested: String?, scheme: String, operation: Operation, container: Container, cache: DiscoveryCache
+    ) async throws -> String? {
+        let saved = savedConfiguration(for: container, scheme: scheme)
+        guard let wanted = requested?.trimmingCharacters(in: .whitespaces) ?? saved else {
+            return client.schemeConfigurations(container, scheme: scheme).configuration(for: operation)
+        }
+        func match(_ names: [String]) -> String? {
+            names.first { $0 == wanted } ?? names.first { $0.caseInsensitiveCompare(wanted) == .orderedSame }
+        }
+        // xcodebuild quietly builds the default for a configuration that the project doesn't have, so check the
+        // name, from the TUI's last list when it has it.
+        if let name = match(cache.configurations() ?? []) { return name }
+        let configurations = try await client.configurations(container)
+        cache.saveConfigurations(configurations)
+        if let name = match(configurations) { return name }
+        throw ActivityUsageError(
+            requested != nil
+                ? "\(container.name) has no build configuration named “\(wanted)”."
+                : "The configuration saved for \(scheme), \(wanted), is no longer in \(container.name). Pass "
+                    + "--configuration, or choose one in lazyxcode.",
+            configurations: configurations)
     }
 
     private func destination(
@@ -275,6 +327,8 @@ public struct ActivityReport: Codable, Sendable {
     @ExplicitNull public var exitCode: Int32?
     public var project: String
     public var scheme: String
+    /// The build configuration, or nil when the scheme's default was used without knowing its name.
+    public var configuration: String?
     public var destination: Target
     public var startedAt: Date
     public var durationSeconds: Double
@@ -298,6 +352,7 @@ public struct ActivityReport: Codable, Sendable {
         phase = record.phase.active ? record.phase : nil
         project = record.container.path
         scheme = record.scheme
+        configuration = record.configuration
         destination = Target(
             id: record.simulator.id, name: record.simulator.name, os: record.simulator.os,
             platform: record.simulator.platform)
@@ -475,9 +530,9 @@ public struct ActivityRunner {
         var launched = false
         var log: ActivityLog?
         let id = try await manager.start(
-            container: plan.container, scheme: plan.scheme, destination: plan.destination,
-            operation: plan.operation, targets: plan.targets, scope: plan.scope, coverage: plan.coverage,
-            requester: requester, console: console,
+            container: plan.container, scheme: plan.scheme, configuration: plan.configuration,
+            destination: plan.destination, operation: plan.operation, targets: plan.targets, scope: plan.scope,
+            coverage: plan.coverage, requester: requester, console: console,
             onPhase: { record in
                 guard record.phase == .running, !launched else { return }
                 launched = true
