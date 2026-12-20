@@ -271,6 +271,31 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     await window.close()
 }
 
+@Test @MainActor func commandLineActivitiesWaitForTheirSimulatorToFinishErasing() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.holdErase(true)
+    let window = try await OpenWindow(fixture)
+    window.model.requestErase(
+        Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator", state: "Shutdown"))
+    window.model.menu?.index = 1
+    window.model.activateMenu()
+    #expect(window.model.erasing != nil)
+
+    let refused = await fixture.run(.build)
+    #expect(refused.status != 0)
+    #expect(refused.errors.contains("Wait for iPhone 16 to finish erasing"))
+    #expect(window.manager.records.isEmpty)
+
+    await fixture.xcode.holdErase(false)
+    await window.model.erasing?.task.value
+    let build = await fixture.run(.build)
+    #expect(build.status == 0)
+    #expect(window.manager.records.count == 1)
+    await window.close()
+}
+
 @Test @MainActor func windowRunsRepeatedTestsAndShowsTheActualCountAt80Columns() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

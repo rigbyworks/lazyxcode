@@ -48,7 +48,7 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     #expect(model.menu?.title == "Configuration")
     #expect(model.menu?.items.map(\.title) == ["Debug · scheme default"])
     #expect(render(model).contains("Loading configurations..."))
-    await model.configurationLoad?.value
+    await model.configurationsLoad?.value
     // The scheme's default first and selected, then the project's other configurations.
     #expect(model.menu?.items.map(\.title) == ["Debug · scheme default", "Release"])
     #expect(model.menu?.index == 0)
@@ -83,7 +83,7 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     #expect(model.menu?.index == 1)
     _ = view.handle(KeyPress(.arrowUp))
     _ = view.handle(KeyPress(.return))
-    await model.configurationLoad?.value
+    await model.configurationsLoad?.value
     #expect(try Preferences.load(root: fixture.state).configurations[key] == nil)
     #expect(buildValue("Configuration", in: render(model)) == "› Debug")
     await model.shutdown()
@@ -101,9 +101,9 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     model.scheme = "App"
     #expect(model.configurationLabel == "Beta")
     model.openBuildSetting(2)
-    // Kept while Xcode lists the configurations.
+    // Kept while the project's configurations are read.
     #expect(model.menu?.items.map(\.title) == ["Scheme default", "Beta"])
-    await model.configurationLoad?.value
+    await model.configurationsLoad?.value
     #expect(model.configuration == nil)
     #expect(model.status.contains("no longer has a Beta configuration"))
     #expect(model.menu?.items.map(\.title) == ["Scheme default", "Debug", "Release"])
@@ -114,27 +114,23 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     let fixture = try CommandFixture()
     defer { fixture.remove() }
     let container = try fixture.container
-    let pbxproj = fixture.project.appendingPathComponent("App.xcodeproj/project.pbxproj")
-    try "// Debug, Release".write(to: pbxproj, atomically: true, encoding: .utf8)
+    try fixture.writeConfigurations(["Debug", "Beta", "Release"])
     let client = XcodeClient(runner: fixture.xcode)
     let store = ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache)
-    // A list from before the project changed, such as on another branch, that still has Beta.
-    DiscoveryCache(store: store).saveConfigurations(
-        ["Debug", "Beta", "Release"], fingerprint: client.configurationFingerprint(container))
-    try "// Debug, Release on another branch".write(to: pbxproj, atomically: true, encoding: .utf8)
     var preferences = Preferences()
     preferences.configurations[container.path + "\0App"] = "Beta"
     let model = WorkspaceModel(containers: [container], preferences: preferences, client: client)
     model.preferencesRoot = fixture.state
     model.manager = try BuildManager(store: store, client: client)
-    model.reload(useCache: true)
-    // The stale list isn't offered.
-    #expect(model.configurations.isEmpty)
-    model.discovery?.cancel()
-    model.discovery = nil
     model.scheme = "App"
     model.destinations = [Destination(id: "MAC-1", name: "My Mac", platform: "macOS")]
     model.destinationID = "MAC-1"
+    model.openBuildSetting(2)
+    await model.configurationsLoad?.value
+    #expect(model.menu?.items.map(\.title) == ["Scheme default", "Debug", "Beta", "Release"])
+    model.closeMenu()
+    // Another branch, without Beta, is checked out while the picker's list still has it.
+    try fixture.writeConfigurations(["Debug", "Release"])
     _ = WorkspaceView(model: model, live: false).handle(KeyPress(.character("b")))
     for request in model.queuedRequests.values { await request.value }
     #expect(model.status == "App.xcodeproj no longer has a Beta configuration. Choose one in Build.")

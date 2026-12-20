@@ -41,12 +41,13 @@ final class WorkspaceModel {
     var scheme = ""
     var destinations: [Destination] = []
     var destinationID = ""
-    /// The project's build configurations, which the Configuration picker offers.
+    /// The project's build configurations, read from its files when the Configuration picker or the Build settings
+    /// view opens.
     var configurations: [String] = []
     /// The configurations the selected scheme uses when none is chosen.
     var schemeConfigurations = SchemeConfigurations()
-    var configurationLoad: Task<Void, Never>?
-    @ObservationIgnored var configurationLoadID = UUID()
+    var configurationsLoad: Task<Void, Never>?
+    @ObservationIgnored var configurationsLoadID = UUID()
     var manager: BuildManager?
     var preferences: Preferences
     /// Where `savePreferences` writes. Tests point it at a temporary folder.
@@ -68,8 +69,17 @@ final class WorkspaceModel {
     @ObservationIgnored var simulatorRefresh: Task<String?, Never>?
     var simulatorDraft: SimulatorDraft?
     var simulatorCreation: Task<Void, Never>?
+    /// The simulator being erased. Nothing starts on it until erasing ends.
+    var erasing: (device: Destination, task: Task<Void, Never>)?
     var textPrompt: TextPrompt?
     @ObservationIgnored var deviceRefreshID = UUID()
+    /// The Build settings view, while it's open.
+    var settingsBrowser: BuildSettingsBrowser?
+    /// Resolved settings, kept for the session per scheme, configuration, and destination.
+    var buildSettingsResults: [BuildSettingsKey: BuildSettingsResult] = [:]
+    var buildSettingsLoads: [BuildSettingsKey: Task<Void, Never>] = [:]
+    /// Copies text to the clipboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyText: @MainActor (String) -> Bool = WorkspaceModel.copyToPasteboard
     var buildRow = 0
     var selectedRecordID: String?
     var raw = false
@@ -144,6 +154,11 @@ final class WorkspaceModel {
     @ObservationIgnored var editorEnvironment = ProcessInfo.processInfo.environment
     /// Runs an editor and returns its exit status. Tests replace it.
     @ObservationIgnored var launchEditor: @MainActor (EditorCommand) async throws -> Int32 = WorkspaceModel.runEditor
+    /// Puts text on the clipboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyToClipboard: @MainActor (String) -> Bool = { text in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+    }
     @ObservationIgnored var editing = false
 
     @ObservationIgnored let client: XcodeClient
@@ -203,6 +218,10 @@ final class WorkspaceModel {
     var configuration: String? { scheme.isEmpty ? nil : preferences.configurations[configurationKey] }
     /// The configuration that builds and runs use, as the Build pane shows it.
     var configurationLabel: String { configuration ?? schemeConfigurations.run ?? "Scheme default" }
+    /// The configuration `operation` uses: the chosen one, else the scheme's default for it, if the scheme names one.
+    func buildConfiguration(for operation: LazyXcodeCore.Operation) -> String? {
+        configuration ?? schemeConfigurations.configuration(for: operation)
+    }
     var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
     var title: String { cloudMode ? "Xcode Cloud · read-only" : "Local" }
@@ -220,7 +239,7 @@ final class WorkspaceModel {
     }
     var menuDiscoveryStatus: String? {
         if menu?.title == "Scheme", discovery != nil { return "Loading schemes..." }
-        if menu?.title == "Configuration", configurationLoad != nil {
+        if menu?.title == "Configuration", configurationsLoad != nil {
             return configurations.isEmpty ? "Loading configurations..." : "Refreshing configurations..."
         }
         if menu?.title == "Destination" {
@@ -277,16 +296,16 @@ final class WorkspaceModel {
         cancelPending()
         discovery?.cancel()
         destinationRefresh?.cancel()
-        configurationLoad?.cancel()
+        configurationsLoad?.cancel()
         discoveryID = UUID()
         destinationRefreshID = UUID()
-        configurationLoadID = UUID()
+        configurationsLoadID = UUID()
         cloudRefresh?.cancel()
         generation = UUID()
         cloudGeneration = UUID()
         discovery = nil
         destinationRefresh = nil
-        configurationLoad = nil
+        configurationsLoad = nil
         container = value
         schemes = []
         scheme = ""
@@ -319,6 +338,7 @@ final class WorkspaceModel {
                 managers[value.path] = new
                 manager = new
             }
+            markErasing()
             if buildCache != nil { openMarker = manager?.store.markOpen() }
             manager?.beforeLaunch = { [weak self] run in await self?.prepareUnifiedLog(for: run) }
             stopUnifiedLogs()
@@ -342,6 +362,8 @@ final class WorkspaceModel {
             return
         }
         recentDestinations = [:]
+        // The project may have changed, so settings are asked for again.
+        forgetBuildSettings()
         discovery?.cancel()
         discoveryID = UUID()
         let requestID = discoveryID
@@ -350,10 +372,6 @@ final class WorkspaceModel {
         let cache = discoveryCache
         let cached = useCache ? cache?.schemes() ?? [] : []
         let initial = useCache && cached.isEmpty ? client.localSchemes(container) : cached
-        // The Configuration picker asks Xcode for the current list when it opens.
-        if useCache, configurations.isEmpty {
-            configurations = cache?.configurations(fingerprint: client.configurationFingerprint(container)) ?? []
-        }
         // The scheme's default may have changed, as after editing the scheme in Xcode.
         if !scheme.isEmpty { schemeConfigurations = client.schemeConfigurations(container, scheme: scheme) }
         if !initial.isEmpty {
@@ -498,39 +516,29 @@ final class WorkspaceModel {
                     : startupNotice.take() ?? "Ready")
         }
     }
-    /// Lists the project's configurations again, then forgets a chosen one that the project no longer has.
+    /// Reads the project's configurations again, then forgets a chosen one that the project no longer has.
     func refreshConfigurations() {
-        configurationLoad?.cancel()
-        configurationLoadID = UUID()
-        let requestID = configurationLoadID
+        configurationsLoad?.cancel()
+        configurationsLoadID = UUID()
+        let requestID = configurationsLoadID
         let token = generation
         let container = container
-        let cache = discoveryCache
-        let fingerprint = client.configurationFingerprint(container)
-        configurationLoad = Task {
-            defer { if requestID == configurationLoadID { configurationLoad = nil } }
-            do {
-                let found = try await client.configurations(container)
-                guard !Task.isCancelled, token == generation, requestID == configurationLoadID else { return }
-                cache?.saveConfigurations(found, fingerprint: fingerprint)
-                configurations = found
-                if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
-                    preferences.configurations[configurationKey] = nil
-                    savePreferences()
-                    status = "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default."
-                }
-                if var menu, menu.title == "Configuration" {
-                    let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
-                    menu.items = configurationItems()
-                    menu.index = menu.filtered.firstIndex(where: { $0.id == selected }) ?? 0
-                    self.menu = menu
-                }
-            } catch {
-                if !Task.isCancelled, token == generation, requestID == configurationLoadID,
-                    menu?.title == "Configuration"
-                {
-                    status = "Could not list configurations: \(error.localizedDescription)"
-                }
+        let client = client
+        configurationsLoad = Task {
+            defer { if requestID == configurationsLoadID { configurationsLoad = nil } }
+            let found = await Task.detached(priority: .utility) { client.configurations(container) }.value
+            guard !Task.isCancelled, token == generation, requestID == configurationsLoadID else { return }
+            configurations = found
+            if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
+                preferences.configurations[configurationKey] = nil
+                savePreferences()
+                status = "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default."
+            }
+            if var menu, menu.title == "Configuration" {
+                let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
+                menu.items = configurationItems()
+                menu.index = menu.filtered.firstIndex(where: { $0.id == selected }) ?? 0
+                self.menu = menu
             }
         }
     }
@@ -559,12 +567,13 @@ final class WorkspaceModel {
             status = "Choose a scheme and destination first"
             return
         }
+        guard !isErasing(destination) else { return }
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
         // A rerun keeps the configuration it ran in.
         let chosen = original == nil ? self.configuration : nil
         let configuration =
-            original.map(\.configuration) ?? chosen ?? schemeConfigurations.configuration(for: operation)
+            original.map(\.configuration) ?? buildConfiguration(for: operation)
         let coverage = original?.coverage ?? coverage
         let token = generation
         func start() {
@@ -600,7 +609,9 @@ final class WorkspaceModel {
                 var configuration = configuration
                 // The chosen configuration may be gone from the project, as after switching branches.
                 if checkingConfiguration, let name = configuration {
-                    let found = try await resolver.configuration(named: name, in: container)
+                    let found = await Task.detached(priority: .userInitiated) {
+                        resolver.configuration(named: name, in: container)
+                    }.value
                     guard !Task.isCancelled, token == generation else { return }
                     guard let match = found.match else {
                         status = "\(container.name) no longer has a \(name) configuration. Choose one in Build."
@@ -630,6 +641,8 @@ final class WorkspaceModel {
         if wasActive && !active { refreshCacheSize() }
         wasActive = active
         updateUnifiedLogs(now: now)
+        // A scheme or destination chosen since, or a reload, needs settings the view hasn't asked for.
+        if settingsBrowser != nil { ensureBuildSettings() }
         if !cloudMode {
             // Retry an empty first load once, even if Xcode is still listing schemes. Subsequent
             // failures use the normal polling interval so unsupported schemes don't spin.
@@ -1071,8 +1084,7 @@ final class WorkspaceModel {
     }
     func copyOutput() {
         let text = OutputFormatter.sanitize(displayedText)
-        NSPasteboard.general.clearContents()
-        status = NSPasteboard.general.setString(text, forType: .string) ? "Copied output" : "Copy failed"
+        status = copyToClipboard(text) ? "Copied output" : "Copy failed"
     }
     /// Copies where the selected run's crash report is, to open it in Console or attach it to a bug.
     func copyCrashReportPath() {
@@ -1084,8 +1096,7 @@ final class WorkspaceModel {
             status = "No crash report was found for this run"
             return
         }
-        NSPasteboard.general.clearContents()
-        status = NSPasteboard.general.setString(path, forType: .string) ? "Copied \(path)" : "Copy failed"
+        status = copyToClipboard(path) ? "Copied \(path)" : "Copy failed"
     }
     func information() {
         if showingDevices {
@@ -1108,16 +1119,18 @@ final class WorkspaceModel {
         shuttingDown = true
         let background =
             [
-                historyLoad, pending, discovery, destinationRefresh, configurationLoad, cloudRefresh, cacheSizeTask,
-                deviceRefresh, simulatorCreation, sourceFileSearch,
+                historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
+                simulatorCreation, sourceFileSearch, configurationsLoad,
             ].compactMap { $0 }
-            + Array(queuedRequests.values)
+            + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()
         cancelPending()
         await finishUnifiedLogs()
         for task in background { await task.value }
+        // Stopping simctl partway would leave the simulator half erased.
+        await erasing?.task.value
         for manager in managers.values { await manager.shutdown() }
     }
 }

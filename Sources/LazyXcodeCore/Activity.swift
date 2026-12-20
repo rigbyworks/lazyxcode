@@ -199,8 +199,8 @@ public struct ActivityResolver: Sendable {
         }
         let cache = cache(container)
         let scheme = try await scheme(request.scheme, container: container, cache: cache)
-        let configuration = try await configuration(
-            request.configuration, scheme: scheme, operation: request.operation, container: container, cache: cache)
+        let configuration = try configuration(
+            request.configuration, scheme: scheme, operation: request.operation, container: container)
         let destination = try await destination(request.destination, scheme: scheme, container: container, cache: cache)
         return ActivityPlan(
             container: container, scheme: scheme, configuration: configuration, destination: destination,
@@ -233,13 +233,13 @@ public struct ActivityResolver: Sendable {
 
     /// The requested configuration, else the one saved for the scheme, else the scheme's default for `operation`.
     private func configuration(
-        _ requested: String?, scheme: String, operation: Operation, container: Container, cache: DiscoveryCache
-    ) async throws -> String? {
+        _ requested: String?, scheme: String, operation: Operation, container: Container
+    ) throws -> String? {
         let saved = savedConfiguration(for: container, scheme: scheme)
         guard let wanted = requested?.trimmingCharacters(in: .whitespaces) ?? saved else {
             return client.schemeConfigurations(container, scheme: scheme).configuration(for: operation)
         }
-        let (name, configurations) = try await lookUp(configuration: wanted, container: container, cache: cache)
+        let (name, configurations) = configuration(named: wanted, in: container)
         if let name { return name }
         throw ActivityUsageError(
             requested != nil
@@ -251,28 +251,17 @@ public struct ActivityResolver: Sendable {
 
     /// The project's configuration named `name`, matched case-insensitively, or nil when the project has none by that
     /// name, and the project's configurations. xcodebuild quietly builds the default for a configuration that the
-    /// project doesn't have, so check a name before passing it.
-    public func configuration(named name: String, in container: Container) async throws -> (
+    /// project doesn't have, so check a name before passing it. The project files are read each time, so a
+    /// configuration removed since, as by switching branches, is caught. When they can't be read, the name is kept.
+    public func configuration(named name: String, in container: Container) -> (
         match: String?, configurations: [String]
     ) {
-        try await lookUp(configuration: name, container: container, cache: cache(container))
-    }
-
-    /// Uses the last list while the project's files are unchanged. Otherwise, or when the list lacks the name, asks
-    /// Xcode, since the project may have gained the configuration since.
-    private func lookUp(configuration name: String, container: Container, cache: DiscoveryCache) async throws -> (
-        match: String?, configurations: [String]
-    ) {
-        func match(_ names: [String]) -> String? {
-            names.first { $0 == name } ?? names.first { $0.caseInsensitiveCompare(name) == .orderedSame }
-        }
-        let fingerprint = client.configurationFingerprint(container)
-        if let cached = cache.configurations(fingerprint: fingerprint), let found = match(cached) {
-            return (found, cached)
-        }
-        let configurations = try await client.configurations(container)
-        cache.saveConfigurations(configurations, fingerprint: fingerprint)
-        return (match(configurations), configurations)
+        let configurations = client.configurations(container)
+        guard !configurations.isEmpty else { return (name, []) }
+        let match =
+            configurations.first { $0 == name }
+            ?? configurations.first { $0.caseInsensitiveCompare(name) == .orderedSame }
+        return (match, configurations)
     }
 
     private func destination(

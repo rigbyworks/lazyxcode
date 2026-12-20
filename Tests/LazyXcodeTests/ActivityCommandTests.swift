@@ -24,6 +24,9 @@ actor FakeXcode: CommandRunning {
     /// The running app's console, for printing more output while it runs.
     var appConsole: (@Sendable (Data) -> Void)?
     /// `log stream` processes running now, and the output of the latest one, for logging more while it runs.
+    /// Keeps `simctl erase` going until released.
+    var eraseHeld = false
+    func holdErase(_ held: Bool) { eraseHeld = held }
     var logStreamsRunning = 0
     var logStream: (@Sendable (Data) -> Void)?
     /// What `log stream` prints when it starts: its banner, a stray stderr line, and two of the app's messages.
@@ -52,6 +55,9 @@ actor FakeXcode: CommandRunning {
         case "xcode-select": return Data((developer + "\n").utf8)
         case "xcrun" where arguments.starts(with: ["simctl", "list"]):
             return Data(#"{"devices":{"iOS":[{"udid":"SIM-1","isAvailable":true,"state":"Shutdown"}]}}"#.utf8)
+        case "xcrun" where arguments.starts(with: ["simctl", "erase"]):
+            while eraseHeld { try await Task.sleep(for: .milliseconds(10)) }
+            return Data()
         case "xcrun" where arguments.starts(with: ["simctl", "launch"]):
             launched = true
             appConsole = output
@@ -71,7 +77,7 @@ actor FakeXcode: CommandRunning {
                 #"{"testNodes":[{"nodeType":"Unit test bundle","name":"AppTests","children":[{"nodeType":"Test Case","nodeIdentifier":"Suite/testA()","nodeIdentifierURL":"test://a","result":"Failed","children":[{"nodeType":"Failure Message","name":"XCTAssertTrue failed","sourceLocation":{"filePath":"/src/AppTests.swift","lineNumber":7}}]},{"nodeType":"Test Case","nodeIdentifier":"Suite/testB()","nodeIdentifierURL":"test://b","result":"Passed"}]}]}"#
                     .utf8)
         case "xcodebuild" where arguments.contains("-list"):
-            return Data(#"{"project":{"configurations":["Debug","Release"],"schemes":["App","Other"]}}"#.utf8)
+            return Data(#"{"project":{"schemes":["App","Other"]}}"#.utf8)
         case "xcodebuild" where arguments.contains("-showdestinations"):
             return Data(
                 """
@@ -118,9 +124,21 @@ struct CommandFixture {
         try PropertyListSerialization.data(
             fromPropertyList: ["CFBundleShortVersionString": "26.0"], format: .xml, options: 0
         ).write(to: developer.deletingLastPathComponent().appendingPathComponent("Info.plist"))
-        try FileManager.default.createDirectory(
-            at: project.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
         xcode = FakeXcode(developer: developer.path)
+        try writeConfigurations(["Debug", "Release"])
+    }
+    /// Gives the project these build configurations, as Xcode lists them in its project.pbxproj.
+    func writeConfigurations(_ names: [String]) throws {
+        let bundle = project.appendingPathComponent("App.xcodeproj")
+        var objects: [String: Any] = [:]
+        let ids = names.indices.map { "CONFIG\($0)" }
+        for (id, name) in zip(ids, names) { objects[id] = ["isa": "XCBuildConfiguration", "name": name] }
+        objects["LIST"] = ["isa": "XCConfigurationList", "buildConfigurations": ids]
+        objects["PROJECT"] = ["isa": "PBXProject", "buildConfigurationList": "LIST"]
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["objects": objects, "rootObject": "PROJECT"], format: .xml, options: 0
+        ).write(to: bundle.appendingPathComponent("project.pbxproj"))
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
     var container: Container { get throws { try #require(try Container.discover(in: project).first) } }
