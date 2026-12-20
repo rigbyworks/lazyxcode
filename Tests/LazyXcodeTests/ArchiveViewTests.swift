@@ -87,14 +87,17 @@ private actor Xcodebuild: CommandRunning {
     func press(_ key: KeyEvent) { _ = view.handle(KeyPress(key)) }
     func type(_ text: String) { for character in text { press(.character(character)) } }
     func finished(_ operation: LazyXcodeCore.Operation) async throws -> BuildRecord {
-        let deadline = Date().addingTimeInterval(5)
+        // Other tests share the main actor, so give the activity as long as theirs.
+        let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             if let record = model.records.first(where: { $0.operation == operation }), !record.phase.active {
                 return record
             }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw AppError("The \(operation.rawValue) didn't finish")
+        throw AppError(
+            "The \(operation.rawValue) didn't finish. Status: \(model.status). Activities: "
+                + model.records.map { "\($0.operationLabel) \($0.phase.rawValue)" }.joined(separator: ", "))
     }
     func render() -> String {
         RenderOnce.render(
@@ -201,7 +204,7 @@ private actor Xcodebuild: CommandRunning {
 
     // An archive made for the iPhone can't be exported either while the Target is a simulator.
     let store = try #require(model.manager?.store)
-    let path = store.archiveURL(scheme: "App", date: Date())
+    let path = store.archiveURL(scheme: "App", date: Date(), id: UUID().uuidString)
     try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
     try PropertyListSerialization.data(fromPropertyList: ["SchemeName": "App"], format: .xml, options: 0)
         .write(to: path.appendingPathComponent("Info.plist"))

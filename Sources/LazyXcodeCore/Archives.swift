@@ -165,9 +165,10 @@ extension ProjectStore {
     }
     private var archiveListURL: URL { state.appendingPathComponent("archives.json") }
 
-    /// Where an archive of `scheme` started at `date` goes: a folder for the day in the Archives folder, like
-    /// Xcode's own archives.
-    public func archiveURL(scheme: String, date: Date) -> URL {
+    /// Where the archive activity `id` of `scheme`, started at `date`, goes: a folder for the day in the Archives
+    /// folder, like Xcode's own archives. Every project and lazyxcode process shares that folder, so the name ends
+    /// with the activity's ID, and two archives of a scheme started in the same second get a bundle each.
+    public func archiveURL(scheme: String, date: Date, id: String) -> URL {
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX")
         day.dateFormat = "yyyy-MM-dd"
@@ -176,7 +177,7 @@ extension ProjectStore {
         time.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let name = scheme.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         return archiveRoot.appendingPathComponent(day.string(from: date))
-            .appendingPathComponent("\(name) \(time.string(from: date)).xcarchive")
+            .appendingPathComponent("\(name) \(time.string(from: date)) \(id).xcarchive")
     }
 
     /// Adds a finished archive to the project's list. Archives that have since been deleted, such as in Organizer,

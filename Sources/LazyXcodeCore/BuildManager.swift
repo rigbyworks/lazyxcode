@@ -68,7 +68,7 @@ public final class BuildManager {
         var notes: [String] = []
         do {
             if operation == .archive {
-                record.archivePath = store.archiveURL(scheme: scheme, date: record.startedAt).path
+                record.archivePath = store.archiveURL(scheme: scheme, date: record.startedAt, id: id).path
             }
             if exporting {
                 guard let archive, let exportOptions else { throw AppError("Choose an archive and how to export it") }

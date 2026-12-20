@@ -208,6 +208,48 @@ private func plist(_ data: Data) throws -> [String: String] {
         ])
 }
 
+@Test func archivesOfOneSchemeInTheSameSecondGetTheirOwnBundles() async throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    // Another project, as in another lazyxcode window, archiving into the same Archives folder.
+    let other = ProjectStore(
+        container: Container(
+            kind: .project, name: "Other.xcodeproj", path: fixture.root.appendingPathComponent("Other.xcodeproj").path),
+        stateRoot: fixture.root.appendingPathComponent("state"),
+        cacheRoot: fixture.root.appendingPathComponent("cache"),
+        archiveRoot: fixture.store.archiveRoot)
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let paths = [
+        fixture.store.archiveURL(scheme: "App", date: date, id: "11111111-1111-1111-1111-111111111111"),
+        fixture.store.archiveURL(scheme: "App", date: date, id: "22222222-2222-2222-2222-222222222222"),
+        other.archiveURL(scheme: "App", date: date, id: "33333333-3333-3333-3333-333333333333"),
+    ]
+    #expect(Set(paths).count == 3)
+    #expect(Set(paths.map { $0.deletingLastPathComponent() }).count == 1)
+    #expect(paths[0].lastPathComponent.hasSuffix(" 11111111-1111-1111-1111-111111111111.xcarchive"))
+
+    // Two archives started together in two lazyxcode processes each list their own bundle.
+    let first = Distributor()
+    let second = Distributor()
+    let managers = try await MainActor.run {
+        try [
+            BuildManager(store: fixture.store, client: XcodeClient(runner: first)),
+            BuildManager(store: other, client: XcodeClient(runner: second)),
+        ]
+    }
+    for manager in managers {
+        _ = try await manager.start(
+            container: manager.store.container, scheme: "App", destination: iPhone, operation: .archive)
+    }
+    for manager in managers { try await finish(manager) }
+    let archived = await MainActor.run { managers.compactMap { $0.records.first?.archivePath } }
+    #expect(archived.count == 2)
+    #expect(Set(archived).count == 2)
+    #expect(fixture.store.archives().map(\.path) == [archived[0]])
+    #expect(other.archives().map(\.path) == [archived[1]])
+    for manager in managers { await manager.shutdown() }
+}
+
 @Test func signingErrorsAreToldApartFromOtherBuildErrors() {
     #expect(BuildOutput.isSigning("Signing for \"App\" requires a development team."))
     #expect(
@@ -219,8 +261,8 @@ private func plist(_ data: Data) throws -> [String: String] {
 @Test func deletedArchivesDropOutOfTheList() throws {
     let fixture = try TemporaryProject()
     defer { fixture.remove() }
-    let first = fixture.store.archiveURL(scheme: "App", date: Date(timeIntervalSince1970: 1_000_000))
-    let second = fixture.store.archiveURL(scheme: "App/Watch", date: Date(timeIntervalSince1970: 2_000_000))
+    let first = fixture.store.archiveURL(scheme: "App", date: Date(timeIntervalSince1970: 1_000_000), id: "A")
+    let second = fixture.store.archiveURL(scheme: "App/Watch", date: Date(timeIntervalSince1970: 2_000_000), id: "B")
     #expect(second.lastPathComponent.hasPrefix("App-Watch "))
     try Distributor.writeArchive(at: first, version: "1.0", build: "1")
     try Distributor.writeArchive(at: second, version: "1.1", build: "2")
