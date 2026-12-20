@@ -191,6 +191,16 @@ public struct ProjectStore: Sendable {
         }
         throw AppError("Every DerivedData slot for this project is in use")
     }
+    /// Leases the slot at `path`, which holds an app an earlier activity built, so pruning keeps it while the app is
+    /// installed. Returns nil when the slot is gone or is not this project's, or when another activity holds it,
+    /// which also keeps pruning away.
+    public func leaseDerivedData(at path: String) -> SlotLease? {
+        let url = URL(fileURLWithPath: path)
+        guard Store.contains(url, in: cache.appendingPathComponent("derived-data")),
+            FileManager.default.fileExists(atPath: url.path)
+        else { return nil }
+        return try? SlotLease.acquire(url, recordsUse: true)
+    }
     /// Marks the project open until the result is released, so other lazyxcode processes keep its first slot.
     public func markOpen() -> OpenProject? {
         recordContainer()
