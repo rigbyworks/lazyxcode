@@ -143,18 +143,41 @@ struct CommandFixture {
         try PropertyListSerialization.data(
             fromPropertyList: ["CFBundleShortVersionString": "26.0"], format: .xml, options: 0
         ).write(to: developer.deletingLastPathComponent().appendingPathComponent("Info.plist"))
-        try FileManager.default.createDirectory(
-            at: project.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
         xcode = FakeXcode(developer: developer.path)
+        try writeConfigurations(["Debug", "Release"])
+    }
+    /// Gives the project these build configurations, as Xcode lists them in its project.pbxproj.
+    func writeConfigurations(_ names: [String]) throws {
+        let bundle = project.appendingPathComponent("App.xcodeproj")
+        var objects: [String: Any] = [:]
+        let ids = names.indices.map { "CONFIG\($0)" }
+        for (id, name) in zip(ids, names) { objects[id] = ["isa": "XCBuildConfiguration", "name": name] }
+        objects["LIST"] = ["isa": "XCConfigurationList", "buildConfigurations": ids]
+        objects["PROJECT"] = ["isa": "PBXProject", "buildConfigurationList": "LIST"]
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["objects": objects, "rootObject": "PROJECT"], format: .xml, options: 0
+        ).write(to: bundle.appendingPathComponent("project.pbxproj"))
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
     var container: Container { get throws { try #require(try Container.discover(in: project).first) } }
-    func savePreferences(scheme: String? = "App", destination: String?) throws {
+    func savePreferences(scheme: String? = "App", destination: String?, configuration: String? = nil) throws {
         var preferences = Preferences()
         let path = try container.path
         preferences.schemes[path] = scheme
         preferences.simulators[path + "\0App"] = destination
+        preferences.configurations[path + "\0App"] = configuration
         try preferences.save(root: state)
+    }
+    /// Gives the project a shared App scheme that builds and runs in `run` and tests in `test` by default.
+    func shareScheme(run: String = "Debug", test: String = "Debug", analyze: String = "Debug") throws {
+        let directory = project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Scheme><TestAction buildConfiguration="\(test)"/><LaunchAction buildConfiguration="\(run)"/>\
+        <AnalyzeAction buildConfiguration="\(analyze)"/></Scheme>
+        """.write(to: directory.appendingPathComponent("App.xcscheme"), atomically: true, encoding: .utf8)
     }
     @MainActor
     func run(_ operation: LazyXcodeCore.Operation, _ arguments: [String] = []) async -> (
@@ -196,6 +219,10 @@ struct CommandFixture {
     }
     #expect(throws: ActivityCommand.UsageError("--destination needs a value")) {
         try ActivityCommand.parse(.build, ["--destination="])
+    }
+    #expect(try ActivityCommand.parse(.run, ["--configuration", "Release"]).request.configuration == "Release")
+    #expect(throws: ActivityCommand.UsageError("--configuration needs a value")) {
+        try ActivityCommand.parse(.test, ["--configuration="])
     }
     #expect(throws: ActivityCommand.UsageError("unknown option --verbose")) {
         try ActivityCommand.parse(.run, ["--verbose"])
@@ -241,6 +268,49 @@ struct CommandFixture {
     #expect(report["steps"].array.map { $0["name"].string } == ["Compile sources", "Link"])
     #expect(report["logPath"].string.hasSuffix(".log"))
     #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+}
+
+@Test @MainActor func configurationFlagOverridesTheSavedConfigurationForOneCommand() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.shareScheme(run: "Debug")
+    try fixture.savePreferences(destination: "SIM-1")
+    func configurations() async -> [String] {
+        await fixture.xcode.calls.filter { $0.last == "build" || $0.contains("-showBuildSettings") }.map { call in
+            call.firstIndex(of: "-configuration").map { call[$0 + 1] } ?? "none"
+        }
+    }
+    // Without a choice, the scheme's default, which is named so the activity can show it.
+    let standard = await fixture.run(.build)
+    #expect(standard.status == 0)
+    #expect(standard.output.hasPrefix("Building App on iPhone 16 (18.4) in Debug...\n"))
+    #expect(await configurations() == ["Debug"])
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Debug")
+    let preferences = try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json"))
+    let release = await fixture.run(.build, ["--configuration", "release", "--json"])
+    #expect(release.status == 0)
+    let report = try JSONValue.decode(Data(release.output.utf8))
+    #expect(report["configuration"].string == "Release")
+    // The app path comes from the Release build's settings.
+    #expect(await configurations() == ["Debug", "Release", "Release"])
+    #expect(try fixture.history().map(\.configuration) == ["Release", "Debug"])
+    let rows = await fixture.history(.activities).output.split(separator: "\n")
+    #expect(rows[0].contains("SCHEME  CONFIGURATION  DESTINATION"))
+    #expect(rows[1].contains("  App     Release        iPhone 16 (18.4)"))
+    #expect(await fixture.history(.last).output.hasPrefix("Build · App · iPhone 16 (18.4) · Release · started "))
+    #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+    let saved = await fixture.run(.build)
+    #expect(saved.output.hasPrefix("Building App on iPhone 16 (18.4) in Debug...\n"))
+    let unknown = await fixture.run(.build, ["--configuration", "Profile"])
+    #expect(unknown.status == 2)
+    #expect(unknown.errors.contains("has no build configuration named “Profile”"))
+    #expect(unknown.errors.contains("Configurations:\n  Debug\n  Release"))
+    // The saved choice is for builds, runs, and tests. analyze keeps the scheme's Analyze configuration.
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Release")
+    let analysis = await fixture.run(.analyze)
+    #expect(analysis.output.hasPrefix("Analyzing App on iPhone 16 (18.4) in Debug...\n"))
+    let analyze = try #require(await fixture.xcode.calls.last { $0.last == "analyze" })
+    #expect(Array(analyze.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Debug"])
 }
 
 @Test @MainActor func testReportsFailedTestsInJSON() async throws {
@@ -395,6 +465,161 @@ let testTargetCompileError = """
     let command = Task { await fixture.run(.build) }
     command.cancel()
     #expect(await command.value.status == 130)
+}
+
+@Test func watchOptionsParse() throws {
+    #expect(try ActivityCommand.parse(.build, ["--watch"]).watch)
+    #expect(try ActivityCommand.parse(.test, ["--only", "AppTests", "--watch"]).watch)
+    #expect(!(try ActivityCommand.parse(.test, []).watch))
+    #expect(throws: ActivityCommand.UsageError("--watch applies to lazyxcode build and test")) {
+        try ActivityCommand.parse(.run, ["--watch"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--watch can't be combined with --json")) {
+        try ActivityCommand.parse(.test, ["--watch", "--json"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--watch applies to lazyxcode build and test")) {
+        try ActivityCommand.parse(.analyze, ["--watch"])
+    }
+    #expect(!(try ActivityCommand.parse(.analyze, ["--json"]).watch))
+    #expect(ActivityCommand.help(.build).contains("--watch"))
+    #expect(ActivityCommand.help(.test).contains("--watch"))
+    #expect(!ActivityCommand.help(.run).contains("--watch"))
+    #expect(!ActivityCommand.help(.analyze).contains("--watch"))
+}
+
+/// Waits on the main actor, where the watch loop and the activity it starts run too. Counting polls rather than wall
+/// time keeps a main actor that other tests keep busy from running out the wait before that work gets its turn.
+@MainActor func pollUntil(_ condition: () throws -> Bool, polls: Int = 3000) async throws {
+    var remaining = polls
+    while try !condition() && remaining > 0 {
+        remaining -= 1
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try condition())
+}
+
+@Test @MainActor func buildWatchBuildsAgainAfterEachChangeUntilInterrupted() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    // Discovered as lazyxcode does, so the path resolves /var to /private/var as FSEvents reports it.
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .build, ["--watch"], directory: fixture.project, client: XcodeClient(runner: xcode),
+            stateRoot: fixture.state, cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    func waitUntil(_ condition: () throws -> Bool) async throws { try await pollUntil(condition) }
+    // Builds once at the start.
+    try await waitUntil {
+        standard.withLock {
+            $0.contains("Build succeeded") && $0.hasSuffix("Watching for changes. Press Ctrl-C to stop.\n")
+        }
+    }
+    #expect(standard.withLock { $0.hasPrefix("Watching \(project.path) for changes. Press Ctrl-C to stop.\n") })
+    #expect(try fixture.history().map(\.phase) == [.succeeded])
+
+    // Ignored changes start nothing. A change in the project starts a build.
+    await xcode.blockBuilds()
+    changes.yield([project.appendingPathComponent(".build/debug/App.o").path])
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await waitUntil { try fixture.history().first?.phase == .building }
+    #expect(standard.withLock { $0.contains("\nSources/App.swift changed. Starting the build...\n") })
+    #expect(try fixture.history().count == 2)
+
+    // A change during a build cancels it and builds again.
+    changes.yield([project.appendingPathComponent("Sources/Model.swift").path])
+    try await waitUntil { try fixture.history().count == 3 && fixture.history().first?.phase == .building }
+    #expect(standard.withLock { $0.contains("\nSources/Model.swift changed. Restarting the build...\n") })
+    #expect(try fixture.history().map(\.phase) == [.building, .cancelled, .succeeded])
+
+    // Ctrl-C stops the build and the watch.
+    command.cancel()
+    #expect(await command.value == 130)
+    #expect(try fixture.history().map(\.phase) == [.cancelled, .cancelled, .succeeded])
+}
+
+@Test @MainActor func buildWatchKeepsTheConfigurationFlagForEveryBuild() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Debug")
+    let preferences = try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json"))
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .build, ["--watch", "--configuration", "release"], directory: fixture.project,
+            client: XcodeClient(runner: xcode), stateRoot: fixture.state, cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    try await pollUntil { standard.withLock { $0.contains("Build succeeded") } }
+    #expect(standard.withLock { $0.contains("Building App on iPhone 16 (18.4) in Release...") })
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await pollUntil { try fixture.history().count == 2 && fixture.history().first?.phase == .succeeded }
+    // Every build the watch starts uses the flag's configuration, as matched against the project.
+    #expect(try fixture.history().map(\.configuration) == ["Release", "Release"])
+    let builds = await xcode.calls.filter { $0.last == "build" }
+    #expect(
+        builds.map { Array($0.drop { $0 != "-configuration" }.prefix(2)) } == [
+            ["-configuration", "Release"], ["-configuration", "Release"],
+        ])
+    command.cancel()
+    #expect(await command.value == 130)
+    // The flag doesn't change the saved choice.
+    #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+}
+
+@Test @MainActor func testWatchRepeatsTheSameTestsAndRepetitionOnEveryRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .test, ["--watch", "--only", "AppTests/LoginTests", "--repeat", "3", "--relaunch"],
+            directory: fixture.project, client: XcodeClient(runner: xcode), stateRoot: fixture.state,
+            cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    func waitUntil(_ condition: () throws -> Bool) async throws { try await pollUntil(condition) }
+    func waiting() -> Int { standard.withLock { $0.components(separatedBy: "Watching for changes.").count - 1 } }
+    try await waitUntil { waiting() == 1 }
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await waitUntil { waiting() == 2 }
+    command.cancel()
+    #expect(await command.value == 130)
+    let tests = await xcode.calls.filter { $0.first == "xcodebuild" && $0.last == "test" }
+    #expect(tests.count == 2)
+    for arguments in tests {
+        #expect(arguments.contains("-only-testing:AppTests/LoginTests"))
+        #expect(arguments.joined(separator: " ").contains("-test-iterations 3"))
+        #expect(arguments.contains("-test-repetition-relaunch-enabled"))
+    }
+    let history = try fixture.history()
+    #expect(history.count == 2)
+    #expect(history.allSatisfy { $0.repetition == TestRepetition(.fixed(3), relaunch: true) })
+    #expect(history.allSatisfy { $0.testTargets == ["AppTests/LoginTests"] })
 }
 
 @Test @MainActor func cachedSimulatorThatWasDeletedIsAUsageError() async throws {

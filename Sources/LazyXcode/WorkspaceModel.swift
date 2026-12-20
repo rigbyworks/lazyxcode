@@ -48,6 +48,13 @@ final class WorkspaceModel {
     var hasLaunchOverrides = false
     var destinations: [Destination] = []
     var destinationID = ""
+    /// The project's build configurations, read from its files when the Configuration picker or the Build settings
+    /// view opens.
+    var configurations: [String] = []
+    /// The configurations the selected scheme uses when none is chosen.
+    var schemeConfigurations = SchemeConfigurations()
+    var configurationsLoad: Task<Void, Never>?
+    @ObservationIgnored var configurationsLoadID = UUID()
     var manager: BuildManager? {
         didSet {
             oldValue?.onLaunchSettings = nil
@@ -93,9 +100,6 @@ final class WorkspaceModel {
     /// Resolved settings, kept for the session per scheme, configuration, and destination.
     var buildSettingsResults: [BuildSettingsKey: BuildSettingsResult] = [:]
     var buildSettingsLoads: [BuildSettingsKey: Task<Void, Never>] = [:]
-    /// The project's build configurations, read when the Build settings view opens.
-    var buildConfigurations: [String] = []
-    @ObservationIgnored var configurationsLoad: Task<Void, Never>?
     /// Copies text to the clipboard and returns whether it worked. Tests replace it.
     @ObservationIgnored var copyText: @MainActor (String) -> Bool = WorkspaceModel.copyToPasteboard
     var buildRow = 0
@@ -182,6 +186,18 @@ final class WorkspaceModel {
         return NSPasteboard.general.setString(text, forType: .string)
     }
     @ObservationIgnored var editing = false
+    /// Starts the watch mode's action after files in the project change.
+    @ObservationIgnored var watchTask: Task<Void, Never>?
+    /// The activity that watch mode started last, which the next change cancels if it still runs.
+    @ObservationIgnored var watchRecordID: String?
+    /// Cancels the watched activity, waits for it to end, then starts the next one. Changes during it join it.
+    @ObservationIgnored var watchRestart: Task<Void, Never>?
+    @ObservationIgnored var watchRestartID = UUID()
+    /// The changes the next watched activity is for.
+    @ObservationIgnored var watchChanges: [String] = []
+    /// The project's file changes in batches. Tests replace FSEvents.
+    @ObservationIgnored var fileEvents: @Sendable (URL) -> AsyncStream<[String]> = FileEvents.stream
+    @ObservationIgnored var watchDebounce: Duration = .milliseconds(500)
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
@@ -204,6 +220,9 @@ final class WorkspaceModel {
     @ObservationIgnored var pageEnd: UInt64?
     @ObservationIgnored var newerPages: [UInt64?] = []
     @ObservationIgnored var lastDestinationRefresh = Date.distantPast
+    /// The time that decides whether destinations are fresh enough to reuse. Tests fix it, so the 15 seconds don't run
+    /// out while a slow machine runs them.
+    @ObservationIgnored var destinationClock: @MainActor () -> Date = { Date() }
     @ObservationIgnored var recentDestinations: [String: (destinations: [Destination], refreshedAt: Date)] = [:]
     @ObservationIgnored var discoveryRecordID: String?
     @ObservationIgnored var terminalSession: TerminalSession?
@@ -235,6 +254,19 @@ final class WorkspaceModel {
     var selectedRecord: BuildRecord? { records.first { $0.id == selectedRecordID } ?? records.first }
     var selectedCloud: CloudResource? { cloudPage.items.first { $0.id == selectedCloudID } ?? cloudPage.items.first }
     var destination: Destination? { destinations.first { $0.id == destinationID } }
+    var configurationKey: String { container.path + "\0" + scheme }
+    /// The configuration chosen for the scheme. Nil uses the scheme's default.
+    var configuration: String? { scheme.isEmpty ? nil : preferences.configurations[configurationKey] }
+    /// The configuration that builds and runs use, as the Build pane shows it.
+    var configurationLabel: String { configuration ?? schemeConfigurations.run ?? "Scheme default" }
+    /// The configuration `operation` uses: the chosen one, else the scheme's default for it, if the scheme names one.
+    /// The choice is for builds, runs, and tests. An analysis keeps the scheme's Analyze configuration, and package
+    /// actions build nothing.
+    func buildConfiguration(for operation: LazyXcodeCore.Operation) -> String? {
+        guard operation.packageTitle == nil else { return nil }
+        return operation == .analyze
+            ? schemeConfigurations.analyze : configuration ?? schemeConfigurations.configuration(for: operation)
+    }
     var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
     var title: String { cloudMode ? "Xcode Cloud · read-only" : "Local" }
@@ -252,6 +284,9 @@ final class WorkspaceModel {
     }
     var menuDiscoveryStatus: String? {
         if menu?.title == "Scheme", discovery != nil { return "Loading schemes..." }
+        if menu?.title == "Configuration", configurationsLoad != nil {
+            return configurations.isEmpty ? "Loading configurations..." : "Refreshing configurations..."
+        }
         if menu?.title == "Destination" {
             if destinationRefresh != nil { return "Loading destinations..." }
             if scheme.isEmpty && discovery != nil { return "Loading schemes..." }
@@ -306,17 +341,22 @@ final class WorkspaceModel {
         cancelPending()
         discovery?.cancel()
         destinationRefresh?.cancel()
+        configurationsLoad?.cancel()
         discoveryID = UUID()
         destinationRefreshID = UUID()
+        configurationsLoadID = UUID()
         cloudRefresh?.cancel()
         generation = UUID()
         cloudGeneration = UUID()
         discovery = nil
         destinationRefresh = nil
+        configurationsLoad = nil
         container = value
         schemes = []
         scheme = ""
         destinations = []
+        configurations = []
+        schemeConfigurations = SchemeConfigurations()
         awaitingFirstDestinations = false
         retryInitialDestinations = false
         recentDestinations = [:]
@@ -355,7 +395,9 @@ final class WorkspaceModel {
             }
             reload(useCache: true)
             if measureCache { refreshCacheSize() }
+            startWatching()
         } catch {
+            stopWatching()
             manager = nil
             openMarker = nil
             status = error.localizedDescription
@@ -377,6 +419,8 @@ final class WorkspaceModel {
         let cache = discoveryCache
         let cached = useCache ? cache?.schemes() ?? [] : []
         let initial = useCache && cached.isEmpty ? client.localSchemes(container) : cached
+        // The scheme's default may have changed, as after editing the scheme in Xcode.
+        if !scheme.isEmpty { schemeConfigurations = client.schemeConfigurations(container, scheme: scheme) }
         if !initial.isEmpty {
             schemes = initial
             let remembered = preferences.schemes[container.path] ?? ""
@@ -432,6 +476,8 @@ final class WorkspaceModel {
         destinationRefreshID = UUID()
         destinationRefresh = nil
         scheme = value
+        schemeConfigurations =
+            value.isEmpty ? SchemeConfigurations() : client.schemeConfigurations(container, scheme: value)
         retryInitialDestinations = false
         let recent = recentDestinations[value]
         destinations = value.isEmpty ? [] : recent?.destinations ?? discoveryCache?.destinations(scheme: value) ?? []
@@ -457,7 +503,7 @@ final class WorkspaceModel {
         guard destinationRefresh == nil, !scheme.isEmpty,
             !records.contains(where: { $0.operation?.packageTitle != nil && manager?.log($0.id) != nil })
         else { return }
-        guard force || Date().timeIntervalSince(lastDestinationRefresh) >= 15 else { return }
+        guard force || destinationClock().timeIntervalSince(lastDestinationRefresh) >= 15 else { return }
         destinationRefreshID = UUID()
         let requestID = destinationRefreshID
         let token = generation
@@ -465,12 +511,12 @@ final class WorkspaceModel {
         let container = container
         let cache = discoveryCache
         let firstLookup = lastDestinationRefresh == .distantPast
-        lastDestinationRefresh = Date()
+        lastDestinationRefresh = destinationClock()
         retryInitialDestinations = false
         destinationRefresh = Task {
             defer {
                 if requestID == destinationRefreshID {
-                    lastDestinationRefresh = Date()
+                    lastDestinationRefresh = destinationClock()
                     destinationRefresh = nil
                     awaitingFirstDestinations = false
                     updateDestinationStatus(recovering: false)
@@ -484,7 +530,7 @@ final class WorkspaceModel {
                     retryInitialDestinations = true
                     return
                 }
-                recentDestinations[scheme] = found.isEmpty ? nil : (found, Date())
+                recentDestinations[scheme] = found.isEmpty ? nil : (found, destinationClock())
                 cache?.saveDestinations(found, scheme: scheme)
                 destinations = found
                 if let first = found.first, !found.contains(where: { $0.id == destinationID }) {
@@ -520,38 +566,81 @@ final class WorkspaceModel {
                     : startupNotice.take() ?? "Ready")
         }
     }
+    /// Reads the project's configurations again, then forgets a chosen one that the project no longer has.
+    func refreshConfigurations() {
+        configurationsLoad?.cancel()
+        configurationsLoadID = UUID()
+        let requestID = configurationsLoadID
+        let token = generation
+        let container = container
+        let client = client
+        configurationsLoad = Task {
+            defer { if requestID == configurationsLoadID { configurationsLoad = nil } }
+            let found = await Task.detached(priority: .utility) { client.configurations(container) }.value
+            guard !Task.isCancelled, token == generation, requestID == configurationsLoadID else { return }
+            configurations = found
+            if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
+                preferences.configurations[configurationKey] = nil
+                savePreferences()
+                status = "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default."
+            }
+            if var menu, menu.title == "Configuration" {
+                let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
+                menu.items = configurationItems()
+                menu.index = menu.filtered.firstIndex(where: { $0.id == selected }) ?? 0
+                self.menu = menu
+            }
+        }
+    }
+    /// Saves the configuration for the project and scheme. Nil follows the scheme's default.
+    func chooseConfiguration(_ name: String?) {
+        guard !scheme.isEmpty else { return }
+        preferences.configurations[configurationKey] = name
+        savePreferences()
+        status = "Builds, runs, and tests of \(scheme) use \(configurationLabel)"
+    }
     func chooseDestination(_ id: String) {
         destinationID = id
         preferences.simulators[container.path + "\0" + scheme] = id
         savePreferences()
     }
+    /// - Parameter onStart: Called with the activity's ID once it has started.
+    /// - Returns: The request, which ends once the activity has started or failed to, or nil when nothing starts
+    ///   now, such as while the low disk space warning asks first.
+    @discardableResult
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil, repetition: TestRepetition? = nil
-    ) {
-        guard !shuttingDown, !cloudMode, let manager else { return }
+        original: BuildRecord? = nil, repetition: TestRepetition? = nil,
+        onStart: (@MainActor (String) -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        guard !shuttingDown, !cloudMode, let manager else { return nil }
         if operation.packageTitle != nil {
             guard discovery == nil, destinationRefresh == nil else {
                 status = "Wait for project discovery to finish"
-                return
+                return nil
             }
-            self.start(
-                manager, operation, container: container, scheme: scheme,
-                destination: Destination(id: "", name: container.name), targets: [], scope: "", coverage: false,
-                repetition: nil, sanitizers: Sanitizers(), reservation: nil)
-            return
+            // Package actions build nothing, so no configuration applies or is checked.
+            return self.start(
+                manager, operation, container: container, scheme: scheme, configuration: nil,
+                checkingConfiguration: false, destination: Destination(id: "", name: container.name), targets: [],
+                scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil,
+                onStart: onStart)
         }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
-            return
+            return nil
         }
         guard let destination = original?.simulator ?? destination, !(original?.scheme ?? scheme).isEmpty else {
             status = "Choose a scheme and destination first"
-            return
+            return nil
         }
-        guard !isErasing(destination) else { return }
+        guard !isErasing(destination) else { return nil }
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
+        // A rerun keeps the configuration it ran in.
+        let chosen = original == nil && operation != .analyze ? self.configuration : nil
+        let configuration =
+            original.map(\.configuration) ?? buildConfiguration(for: operation)
         let coverage = original?.coverage ?? coverage
         let token = generation
         // A retry repeats the original test configuration, including a run with no flags.
@@ -569,36 +658,58 @@ final class WorkspaceModel {
                 reservation = sanitizerRevision
             }
         }
-        func start() {
-            guard !shuttingDown, !cloudMode, token == generation else { return }
-            self.start(
-                manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage, repetition: repetition,
-                sanitizers: flags, reservation: reservation)
+        func start() -> Task<Void, Never>? {
+            guard !shuttingDown, !cloudMode, token == generation else { return nil }
+            return self.start(
+                manager, operation, container: container, scheme: scheme, configuration: configuration,
+                checkingConfiguration: chosen != nil, destination: destination, targets: targets, scope: scope,
+                coverage: coverage, repetition: repetition, sanitizers: flags, reservation: reservation,
+                onStart: onStart)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
         {
             // Clearing other projects finishes after the menu closes, so start what was asked for even if
             // the selection has changed since, and nothing at all if the project has.
-            warnLowSpace(free, onContinue: reserveSanitizers, then: start)
-            return
+            warnLowSpace(free, onContinue: reserveSanitizers) { _ = start() }
+            return nil
         }
         reserveSanitizers()
-        start()
+        return start()
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool, repetition: TestRepetition?,
-        sanitizers: Sanitizers, reservation: Int?
-    ) {
+        configuration: String?, checkingConfiguration: Bool, destination: Destination, targets: [String],
+        scope: String, coverage: Bool, repetition: TestRepetition?, sanitizers: Sanitizers, reservation: Int?,
+        onStart: (@MainActor (String) -> Void)?
+    ) -> Task<Void, Never> {
         let token = generation
         let requestID = UUID()
-        queuedRequests[requestID] = Task {
+        let resolver = ActivityResolver(
+            client: client, preferences: preferences, stateRoot: manager.store.buildCache.stateRoot,
+            cacheRoot: manager.store.buildCache.root)
+        let request = Task {
             defer { queuedRequests[requestID] = nil }
             do {
+                var configuration = configuration
+                // The chosen configuration may be gone from the project, as after switching branches.
+                if checkingConfiguration, let name = configuration {
+                    let found = await Task.detached(priority: .userInitiated) {
+                        resolver.configuration(named: name, in: container)
+                    }.value
+                    // Cancelled meanwhile, as when watch mode stops: nothing starts, the same as below.
+                    try Task.checkCancellation()
+                    guard token == generation else { return }
+                    guard let match = found.match else {
+                        // Nothing started, so one-shot sanitizers stay chosen, as when a start fails.
+                        if reservation == sanitizerRevision { self.sanitizers = sanitizers }
+                        status = "\(container.name) no longer has a \(name) configuration. Choose one in Build."
+                        return
+                    }
+                    configuration = match
+                }
                 let id = try await manager.start(
-                    container: container, scheme: scheme, destination: destination,
+                    container: container, scheme: scheme, configuration: configuration, destination: destination,
                     operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition,
                     sanitizers: sanitizers)
                 guard token == generation else { return }
@@ -613,14 +724,19 @@ final class WorkspaceModel {
                 } else {
                     status = "Started \(operation.rawValue)"
                 }
+                onStart?(id)
                 syncTerminalStatus()
             } catch {
-                guard !Task.isCancelled, token == generation else { return }
-                // A rejected request didn't start a run. Preserve any newer choices.
+                guard token == generation else { return }
+                // A rejected or cancelled request didn't start a run, such as a watched start cancelled while it
+                // waited for another activity to stop. Give back one-shot sanitizers, unless chosen again since.
                 if reservation == sanitizerRevision { self.sanitizers = sanitizers }
+                guard !Task.isCancelled else { return }
                 status = error.localizedDescription
             }
         }
+        queuedRequests[requestID] = request
+        return request
     }
     func tick() {
         guard !shuttingDown else { return }
@@ -762,7 +878,7 @@ final class WorkspaceModel {
             let index = devices.firstIndex { $0.id == selectedDeviceID } ?? 0
             if !devices.isEmpty { selectedDeviceID = devices[min(devices.count - 1, max(0, index + amount))].id }
         } else if pane == 0 {
-            let count = cloudMode ? 3 : 2
+            let count = 3
             buildRow = ((buildRow + amount) % count + count) % count
         } else if pane == 1 {
             if cloudMode {
@@ -874,7 +990,9 @@ final class WorkspaceModel {
         }
         let flags = record.sanitizers.map { " · " + $0.label } ?? ""
         let header =
-            "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\(flags)\n\n"
+            ([record.scheme, record.simulator.label] + [record.configuration].compactMap { $0 }).joined(
+                separator: " · ")
+            + "\n\(record.statusLabel) · \(record.duration)\(flags)\n\n"
         var text =
             header
             + (outputSummary?.text(now: clock, phase: record.phase, analyzer: displayedAnalysis)
@@ -975,6 +1093,24 @@ final class WorkspaceModel {
             }
         }
     }
+    /// The scheme's default first, then the project's other configurations.
+    func configurationItems() -> [MenuItem] {
+        let fallback = schemeConfigurations.run
+        var names = configurations.filter { $0 != fallback }
+        // Keep a chosen configuration that the list doesn't have yet, such as while it loads.
+        if let configuration, configuration != fallback, !names.contains(configuration) { names.append(configuration) }
+        let first = MenuItem(fallback.map { "\($0) · scheme default" } ?? "Scheme default", id: "") {
+            self.closeMenu()
+            self.chooseConfiguration(nil)
+        }
+        return [first]
+            + names.map { name in
+                MenuItem(name, id: name) {
+                    self.closeMenu()
+                    self.chooseConfiguration(name)
+                }
+            }
+    }
     func schemeItems() -> [MenuItem] {
         schemes.map { value in
             MenuItem(value, id: value) {
@@ -1011,7 +1147,13 @@ final class WorkspaceModel {
         case 1:
             refreshDestinations(force: destinations.isEmpty || retryInitialDestinations)
             showMenu("Destination", destinationItems(), selectedID: destinationID)
-        default: toggleCoverage()
+        default:
+            guard !scheme.isEmpty else {
+                status = "Choose a scheme first"
+                return
+            }
+            showMenu("Configuration", configurationItems(), selectedID: configuration ?? "")
+            refreshConfigurations()
         }
     }
     func toggleCoverage() {
@@ -1115,7 +1257,7 @@ final class WorkspaceModel {
             return
         }
         showDetail(
-            "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
+            "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\nConfiguration: \(configurationLabel)\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
                 + (selectedRecord?.crash.map { "\nCrash report: \($0.reportPath ?? "None found")" } ?? "")
         )
     }
@@ -1125,7 +1267,7 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad,
+                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad, watchTask, watchRestart,
             ].compactMap { $0 }
             + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }

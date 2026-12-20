@@ -271,6 +271,7 @@ struct WorkspaceView: View {
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
+        case .character("w"): model.watchMenu()
         case .character("z"): if !model.cloudMode { model.queue(.analyze) }
         case .character("x"): model.cancelSelected()
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
@@ -328,6 +329,7 @@ struct WorkspaceView: View {
                           its data folder, or erase the simulator
           e               Edit launch arguments and environment variables
           t               Tests, repetition, coverage, and sanitizers
+          w               Watch files: build, run, or test after each change
           z               Analyze with Xcode's static analyzer
           x               Cancel the selected activity
           c               Clear managed DerivedData
@@ -504,23 +506,27 @@ private struct BuildPane: View {
     var body: some View {
         Pane(
             title: state.cloudMode
-                ? "[1] Build · read only" : state.hasLaunchOverrides ? "[1] Build · Overrides" : "[1] Build",
+                ? "[1] Build · read only" : "[1] Build" + (state.watch.map { " · Watch: \($0)" } ?? ""),
+            caption: state.cloudMode ? "" : state.hasLaunchOverrides ? "[e] Launch · Overrides" : "[e] Launch settings",
             focused: state.focused, width: width, height: height
         ) {
             ForEach(Array(state.settings.enumerated()), id: \.offset) { index, setting in
                 if index < 2 || height >= 5 {
                     settingRow(setting, selected: state.focused && state.selectedRow == index)
                 }
+                // The destination's platform and OS, under its row.
+                if index == 1, !state.cloudMode, height >= 9 {
+                    Text("  " + state.destinationDetail).foregroundStyle(.muted).lineLimit(1)
+                }
             }
             if state.cloudMode {
                 if height >= 10 { Text("Read only · [r] Refresh").foregroundStyle(.muted).lineLimit(1) }
             } else {
-                if height >= 8 {
-                    Text(state.destinationDetail).foregroundStyle(.muted).lineLimit(1)
+                if height >= 12 {
+                    Text("")
+                    Text("[b] Build  [r] Run  [t] Test").foregroundStyle(.info).lineLimit(1)
                 }
                 if height >= 10 {
-                    Text("[e] Launch settings").foregroundStyle(.info).lineLimit(1)
-                    Text("[b] Build  [r] Run  [t] Test").foregroundStyle(.info).lineLimit(1)
                     Text(state.cacheDetail).foregroundStyle(state.cacheWarning ? .warning : .muted).lineLimit(1)
                 }
             }
@@ -574,7 +580,8 @@ private struct ActivityPane: View {
                 ?? (requester + record.operationLabel + (record.scheme.isEmpty ? "" : " · "))
             return Row(
                 id: record.id, status: record.statusLabel, title: flags + operation + record.scheme,
-                detail: record.simulator.name, duration: record.duration)
+                detail: ([record.simulator.name] + [record.configuration].compactMap { $0 }).joined(separator: " · "),
+                duration: record.duration)
         }
     }
     var body: some View {
@@ -882,6 +889,7 @@ extension WorkspaceModel {
                 },
                 MenuItem("Relaunch, reinstall, or uninstall the app without building") { self.openAppActions() },
                 MenuItem("Run tests...") { self.testMenu() },
+                MenuItem("Watch files...") { self.watchMenu() },
                 MenuItem("Analyze") {
                     self.closeMenu()
                     self.queue(.analyze)
@@ -911,6 +919,7 @@ extension WorkspaceModel {
                 },
                 MenuItem("Choose scheme") { self.openBuildSetting(0) },
                 MenuItem("Choose target") { self.openBuildSetting(1) },
+                MenuItem("Choose configuration") { self.openBuildSetting(2) },
                 MenuItem("Choose project or workspace") { self.openContainers() },
             ]
             items += sanitizerItems(refresh: actionMenu)

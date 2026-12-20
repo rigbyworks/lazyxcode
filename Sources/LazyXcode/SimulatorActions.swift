@@ -86,12 +86,16 @@ extension WorkspaceModel {
     /// for that simulator. A run on another destination may have built an app with another bundle identifier.
     func appBundleID(on simulator: Destination) async throws -> String {
         guard !scheme.isEmpty else { throw AppError("Choose a scheme first, so lazyxcode knows which app to use") }
+        // The app of the configuration that a run would use, since each configuration builds its own.
+        let configuration = buildConfiguration(for: .run)
         if let product = records.first(where: {
-            $0.container == container && $0.scheme == scheme && $0.simulator.id == simulator.id && $0.product != nil
+            $0.container == container && $0.scheme == scheme && $0.configuration == configuration
+                && $0.simulator.id == simulator.id && $0.product != nil
         })?.product {
             return product.bundleID
         }
-        return try await client.appBundleID(container, scheme: scheme, destination: simulator)
+        return try await client.appBundleID(
+            container, scheme: scheme, configuration: configuration, destination: simulator)
     }
 
     // MARK: Open URL

@@ -12,6 +12,7 @@ enum ActivityCommand {
 
     static func help(_ operation: LazyXcodeCore.Operation) -> String {
         let test = operation == .test
+        let watches = operation == .build || operation == .test
         let summary =
             switch operation {
             case .run: "Build and run the app. App output streams until the app exits or you press Ctrl-C."
@@ -21,20 +22,29 @@ enum ActivityCommand {
                     + "each marked new, unchanged, or resolved since the scheme's previous analysis."
             default: "Build the scheme."
             }
+        let analyze = operation == .analyze
         var lines = [
-            "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>]"
-                + (test ? " [--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch]" : "")
-                + (operation == .run ? " [--arg <value>]... [--env KEY=VALUE]..." : "") + " [--json] [--standalone]",
+            "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>] [--configuration <name>]",
+            String(repeating: " ", count: 18 + operation.rawValue.count)
+                + (test ? "[--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch] " : "")
+                + (operation == .run ? "[--arg <value>]... [--env KEY=VALUE]... " : "")
+                + (watches ? "[--json | --watch]" : "[--json]") + " [--standalone]",
             "",
             summary,
-            "Uses the scheme and destination saved for the project in this directory, and shares its DerivedData",
-            "and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
+            analyze
+                ? "Uses the scheme and destination saved for the project in this directory, and the scheme's Analyze"
+                    + "\nconfiguration. Shares DerivedData and Activity history with lazyxcode."
+                : "Uses the scheme, destination, and configuration saved for the project in this directory, and shares its"
+                    + "\nDerivedData and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
             "When lazyxcode is open in this directory, the \(operation.rawValue) runs there instead and shows live in its",
             "Activity pane, where x cancels it. Output and exit status are the same.",
             "",
             "  --scheme <name>             Use this scheme instead of the saved one",
             "  --destination <udid|name>   Use this destination instead of the saved one, by UDID or by name,",
             "                              such as \"iPhone 16\" or \"iPhone 16 (18.4)\"",
+            analyze
+                ? "  --configuration <name>      Use this build configuration, such as Release, instead of the scheme's"
+                : "  --configuration <name>      Use this build configuration, such as Release, instead of the saved one",
         ]
         if operation == .run {
             lines += [
@@ -56,6 +66,15 @@ enum ActivityCommand {
             "  --json                      Print one JSON document instead of concise text"
                 + (operation == .run ? ". App output goes to stderr." : ""),
             "  --standalone                Run here even when lazyxcode is open in this directory",
+        ]
+        if watches {
+            lines += [
+                "  --watch                     \(test ? "Test" : "Build") now, then again 500 ms after files in this directory",
+                "                              change, cancelling one still running. Ignores DerivedData, .git,",
+                "                              .build, xcuserdata, and files git ignores. Runs until Ctrl-C.",
+            ]
+        }
+        lines += [
             "",
             "Flags apply to this command only. They don't change the saved choices.",
             "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted or cancelled.",
@@ -82,6 +101,8 @@ enum ActivityCommand {
         var json = false
         var standalone = false
         var help = false
+        /// Repeat the activity after each change to the project's files, until interrupted.
+        var watch = false
         /// Shown next to the activity in lazyxcode's Activity pane, such as `cli` or `mcp`.
         var requester = "cli"
     }
@@ -123,6 +144,7 @@ enum ActivityCommand {
             switch flag {
             case "--scheme": options.request.scheme = try value()
             case "--destination": options.request.destination = try value()
+            case "--configuration": options.request.configuration = try value()
             case "--arg" where operation == .run:
                 if options.request.launch == nil { options.request.launch = LaunchOptions() }
                 options.request.launch?.arguments.append(try value())
@@ -150,11 +172,14 @@ enum ActivityCommand {
             case "--relaunch" where inline == nil: relaunch = true
             case "--json" where inline == nil: options.json = true
             case "--standalone" where inline == nil: options.standalone = true
+            case "--watch" where inline == nil && (operation == .build || operation == .test): options.watch = true
             case "--help" where inline == nil, "-h": options.help = true
             default:
                 throw UsageError(
                     flag == "--only"
-                        ? "--only applies to lazyxcode test" : "unknown option \(arguments[index - 1])")
+                        ? "--only applies to lazyxcode test"
+                        : flag == "--watch" && inline == nil
+                            ? "--watch applies to lazyxcode build and test" : "unknown option \(arguments[index - 1])")
             }
         }
         if relaunch {
@@ -163,6 +188,7 @@ enum ActivityCommand {
             }
             options.request.repetition?.relaunch = true
         }
+        if options.watch && options.json { throw UsageError("--watch can't be combined with --json") }
         return options
     }
 
@@ -179,7 +205,7 @@ enum ActivityCommand {
     }
 
     enum Progress: Equatable, Sendable {
-        /// The scheme and destination are chosen and the activity has started.
+        /// The scheme, destination, and configuration are chosen and the activity has started.
         case started(scheme: String, destination: Destination)
         /// A run's app has started.
         case launched
@@ -191,7 +217,7 @@ enum ActivityCommand {
         let json: Bool
         let output: Output
 
-        func started(scheme: String, destination: Destination) {
+        func started(scheme: String, configuration: String?, destination: Destination) {
             output.progress(.started(scheme: scheme, destination: destination))
             guard !json else { return }
             let verb =
@@ -201,7 +227,7 @@ enum ActivityCommand {
                 case .analyze: "Analyzing"
                 default: "Building"
                 }
-            output.standard("\(verb) \(scheme) on \(destination.label)...")
+            output.standard("\(verb) \(scheme) on \(destination.label)\(configuration.map { " in " + $0 } ?? "")...")
         }
         func console(_ data: Data) { output.console(data, json) }
         func launched(steps: [StepTiming], diagnostics: [Diagnostic]) {
@@ -232,7 +258,9 @@ enum ActivityCommand {
     static func run(
         _ operation: LazyXcodeCore.Operation, _ arguments: [String], directory: URL,
         client: XcodeClient = XcodeClient(),
-        stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot, output: Output = Output()
+        stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot, output: Output = Output(),
+        watchEvents: @escaping @Sendable (URL) -> AsyncStream<[String]> = FileEvents.stream,
+        watchDebounce: Duration = .milliseconds(500)
     ) async -> Int32 {
         let options: Options
         do { options = try parse(operation, arguments) } catch {
@@ -242,6 +270,19 @@ enum ActivityCommand {
         if options.help {
             output.standard(help(operation))
             return 0
+        }
+        if options.watch {
+            // Watching a directory without a project would only repeat this error.
+            guard (try? Container.discover(in: directory).isEmpty) == false else {
+                output.error("lazyxcode \(operation.rawValue): No .xcworkspace or .xcodeproj in the current directory.")
+                return 2
+            }
+            let watcher = ProjectWatcher(
+                root: directory, runner: client.runner, excluding: [stateRoot, cacheRoot], debounce: watchDebounce,
+                events: watchEvents)
+            return await watch(
+                options, directory: directory, watcher: watcher, client: client, stateRoot: stateRoot,
+                cacheRoot: cacheRoot, output: output)
         }
         return await run(
             options, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot, output: output)
@@ -281,7 +322,7 @@ enum ActivityCommand {
             let plan = try await resolver.plan(options.request, container: container)
             let manager = try BuildManager(
                 store: ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot), client: client)
-            reporter.started(scheme: plan.scheme, destination: plan.destination)
+            reporter.started(scheme: plan.scheme, configuration: plan.configuration, destination: plan.destination)
             let report = try await ActivityRunner(manager: manager).perform(
                 plan, requester: options.requester, console: reporter.console, includeProduct: json,
                 onLaunch: { reporter.launched(steps: $0.stepTimings(), diagnostics: $0.diagnostics) })
@@ -289,6 +330,55 @@ enum ActivityCommand {
         } catch {
             return reporter.failed(ActivityFailure(error))
         }
+    }
+
+    /// Runs the activity now and again after each change that `watcher` reports, cancelling one still running.
+    /// Returns 130 once cancelled, as by Ctrl-C.
+    @MainActor
+    static func watch(
+        _ options: Options, directory: URL, watcher: ProjectWatcher, client: XcodeClient, stateRoot: URL,
+        cacheRoot: URL, output: Output
+    ) async -> Int32 {
+        var once = options
+        once.watch = false
+        let operation = options.request.operation.rawValue
+        let running = RunningFlag()
+        func start() -> Task<Int32, Never> {
+            running.value = true
+            return Task {
+                // The directory as given, not resolved, so it finds the same open lazyxcode as a plain command.
+                let status = await run(
+                    once, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot,
+                    output: output)
+                if !Task.isCancelled {
+                    running.value = false
+                    output.standard("\nWatching for changes. Press Ctrl-C to stop.")
+                }
+                return status
+            }
+        }
+        output.standard("Watching \(watcher.root) for changes. Press Ctrl-C to stop.")
+        let changes = watcher.changes()
+        var current = start()
+        for await paths in changes {
+            let what = paths.count == 1 ? paths[0] : "\(paths.count) files"
+            output.standard("\n\(what) changed. \(running.value ? "Restarting" : "Starting") the \(operation)...")
+            current.cancel()
+            _ = await current.value
+            guard !Task.isCancelled else { break }
+            current = start()
+        }
+        guard Task.isCancelled else {
+            output.error("lazyxcode \(operation): could not watch \(watcher.root) for changes")
+            return await current.value
+        }
+        current.cancel()
+        _ = await current.value
+        return 130
+    }
+
+    @MainActor private final class RunningFlag {
+        var value = false
     }
 
     /// Runs the request in the lazyxcode at the other end of `connection` and prints what it streams back.
@@ -307,7 +397,8 @@ enum ActivityCommand {
                 switch message.type {
                 case .started:
                     if let scheme = message.scheme, let destination = message.destination {
-                        reporter.started(scheme: scheme, destination: destination)
+                        reporter.started(
+                            scheme: scheme, configuration: message.configuration, destination: destination)
                     }
                 case .console: if let data = message.data { reporter.console(data) }
                 case .launched:

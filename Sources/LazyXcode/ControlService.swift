@@ -82,7 +82,10 @@ final class ControlService {
                 plan, requester: requester, console: { connection.send(.console($0)) },
                 includeProduct: message.includeProduct ?? false,
                 onStart: { id in
-                    connection.send(.started(activityID: id, scheme: plan.scheme, destination: plan.destination))
+                    connection.send(
+                        .started(
+                            activityID: id, scheme: plan.scheme, configuration: plan.configuration,
+                            destination: plan.destination))
                     model.status = "\(requester) started \(plan.operation.rawValue) of \(plan.scheme)"
                 },
                 onLaunch: { connection.send(.launched($0)) })
