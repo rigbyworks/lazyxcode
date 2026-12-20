@@ -1,10 +1,10 @@
 import Foundation
-import LazyXcodeCore
 import SwiftTUI
 import SwiftTUICLI
 import Testing
 
 @testable import LazyXcode
+@testable import LazyXcodeCore
 
 @MainActor private func sampleModel() -> WorkspaceModel {
     let model = WorkspaceModel(containers: [
@@ -558,12 +558,27 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     try data.write(to: scheme)
     #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
 
+    model.openURLMenu(model.destinations[0])
+    enter()
+    type("example://here")
+    #expect(model.textPrompt?.text == "example://here")
+    #expect(model.launchForm == nil)
+    _ = view.handle(KeyPress(.escape))
+
     model.cloudMode = true
+    model.cloudPage.items = [CloudResource(.object(["id": .string("run")]))]
+    let artifact = CloudResource(
+        .object(["id": .string("file"), "attributes": .object(["fileName": .string("App.zip")])]))
+    model.cloudDetails["run"] = CloudDetails(text: "", artifacts: [artifact])
     type("e")
     #expect(model.launchForm == nil)
     type("a")
-    #expect(model.status == "Wait for build details to load")
+    #expect(model.menu?.title == "Download artifact")
+    #expect(model.menu?.items.first?.id == "file")
+    _ = view.handle(KeyPress(.escape))
     model.cloudMode = false
     type("a")
+    #expect(model.menu?.items.first?.title == "Relaunch without building")
     #expect(model.launchForm == nil)
+    model.closeMenu()
 }

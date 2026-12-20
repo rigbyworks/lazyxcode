@@ -93,7 +93,7 @@ public struct LaunchSettings: Sendable {
     public var hasOverrides: Bool { rows != defaults }
     public mutating func reset() {
         rows = defaults
-        absent = Overrides()
+        resetting = true
     }
 
     /// Save only the fields the user changed. Toggling a variable must not pin its value.
@@ -108,22 +108,23 @@ public struct LaunchSettings: Sendable {
         var added: [Row] = []
     }
     fileprivate var saved = Overrides()
-    // A different revision may omit scheme rows. Keep their overrides until an explicit reset.
-    private var absent = Overrides()
+    fileprivate var resetting = false
     fileprivate var overrides: Overrides {
-        var result = absent
+        // A different revision can omit rows or temporarily match an edited field.
+        // Only recompute fields that differ from the saved value, unless explicitly reset.
+        var result = resetting ? Overrides() : saved
         for original in defaults {
             guard let source = original.source else { continue }
             guard let row = rows.first(where: { $0.source == source }) else {
+                result.edits[source] = nil
                 result.removed.insert(source)
                 continue
             }
-            if row != original {
-                result.edits[source] = .init(
-                    key: row.key == original.key ? nil : row.key,
-                    value: row.value == original.value ? nil : row.value,
-                    enabled: row.enabled == original.enabled ? nil : row.enabled)
-            }
+            var edit = result.edits[source] ?? .init()
+            if row.key != edit.key { edit.key = row.key == original.key ? nil : row.key }
+            if row.value != edit.value { edit.value = row.value == original.value ? nil : row.value }
+            if row.enabled != edit.enabled { edit.enabled = row.enabled == original.enabled ? nil : row.enabled }
+            result.edits[source] = edit == .init() ? nil : edit
         }
         result.added = rows.filter { $0.source == nil }
         return result
@@ -131,9 +132,6 @@ public struct LaunchSettings: Sendable {
 
     fileprivate mutating func apply(_ overrides: Overrides) {
         saved = overrides
-        let sources = Set(defaults.compactMap(\.source))
-        absent.edits = overrides.edits.filter { !sources.contains($0.key) }
-        absent.removed = overrides.removed.subtracting(sources)
         rows =
             defaults.compactMap { row in
                 guard let source = row.source, !overrides.removed.contains(source) else { return nil }
@@ -181,6 +179,7 @@ extension ProjectStore {
                 try FileManager.default.removeItem(at: url)
             }
             settings.saved = overrides
+            settings.resetting = false
         }
     }
 }

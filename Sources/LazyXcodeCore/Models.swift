@@ -113,6 +113,8 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var requester: String? = nil
     /// Why and where a run's app crashed.
     public var crash: CrashSummary? = nil
+    /// Set on a run that launched an app an earlier activity built, without building it again.
+    public var reuse: Reuse? = nil
     public init(
         id: String = UUID().uuidString, container: Container, scheme: String,
         destination: Destination, operation: Operation, derivedData: String, logPath: String
@@ -154,6 +156,24 @@ public struct TestCase: Identifiable, Hashable, Sendable {
     public var failed: Bool { Self.isFailure(result) }
     private static func isFailure(_ result: String) -> Bool {
         result.localizedCaseInsensitiveContains("fail") && !result.localizedCaseInsensitiveContains("expected")
+    }
+}
+
+/// How a run used an app that an earlier activity built.
+public enum Reuse: String, Codable, Sendable {
+    /// Launched the installed app again.
+    case relaunch
+    /// Uninstalled the app, then installed and launched it.
+    case reinstall
+}
+
+/// An app an earlier activity built, and the DerivedData slot it was built in.
+public struct BuiltApp: Sendable {
+    public var product: Product
+    public var derivedData: String
+    public init(product: Product, derivedData: String) {
+        self.product = product
+        self.derivedData = derivedData
     }
 }
 

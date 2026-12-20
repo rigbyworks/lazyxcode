@@ -31,6 +31,9 @@ actor FakeXcode: CommandRunning {
     /// The running app's console, for printing more output while it runs.
     var appConsole: (@Sendable (Data) -> Void)?
     /// `log stream` processes running now, and the output of the latest one, for logging more while it runs.
+    /// Keeps `simctl erase` going until released.
+    var eraseHeld = false
+    func holdErase(_ held: Bool) { eraseHeld = held }
     var logStreamsRunning = 0
     var logStream: (@Sendable (Data) -> Void)?
     /// What `log stream` prints when it starts: its banner, a stray stderr line, and two of the app's messages.
@@ -59,6 +62,9 @@ actor FakeXcode: CommandRunning {
         case "xcode-select": return Data((developer + "\n").utf8)
         case "xcrun" where arguments.starts(with: ["simctl", "list"]):
             return Data(#"{"devices":{"iOS":[{"udid":"SIM-1","isAvailable":true,"state":"Shutdown"}]}}"#.utf8)
+        case "xcrun" where arguments.starts(with: ["simctl", "erase"]):
+            while eraseHeld { try await Task.sleep(for: .milliseconds(10)) }
+            return Data()
         case "xcrun" where arguments.starts(with: ["simctl", "launch"]):
             launched = true
             appConsole = output

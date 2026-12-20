@@ -91,10 +91,10 @@ private func saveSchemes(_ names: [String], in bundle: URL) throws {
     let project = URL(fileURLWithPath: fixture.container.path)
     let directory = project.appendingPathComponent("xcuserdata/\(NSUserName()).xcuserdatad/xcschemes")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    func update(_ value: String) throws {
+    func update(_ value: String, enabled: String = "NO") throws {
         let xml = """
             <Scheme><LaunchAction><EnvironmentVariables>
-              <EnvironmentVariable key="MODE" value="\(value)" isEnabled="NO"/>
+              <EnvironmentVariable key="MODE" value="\(value)" isEnabled="\(enabled)"/>
             </EnvironmentVariables></LaunchAction></Scheme>
             """
         try Data(xml.utf8).write(to: directory.appendingPathComponent("Private.xcscheme"))
@@ -108,6 +108,11 @@ private func saveSchemes(_ names: [String], in bundle: URL) throws {
     settings.rows[0].enabled.toggle()
     try fixture.store.saveLaunchSettings(&settings, for: "Private")
     #expect(throws: AppError.self) { try fixture.store.saveLaunchSettings(&stale, for: "Private") }
+    // Another revision already enables MODE. Adding an argument there must preserve the toggle.
+    try update("temporary", enabled: "YES")
+    var other = try fixture.store.launchSettings(for: "Private", client: client)
+    other.rows.append(.init(value: "-debug"))
+    try fixture.store.saveLaunchSettings(&other, for: "Private")
     try update("new")
     let updated = try fixture.store.launchSettings(for: "Private", client: client)
     #expect(updated.options.environment == ["MODE": "new"])

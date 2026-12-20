@@ -56,7 +56,9 @@ public struct EditorBuildSettings: Equatable, Sendable {
             ?? records.first { $0.simulator.id == destinationID }?.simulator
         settings.destination = destination?.label ?? destinationID
         let builds = records.filter { record in
-            guard record.scheme == scheme, record.phase.built(record.operation), let destinationID else { return false }
+            // A run that reused an earlier build didn't compile anything.
+            guard record.scheme == scheme, record.reuse == nil, record.phase.built(record.operation), let destinationID
+            else { return false }
             let sameDestination =
                 destination.map { $0.platform == record.simulator.platform } ?? (record.simulator.id == destinationID)
             return sameDestination && FileManager.default.fileExists(atPath: record.logPath)
