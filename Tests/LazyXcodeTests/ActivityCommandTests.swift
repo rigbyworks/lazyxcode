@@ -460,6 +460,161 @@ let testTargetCompileError = """
     #expect(await command.value.status == 130)
 }
 
+@Test func watchOptionsParse() throws {
+    #expect(try ActivityCommand.parse(.build, ["--watch"]).watch)
+    #expect(try ActivityCommand.parse(.test, ["--only", "AppTests", "--watch"]).watch)
+    #expect(!(try ActivityCommand.parse(.test, []).watch))
+    #expect(throws: ActivityCommand.UsageError("--watch applies to lazyxcode build and test")) {
+        try ActivityCommand.parse(.run, ["--watch"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--watch can't be combined with --json")) {
+        try ActivityCommand.parse(.test, ["--watch", "--json"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--watch applies to lazyxcode build and test")) {
+        try ActivityCommand.parse(.analyze, ["--watch"])
+    }
+    #expect(!(try ActivityCommand.parse(.analyze, ["--json"]).watch))
+    #expect(ActivityCommand.help(.build).contains("--watch"))
+    #expect(ActivityCommand.help(.test).contains("--watch"))
+    #expect(!ActivityCommand.help(.run).contains("--watch"))
+    #expect(!ActivityCommand.help(.analyze).contains("--watch"))
+}
+
+/// Waits on the main actor, where the watch loop and the activity it starts run too. Counting polls rather than wall
+/// time keeps a main actor that other tests keep busy from running out the wait before that work gets its turn.
+@MainActor func pollUntil(_ condition: () throws -> Bool, polls: Int = 3000) async throws {
+    var remaining = polls
+    while try !condition() && remaining > 0 {
+        remaining -= 1
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try condition())
+}
+
+@Test @MainActor func buildWatchBuildsAgainAfterEachChangeUntilInterrupted() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    // Discovered as lazyxcode does, so the path resolves /var to /private/var as FSEvents reports it.
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .build, ["--watch"], directory: fixture.project, client: XcodeClient(runner: xcode),
+            stateRoot: fixture.state, cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    func waitUntil(_ condition: () throws -> Bool) async throws { try await pollUntil(condition) }
+    // Builds once at the start.
+    try await waitUntil {
+        standard.withLock {
+            $0.contains("Build succeeded") && $0.hasSuffix("Watching for changes. Press Ctrl-C to stop.\n")
+        }
+    }
+    #expect(standard.withLock { $0.hasPrefix("Watching \(project.path) for changes. Press Ctrl-C to stop.\n") })
+    #expect(try fixture.history().map(\.phase) == [.succeeded])
+
+    // Ignored changes start nothing. A change in the project starts a build.
+    await xcode.blockBuilds()
+    changes.yield([project.appendingPathComponent(".build/debug/App.o").path])
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await waitUntil { try fixture.history().first?.phase == .building }
+    #expect(standard.withLock { $0.contains("\nSources/App.swift changed. Starting the build...\n") })
+    #expect(try fixture.history().count == 2)
+
+    // A change during a build cancels it and builds again.
+    changes.yield([project.appendingPathComponent("Sources/Model.swift").path])
+    try await waitUntil { try fixture.history().count == 3 && fixture.history().first?.phase == .building }
+    #expect(standard.withLock { $0.contains("\nSources/Model.swift changed. Restarting the build...\n") })
+    #expect(try fixture.history().map(\.phase) == [.building, .cancelled, .succeeded])
+
+    // Ctrl-C stops the build and the watch.
+    command.cancel()
+    #expect(await command.value == 130)
+    #expect(try fixture.history().map(\.phase) == [.cancelled, .cancelled, .succeeded])
+}
+
+@Test @MainActor func buildWatchKeepsTheConfigurationFlagForEveryBuild() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Debug")
+    let preferences = try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json"))
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .build, ["--watch", "--configuration", "release"], directory: fixture.project,
+            client: XcodeClient(runner: xcode), stateRoot: fixture.state, cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    try await pollUntil { standard.withLock { $0.contains("Build succeeded") } }
+    #expect(standard.withLock { $0.contains("Building App on iPhone 16 (18.4) in Release...") })
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await pollUntil { try fixture.history().count == 2 && fixture.history().first?.phase == .succeeded }
+    // Every build the watch starts uses the flag's configuration, as matched against the project.
+    #expect(try fixture.history().map(\.configuration) == ["Release", "Release"])
+    let builds = await xcode.calls.filter { $0.last == "build" }
+    #expect(
+        builds.map { Array($0.drop { $0 != "-configuration" }.prefix(2)) } == [
+            ["-configuration", "Release"], ["-configuration", "Release"],
+        ])
+    command.cancel()
+    #expect(await command.value == 130)
+    // The flag doesn't change the saved choice.
+    #expect(try Data(contentsOf: fixture.state.appendingPathComponent("preferences.json")) == preferences)
+}
+
+@Test @MainActor func testWatchRepeatsTheSameTestsAndRepetitionOnEveryRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .test, ["--watch", "--only", "AppTests/LoginTests", "--repeat", "3", "--relaunch"],
+            directory: fixture.project, client: XcodeClient(runner: xcode), stateRoot: fixture.state,
+            cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    func waitUntil(_ condition: () throws -> Bool) async throws { try await pollUntil(condition) }
+    func waiting() -> Int { standard.withLock { $0.components(separatedBy: "Watching for changes.").count - 1 } }
+    try await waitUntil { waiting() == 1 }
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await waitUntil { waiting() == 2 }
+    command.cancel()
+    #expect(await command.value == 130)
+    let tests = await xcode.calls.filter { $0.first == "xcodebuild" && $0.last == "test" }
+    #expect(tests.count == 2)
+    for arguments in tests {
+        #expect(arguments.contains("-only-testing:AppTests/LoginTests"))
+        #expect(arguments.joined(separator: " ").contains("-test-iterations 3"))
+        #expect(arguments.contains("-test-repetition-relaunch-enabled"))
+    }
+    let history = try fixture.history()
+    #expect(history.count == 2)
+    #expect(history.allSatisfy { $0.repetition == TestRepetition(.fixed(3), relaunch: true) })
+    #expect(history.allSatisfy { $0.testTargets == ["AppTests/LoginTests"] })
+}
+
 @Test @MainActor func cachedSimulatorThatWasDeletedIsAUsageError() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

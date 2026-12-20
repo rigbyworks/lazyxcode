@@ -172,6 +172,18 @@ final class WorkspaceModel {
         return NSPasteboard.general.setString(text, forType: .string)
     }
     @ObservationIgnored var editing = false
+    /// Starts the watch mode's action after files in the project change.
+    @ObservationIgnored var watchTask: Task<Void, Never>?
+    /// The activity that watch mode started last, which the next change cancels if it still runs.
+    @ObservationIgnored var watchRecordID: String?
+    /// Cancels the watched activity, waits for it to end, then starts the next one. Changes during it join it.
+    @ObservationIgnored var watchRestart: Task<Void, Never>?
+    @ObservationIgnored var watchRestartID = UUID()
+    /// The changes the next watched activity is for.
+    @ObservationIgnored var watchChanges: [String] = []
+    /// The project's file changes in batches. Tests replace FSEvents.
+    @ObservationIgnored var fileEvents: @Sendable (URL) -> AsyncStream<[String]> = FileEvents.stream
+    @ObservationIgnored var watchDebounce: Duration = .milliseconds(500)
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
@@ -369,7 +381,9 @@ final class WorkspaceModel {
             }
             reload(useCache: true)
             if measureCache { refreshCacheSize() }
+            startWatching()
         } catch {
+            stopWatching()
             manager = nil
             openMarker = nil
             status = error.localizedDescription
@@ -575,32 +589,37 @@ final class WorkspaceModel {
         preferences.simulators[container.path + "\0" + scheme] = id
         savePreferences()
     }
+    /// - Parameter onStart: Called with the activity's ID once it has started.
+    /// - Returns: The request, which ends once the activity has started or failed to, or nil when nothing starts
+    ///   now, such as while the low disk space warning asks first.
+    @discardableResult
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil, repetition: TestRepetition? = nil
-    ) {
-        guard !shuttingDown, !cloudMode, let manager else { return }
+        original: BuildRecord? = nil, repetition: TestRepetition? = nil,
+        onStart: (@MainActor (String) -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        guard !shuttingDown, !cloudMode, let manager else { return nil }
         if operation.packageTitle != nil {
             guard discovery == nil, destinationRefresh == nil else {
                 status = "Wait for project discovery to finish"
-                return
+                return nil
             }
             // Package actions build nothing, so no configuration applies or is checked.
-            self.start(
+            return self.start(
                 manager, operation, container: container, scheme: scheme, configuration: nil,
                 checkingConfiguration: false, destination: Destination(id: "", name: container.name), targets: [],
-                scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil)
-            return
+                scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil,
+                onStart: onStart)
         }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
-            return
+            return nil
         }
         guard let destination = original?.simulator ?? destination, !(original?.scheme ?? scheme).isEmpty else {
             status = "Choose a scheme and destination first"
-            return
+            return nil
         }
-        guard !isErasing(destination) else { return }
+        guard !isErasing(destination) else { return nil }
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
         // A rerun keeps the configuration it ran in.
@@ -624,35 +643,37 @@ final class WorkspaceModel {
                 reservation = sanitizerRevision
             }
         }
-        func start() {
-            guard !shuttingDown, !cloudMode, token == generation else { return }
-            self.start(
+        func start() -> Task<Void, Never>? {
+            guard !shuttingDown, !cloudMode, token == generation else { return nil }
+            return self.start(
                 manager, operation, container: container, scheme: scheme, configuration: configuration,
                 checkingConfiguration: chosen != nil, destination: destination, targets: targets, scope: scope,
-                coverage: coverage, repetition: repetition, sanitizers: flags, reservation: reservation)
+                coverage: coverage, repetition: repetition, sanitizers: flags, reservation: reservation,
+                onStart: onStart)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
         {
             // Clearing other projects finishes after the menu closes, so start what was asked for even if
             // the selection has changed since, and nothing at all if the project has.
-            warnLowSpace(free, onContinue: reserveSanitizers, then: start)
-            return
+            warnLowSpace(free, onContinue: reserveSanitizers) { _ = start() }
+            return nil
         }
         reserveSanitizers()
-        start()
+        return start()
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
         configuration: String?, checkingConfiguration: Bool, destination: Destination, targets: [String],
-        scope: String, coverage: Bool, repetition: TestRepetition?, sanitizers: Sanitizers, reservation: Int?
-    ) {
+        scope: String, coverage: Bool, repetition: TestRepetition?, sanitizers: Sanitizers, reservation: Int?,
+        onStart: (@MainActor (String) -> Void)?
+    ) -> Task<Void, Never> {
         let token = generation
         let requestID = UUID()
         let resolver = ActivityResolver(
             client: client, preferences: preferences, stateRoot: manager.store.buildCache.stateRoot,
             cacheRoot: manager.store.buildCache.root)
-        queuedRequests[requestID] = Task {
+        let request = Task {
             defer { queuedRequests[requestID] = nil }
             do {
                 var configuration = configuration
@@ -661,7 +682,9 @@ final class WorkspaceModel {
                     let found = await Task.detached(priority: .userInitiated) {
                         resolver.configuration(named: name, in: container)
                     }.value
-                    guard !Task.isCancelled, token == generation else { return }
+                    // Cancelled meanwhile, as when watch mode stops: nothing starts, the same as below.
+                    try Task.checkCancellation()
+                    guard token == generation else { return }
                     guard let match = found.match else {
                         // Nothing started, so one-shot sanitizers stay chosen, as when a start fails.
                         if reservation == sanitizerRevision { self.sanitizers = sanitizers }
@@ -686,14 +709,19 @@ final class WorkspaceModel {
                 } else {
                     status = "Started \(operation.rawValue)"
                 }
+                onStart?(id)
                 syncTerminalStatus()
             } catch {
-                guard !Task.isCancelled, token == generation else { return }
-                // A rejected request didn't start a run. Preserve any newer choices.
+                guard token == generation else { return }
+                // A rejected or cancelled request didn't start a run, such as a watched start cancelled while it
+                // waited for another activity to stop. Give back one-shot sanitizers, unless chosen again since.
                 if reservation == sanitizerRevision { self.sanitizers = sanitizers }
+                guard !Task.isCancelled else { return }
                 status = error.localizedDescription
             }
         }
+        queuedRequests[requestID] = request
+        return request
     }
     func tick() {
         guard !shuttingDown else { return }
@@ -1224,7 +1252,7 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad,
+                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad, watchTask, watchRestart,
             ].compactMap { $0 }
             + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }

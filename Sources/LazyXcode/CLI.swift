@@ -9,6 +9,7 @@ enum CLI {
         Usage: lazyxcode [--help | --version | --snapshot]
                lazyxcode build | run | test | analyze [--scheme <name>] [--destination <udid|name>]
                     [--configuration <name>] [--json] [--standalone]
+               lazyxcode build | test --watch
                lazyxcode last [--kind build|run|test|analyze] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow [--unified]]
@@ -30,6 +31,7 @@ enum CLI {
                       See lazyxcode build --help.
           run         Build, run, and stream the app's output. See lazyxcode run --help.
           test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
+                      Add --watch to build or test again after each change to the project's files.
           analyze     Run the static analyzer and mark its issues new, unchanged, or resolved since the
                       previous analysis. See lazyxcode analyze --help.
           last        Show the latest build, run, or test result. See lazyxcode last --help.
