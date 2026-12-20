@@ -64,7 +64,8 @@ func wait(for text: String, in captured: Captured) async throws {
     #expect(try HistoryCommand.parse(.logs, ["-n", "3", "-f"]) == HistoryCommand.Options(lines: 3, follow: true))
     #expect(try HistoryCommand.parse(.logs, ["--lines=7", "--follow"]).lines == 7)
     #expect(try HistoryCommand.parse(.logs, ["--help"]).help)
-    #expect(throws: HistoryCommand.UsageError("--kind must be build, run, or test, not discover_tests")) {
+    #expect(try HistoryCommand.parse(.last, ["--kind", "analyze"]).kind == .analyze)
+    #expect(throws: HistoryCommand.UsageError("--kind must be build, run, test, or analyze, not discover_tests")) {
         try HistoryCommand.parse(.last, ["--kind", "discover_tests"])
     }
     #expect(throws: HistoryCommand.UsageError("--limit needs a positive number, not 0")) {

@@ -104,6 +104,8 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     let runner = DebugSimulator(fixture, app: app, pid: process.processIdentifier)
     let sim = Destination(id: "SIM-1", name: "iPhone", platform: "iOS Simulator")
     let model = try debuggerModel(fixture, destination: sim, runner: runner)
+    let flags = Sanitizers(mode: .address, undefinedBehavior: true)
+    model.sanitizers = flags
     var handoffs = 0
     var returns = 0
     let (returned, signal) = AsyncStream<Int>.makeStream()
@@ -126,6 +128,14 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     #expect(await fixture.xcode.calls.contains { $0.first == "xcodebuild" && $0.last == "build" })
     #expect(await runner.attachments == [process.processIdentifier])
     #expect(model.selectedRecord?.phase == .running)
+    #expect(model.selectedRecord?.sanitizers == flags)
+    #expect(try model.manager?.store.load().first?.sanitizers == flags)
+    #expect(model.sanitizers == Sanitizers())
+    #expect(
+        await fixture.xcode.calls.contains {
+            $0.last == "build" && $0.contains("-enableAddressSanitizer")
+                && $0.contains("-enableUndefinedBehaviorSanitizer")
+        })
     #expect(process.isRunning)
     #expect(model.status == "LLDB exited")
     _ = debugMenu(model)

@@ -42,16 +42,18 @@ public final class BuildManager {
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
         targets: [String] = [], scope: String = "All tests", coverage: Bool = true, repetition: TestRepetition? = nil,
-        requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil, debugger: Debugger? = nil,
+        sanitizers: Sanitizers = Sanitizers(), requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil,
+        debugger: Debugger? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        if debugger != nil && !destination.isSimulator && !destination.isMac {
+        // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
+        // Reject unsupported debugger requests before stopping any run we own.
+        guard debugger == nil || destination.isSimulator || destination.isMac else {
             throw AppError(XcodeClient.deviceDebuggingUnavailable)
         }
-        // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
         }) {
@@ -76,6 +78,8 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
+        } else if sanitizers != Sanitizers(), operation != .analyze {
+            record.sanitizers = sanitizers
         }
         let log: ActivityLog
         do {
@@ -90,6 +94,9 @@ public final class BuildManager {
                 } else {
                     record.enumerationPath = directory.appendingPathComponent("tests.json").path
                 }
+            } else if operation == .analyze {
+                let directory = try store.resultDirectory(id: id)
+                record.resultBundlePath = directory.appendingPathComponent("Analysis.xcresult").path
             }
             log = try ActivityLog(url: store.logURL(id: id))
             owned.insert(id)
@@ -128,6 +135,10 @@ public final class BuildManager {
             if record.reuse == nil {
                 setPhase(
                     record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
+                if record.operation == .analyze {
+                    let derivedData = record.derivedDataKey
+                    await Task.detached { XcodeClient.removeAnalyzerResults(in: derivedData) }.value
+                }
                 try await client.build(record, log: log)
             }
             if record.operation == .run {

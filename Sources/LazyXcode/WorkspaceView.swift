@@ -257,6 +257,7 @@ struct WorkspaceView: View {
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
+        case .character("z"): if !model.cloudMode { model.queue(.analyze) }
         case .character("x"): model.cancelSelected()
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
@@ -304,12 +305,15 @@ struct WorkspaceView: View {
           q / Ctrl-C      Quit and cancel active commands
 
         Local
+          :               Screenshot, Record, Clean status bar
+          Esc             Stop and save a recording
           b               Build
           r               Build and run
           :debug          Debug the selected run or run with debugger
           a               Relaunch, reinstall, or uninstall the app, show
                           its data folder, or erase the simulator
-          t               All / unit / UI / individual tests and coverage
+          t               Tests, repetition, coverage, and sanitizers
+          z               Analyze with Xcode's static analyzer
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations
@@ -320,7 +324,7 @@ struct WorkspaceView: View {
           n               New simulator, in Local mode
           p               Pin or unpin the highlighted device
           R               Refresh simulators and devices
-          Enter           Device actions
+          Enter           Device actions, including Screenshot and Record
           Esc             Clear the filter, then close
           d               Close
           Ctrl-U          Clear the new simulator name
@@ -366,9 +370,12 @@ private struct HeaderView: View {
     let model: WorkspaceModel
     let width: Int
     var body: some View {
+        let flags = model.cloudMode ? "" : model.sanitizerLabel
         HStack(spacing: 1) {
             Text(" lazyxcode").bold().foregroundStyle(.info)
-            Text(OutputFormatter.truncate(model.container.name, width: max(1, width - (width >= 80 ? 43 : 30)))).bold()
+            let available = width - (width >= 80 ? 43 : 30) - (flags.isEmpty ? 0 : flags.count + 1)
+            if available > 0 { Text(OutputFormatter.truncate(model.container.name, width: available)).bold() }
+            if !flags.isEmpty { Text(flags).bold().foregroundStyle(.warning) }
             Spacer(minLength: 0)
             if width >= 80 { Text("[d] Devices").foregroundStyle(.info) }
             Text(model.cloudMode ? "Cloud  [m] Local " : "Local  [m] Cloud ").foregroundStyle(.muted)
@@ -414,7 +421,7 @@ private struct StatusView: View {
             )
             .foregroundStyle(.muted)
             Spacer(minLength: 0)
-            Text("[i] Details ").foregroundStyle(.info)
+            Text(model.recording?.phase == .recording ? "REC  [i] " : "[i] Details ").foregroundStyle(.info)
         }.frame(width: width, height: 1, alignment: .leading)
     }
 }
@@ -544,11 +551,12 @@ private struct ActivityPane: View {
             }
         }
         return model.records.map { record in
+            let flags = record.sanitizers.map { $0.label + " " } ?? ""
             let requester = record.requester.map { "[\($0)] " } ?? ""
             let operation =
                 record.repetitionLabel.map { $0 + " · " + requester } ?? (requester + record.operationLabel + " · ")
             return Row(
-                id: record.id, status: record.statusLabel, title: operation + record.scheme,
+                id: record.id, status: record.statusLabel, title: flags + operation + record.scheme,
                 detail: record.simulator.name, duration: record.duration)
         }
     }
@@ -622,7 +630,7 @@ private struct OutputPane: View {
         let position = "\(min(lines.count, offset + 1))-\(min(lines.count, offset + count))/\(lines.count)"
         let state =
             model.detailText != nil
-            ? "Esc back"
+            ? (model.recording?.message == model.detailText ? "Capture" : "Esc back")
             : empty
                 ? "Ready"
                 : model.pageEnd != nil && !model.cloudMode
@@ -658,14 +666,20 @@ func outputStyle(_ line: String) -> SemanticShapeStyle {
     if line.contains("error:") || line.contains("✗") || line.contains("FAILED") || line.hasPrefix("[FAIL]") {
         return .danger
     }
+    if line.contains("AddressSanitizer:") || line.contains("UndefinedBehaviorSanitizer:") { return .danger }
+    if line.contains("ThreadSanitizer:") { return .warning }
     if line == "CRASH" || line.hasPrefix("[CRASH]") || line.hasPrefix("[lazyxcode] App crashed:") {
         return .danger
     }
     // The crashed app's own stack frames.
     if line.hasPrefix("▸ ") || line.hasPrefix("  ▸ ") { return .warning }
+    // Analyzer issues that the previous analysis of the scheme didn't find, and ones it found that are gone.
+    if line.hasPrefix("  new ") { return .warning }
+    if line.hasPrefix("  resolved ") { return .muted }
     if line.contains("warning:") { return .warning }
     if line.contains("✓") || line.contains("SUCCEEDED") { return .success }
     if line.hasPrefix("BUILD ") || line.hasPrefix("DIAGNOSTICS") || line.hasPrefix("TEST SUITES")
+        || line.hasPrefix("ANALYZER ISSUES")
         || line == "APP CONSOLE" || line == "DEPLOYMENT" || line.contains("●")
     {
         return .info
@@ -834,6 +848,7 @@ extension WorkspaceModel {
                 }
             ]
             items += targetSimulatorItems()
+            items += captureActions()
             items += [
                 MenuItem("Build") {
                     self.closeMenu()
@@ -853,6 +868,10 @@ extension WorkspaceModel {
                 },
                 MenuItem("Relaunch, reinstall, or uninstall the app without building") { self.openAppActions() },
                 MenuItem("Run tests...") { self.testMenu() },
+                MenuItem("Analyze") {
+                    self.closeMenu()
+                    self.queue(.analyze)
+                },
                 MenuItem("Inspect test activity") {
                     if let record = self.selectedRecord { self.openTestActivity(record) }
                 },
@@ -880,6 +899,7 @@ extension WorkspaceModel {
                 MenuItem("Choose target") { self.openBuildSetting(1) },
                 MenuItem("Choose project or workspace") { self.openContainers() },
             ]
+            items += sanitizerItems(refresh: actionMenu)
         }
         showMenu("Actions", items)
     }

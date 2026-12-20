@@ -11,12 +11,23 @@ public protocol CommandRunning: Sendable {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data
+    /// Wait for `readyMessage` on stderr when provided. Interrupt on stop and wait for the file to finalize.
+    func record(
+        _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
+        started: @escaping @Sendable () async -> Void) async throws
 }
 
 extension CommandRunning {
     public func debug(pid: pid_t) async throws { throw AppError("Interactive debugging unavailable") }
     public func launchSuspended(_ executable: String, output: URL) throws -> pid_t {
         throw AppError("Suspended launch unavailable")
+    }
+
+    public func record(
+        _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
+        started: @escaping @Sendable () async -> Void
+    ) async throws {
+        throw AppError("This runner does not support recording.")
     }
 
     @discardableResult
@@ -49,6 +60,12 @@ private final class ProcessHandle: Sendable {
         state.withLock { state in
             state.process = nil
             state.processGroup = nil
+        }
+    }
+
+    func interrupt() {
+        state.withLock { state in
+            if !state.cancelled { signal(state, SIGINT) }
         }
     }
 
@@ -97,6 +114,27 @@ public struct CommandRunner: CommandRunning {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data {
+        try await run(executable, arguments, output: output, recording: nil)
+    }
+
+    public func record(
+        _ executable: String, _ arguments: [String], readyMessage: String?, until stop: AsyncStream<Void>,
+        started: @escaping @Sendable () async -> Void
+    ) async throws {
+        let recording = Recording(readyMessage: readyMessage.map { Data($0.utf8) }, stop: stop, started: started)
+        _ = try await run(executable, arguments, output: nil, recording: recording)
+    }
+
+    private struct Recording: Sendable {
+        let readyMessage: Data?
+        let stop: AsyncStream<Void>
+        let started: @Sendable () async -> Void
+    }
+
+    private func run(
+        _ executable: String, _ arguments: [String],
+        output: (@Sendable (Data) -> Void)?, recording: Recording?
+    ) async throws -> Data {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -117,10 +155,33 @@ public struct CommandRunner: CommandRunning {
                     let errorDrain = DispatchGroup()
                     do {
                         try handle.launch(process)
+                        let ready = recording?.readyMessage.map { _ in AsyncStream<Void>.makeStream() }
+                        let watcher = recording.map { recording in
+                            Task {
+                                if let ready {
+                                    var signals = ready.stream.makeAsyncIterator()
+                                    guard await signals.next() != nil else { return }
+                                } else {
+                                    // Give recorders without a readiness message time to install SIGINT handling.
+                                    try await Task.sleep(for: .milliseconds(500))
+                                }
+                                try Task.checkCancellation()
+                                await recording.started()
+                                for await _ in recording.stop {
+                                    handle.interrupt()
+                                    try await Task.sleep(for: .seconds(15))
+                                    handle.cancel()
+                                    break
+                                }
+                            }
+                        }
+                        defer { watcher?.cancel() }
                         if let errorPipe {
                             errorDrain.enter()
                             DispatchQueue.global().async {
+                                var waitingFor = recording?.readyMessage
                                 defer {
+                                    ready?.continuation.finish()
                                     errorDrain.leave()
                                     try? errorPipe.fileHandleForReading.close()
                                 }
@@ -132,6 +193,11 @@ public struct CommandRunner: CommandRunning {
                                             state.first.append(chunk.prefix(4096 - state.first.count))
                                         }
                                         state.tail.append(chunk)
+                                        // The message can straddle reads. Check before trimming a large chunk.
+                                        if let marker = waitingFor, state.tail.range(of: marker) != nil {
+                                            waitingFor = nil
+                                            ready?.continuation.yield()
+                                        }
                                         if state.tail.count > 8192 { state.tail = state.tail.suffix(8192) }
                                     }
                                 }

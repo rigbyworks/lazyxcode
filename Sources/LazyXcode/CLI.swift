@@ -7,10 +7,12 @@ enum CLI {
     static var version: String { BuildVersion.value }
     static let help = """
         Usage: lazyxcode [--help | --version | --snapshot]
-               lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json] [--standalone]
-               lazyxcode last [--kind build|run|test] [--id <id>] [--json]
+               lazyxcode build | run | test | analyze [--scheme <name>] [--destination <udid|name>] [--json]
+                    [--standalone]
+               lazyxcode last [--kind build|run|test|analyze] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow [--unified]]
+               lazyxcode screenshot [--clean]
                lazyxcode schemes [--json]
                lazyxcode destinations [--scheme <name>] [--json]
                lazyxcode settings [--target <name>] [--filter <text>] [--json]
@@ -27,10 +29,13 @@ enum CLI {
           build       Build without the TUI, using the saved scheme and destination. See lazyxcode build --help.
           run         Build, run, and stream the app's output. See lazyxcode run --help.
           test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
+          analyze     Run the static analyzer and mark its issues new, unchanged, or resolved since the
+                      previous analysis. See lazyxcode analyze --help.
           last        Show the latest build, run, or test result. See lazyxcode last --help.
           activities  List recent builds, runs, and tests with their IDs.
           logs        Print or follow the app's console output, or with --follow --unified its
                       os_log and Logger messages. See lazyxcode logs --help.
+          screenshot  Save a PNG of the saved simulator or device and print the path.
           schemes     List the project's schemes.
           destinations
                       List the destinations Xcode offers for a scheme, with their UDIDs.
@@ -40,10 +45,11 @@ enum CLI {
           lsp setup   Give sourcekit-lsp in your editor the selected scheme's compiler arguments. See lazyxcode lsp --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
 
-        When lazyxcode is open in this directory, build, run, and test run in it and show live in its
+        When lazyxcode is open in this directory, build, run, test, and analyze run in it and show live in its
         Activity pane. Add --standalone to run them on their own.
 
-        Keys: b build, r run, t tests, s build settings, u unified log, m cloud, : actions, ? help, q quit.
+        Keys: b build, r run, t tests, z analyze, s build settings, u unified log, m cloud, : actions, ? help,
+        q quit.
         """
 }
 
@@ -58,6 +64,16 @@ enum EntryPoint {
         if arguments == ["--version"] {
             print("lazyxcode \(CLI.version)")
             return
+        }
+        if arguments.first == "screenshot" {
+            let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let command = Task {
+                await ScreenshotCommand.run(Array(arguments.dropFirst()), directory: directory)
+            }
+            let signals = ActivityCommand.cancelOnSignals(command)
+            let status = await command.value
+            for source in signals { source.cancel() }
+            exit(status)
         }
         if arguments.first == "cache" {
             let status = CacheCommand.run(

@@ -67,9 +67,9 @@ extension WorkspaceModel {
     var projectDirectory: URL { URL(fileURLWithPath: container.path).deletingLastPathComponent() }
 
     /// The file locations in the displayed output, by source line index. A row of the concise summary names only
-    /// the file, so it maps back to its diagnostic: the first row with a given text to the first such diagnostic, the
-    /// second to the second, and so on. Any other line with an absolute path and a line number, as in raw output,
-    /// test details, and the app console, links to that file.
+    /// the file, so it maps back to its diagnostic or analyzer issue: the first row with a given text to the first such
+    /// diagnostic, the second to the second, and so on. Any other line with an absolute path and a line number, as in
+    /// raw output, test details, and the app console, links to that file.
     func outputLocations(in lines: [OutputLine]) -> [Int: CodeLocation] {
         // The unified log holds the app's own messages, not build output.
         guard !showingUnifiedLog else { return [:] }
@@ -93,6 +93,11 @@ extension WorkspaceModel {
         let text = displayedText
         if let cache = outputLocationCache, cache.text == text { return cache.locations }
         var remaining = diagnosticLinks?.links ?? [:]
+        // An issue that the analysis no longer finds may point at a line that has changed since.
+        for issue in displayedAnalysis?.issues ?? [] {
+            guard let location = issue.location else { continue }
+            remaining[AnalyzerResults.row(issue), default: []].append(location)
+        }
         var locations: [Int: CodeLocation] = [:]
         for row in lines where locations[row.line] == nil {
             if let queue = remaining[row.source], let first = queue.first {

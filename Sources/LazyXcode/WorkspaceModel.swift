@@ -46,8 +46,16 @@ final class WorkspaceModel {
     var preferences: Preferences
     /// Where `savePreferences` writes. Tests point it at a temporary folder.
     @ObservationIgnored var preferencesRoot = Store.stateRoot
+    var sanitizers = Sanitizers() { didSet { sanitizerRevision += 1 } }
+    var pinSanitizers = false { didSet { sanitizerRevision += 1 } }
+    @ObservationIgnored private var sanitizerRevision = 0
     var status = "Loading schemes and destinations..."
     var pane = 0
+    var cleanStatusBar = false
+    var recording: Recording?
+    var capturing: (device: Destination, task: Task<Void, Never>)?
+    var captureTask: Task<Void, Never>? { capturing?.task }
+    @ObservationIgnored var captureDirectory = ScreenCapture.directory()
     var showingDevices = false
     var deviceQuery = ""
     var filteringDevices = false
@@ -92,6 +100,10 @@ final class WorkspaceModel {
     var cloudRaw = false
     var outputText = ""
     var outputSummary: BuildOutput?
+    /// An analysis's issues compared with the scheme's previous analysis, once loaded. Nil results when neither its
+    /// result bundle nor its log is left.
+    var analysis: (id: String, results: AnalyzerResults?)?
+    @ObservationIgnored var analysisLoad: Task<Void, Never>?
     var detailText: String?
     var detailActions: [MenuItem] = []
     var outputOffset = 0
@@ -517,26 +529,43 @@ final class WorkspaceModel {
         let scheme = original?.scheme ?? scheme
         let coverage = original?.coverage ?? coverage
         let token = generation
+        // A retry repeats the original test configuration, including a run with no flags.
+        // Picking a test from discovery is a fresh run and uses the workspace selection.
+        let isRerun = original?.operation == .test
+        // Sanitizers apply to the app that is built, run, or tested. An analysis leaves the selection for that.
+        let flags =
+            isRerun ? (original?.sanitizers ?? Sanitizers()) : operation == .analyze ? Sanitizers() : sanitizers
+        var reservation: Int?
+        func reserveSanitizers() {
+            // Reserve one-shot flags before asynchronous cleanup. Discovery still needs
+            // them for the individual test the user chooses.
+            if !isRerun, operation != .discoverTests, !pinSanitizers, flags != Sanitizers() {
+                sanitizers = Sanitizers()
+                reservation = sanitizerRevision
+            }
+        }
         func start() {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage, repetition: repetition, debugger: debugger)
+                targets: targets, scope: scope, coverage: coverage, repetition: repetition,
+                sanitizers: flags, reservation: reservation, debugger: debugger)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
         {
             // Clearing other projects finishes after the menu closes, so start what was asked for even if
             // the selection has changed since, and nothing at all if the project has.
-            warnLowSpace(free, then: start)
+            warnLowSpace(free, onContinue: reserveSanitizers, then: start)
             return
         }
+        reserveSanitizers()
         start()
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
         destination: Destination, targets: [String], scope: String, coverage: Bool, repetition: TestRepetition?,
-        debugger: BuildManager.Debugger?
+        sanitizers: Sanitizers, reservation: Int?, debugger: BuildManager.Debugger?
     ) {
         let token = generation
         let requestID = UUID()
@@ -546,7 +575,7 @@ final class WorkspaceModel {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
                     operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition,
-                    debugger: debugger)
+                    sanitizers: sanitizers, debugger: debugger)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
@@ -554,7 +583,12 @@ final class WorkspaceModel {
                 if operation == .discoverTests { discoveryRecordID = id }
                 status = "Started \(operation.rawValue)"
                 syncTerminalStatus()
-            } catch { if !Task.isCancelled && token == generation { status = error.localizedDescription } }
+            } catch {
+                guard !Task.isCancelled, token == generation else { return }
+                // A rejected request didn't start a run. Preserve any newer choices.
+                if reservation == sanitizerRevision { self.sanitizers = sanitizers }
+                status = error.localizedDescription
+            }
         }
     }
     func tick() {
@@ -590,6 +624,9 @@ final class WorkspaceModel {
             if record.phase == .succeeded && selectedRecord?.id == id { openDiscoveredTests(record, prompting: true) }
         }
         guard detailText == nil, pageEnd == nil, let record = selectedRecord else { return }
+        if record.operation == .analyze, record.phase == .succeeded, analysis?.id != record.id, analysisLoad == nil {
+            loadAnalysis(record)
+        }
         if outputRecordID != record.id {
             outputRecordID = record.id
             outputVersion = -1
@@ -617,6 +654,8 @@ final class WorkspaceModel {
         if sourceFiles.values.contains(where: { $0 == nil }) { sourceFiles = sourceFiles.filter { $0.value != nil } }
         historyLoad?.cancel()
         historyLoad = nil
+        analysisLoad?.cancel()
+        analysisLoad = nil
         outputSummary = nil
         detailText = nil
         detailActions = []
@@ -656,6 +695,29 @@ final class WorkspaceModel {
                 findSourceFiles()
             } catch { if !Task.isCancelled { status = "Could not read complete log: \(error.localizedDescription)" } }
         }
+    }
+    /// Reads an analysis's issues off the main actor and compares them with the scheme's previous analysis.
+    func loadAnalysis(_ record: BuildRecord) {
+        guard let store = manager?.store else { return }
+        let history = ActivityHistory(store: store, client: client)
+        let reader = Task.detached { await history.analysis(of: record) }
+        analysisLoad = Task {
+            let results = await withTaskCancellationHandler {
+                await reader.value
+            } onCancel: {
+                reader.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            analysisLoad = nil
+            analysis = (record.id, results)
+        }
+    }
+    /// The selected analysis's issues: compared with the previous analysis once loaded, and until then as its log
+    /// lists them.
+    var displayedAnalysis: AnalyzerResults? {
+        guard let record = selectedRecord, record.operation == .analyze else { return nil }
+        if let analysis, analysis.id == record.id, let results = analysis.results { return results }
+        return AnalyzerResults(issues: outputSummary?.analyzerIssues ?? [])
     }
     func selectRecord(_ id: String) {
         cancelPending()
@@ -775,10 +837,15 @@ final class WorkspaceModel {
                 "Ready when you are\n\n[b] Build  [r] Run  [t] Test\n[1] Choose a scheme and destination\n\n[2] Browse activity history\n[3] Read output and results\n[d] Manage simulators and devices\n\nPress ? for keyboard help."
         }
         if raw { return pageEnd == nil ? OutputFormatter.rawWindow(outputText) : outputText }
-        let header = "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\n\n"
-        var text = header + (outputSummary?.text(now: clock, phase: record.phase) ?? "Loading build summary...")
+        let flags = record.sanitizers.map { " · " + $0.label } ?? ""
+        let header =
+            "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\(flags)\n\n"
+        var text =
+            header
+            + (outputSummary?.text(now: clock, phase: record.phase, analyzer: displayedAnalysis)
+                ?? "Loading build summary...")
         if let error = record.error, !error.isEmpty { text += "\n\n[\(record.statusLabel)] \(error)" }
-        if !record.phase.active && record.resultBundlePath != nil {
+        if !record.phase.active && record.resultBundlePath != nil && record.operation != .analyze {
             text += "\n\n[Enter] Results, rerun failures, coverage"
         }
         if record.operation == .discoverTests && record.phase == .succeeded {
@@ -836,6 +903,10 @@ final class WorkspaceModel {
             let visible = highlightedLocation != nil
             outputHighlight = nil
             if visible { return }
+        }
+        if let recording, detailText == recording.message || detailText == nil {
+            stopRecording()
+            return
         }
         guard detailText != nil else { return }
         pausedOutput = nil
@@ -1015,16 +1086,18 @@ final class WorkspaceModel {
     }
     func shutdown() async {
         shuttingDown = true
+        if recording != nil { stopRecording() } else { captureTask?.cancel() }
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch, configurationsLoad,
+                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad,
             ].compactMap { $0 }
             + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()
         cancelPending()
+        await captureTask?.value
         await finishUnifiedLogs()
         for task in background { await task.value }
         // Stopping simctl partway would leave the simulator half erased.
