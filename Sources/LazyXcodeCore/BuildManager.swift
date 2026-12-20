@@ -70,7 +70,7 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
-        } else if sanitizers != Sanitizers() {
+        } else if sanitizers != Sanitizers(), operation != .analyze {
             record.sanitizers = sanitizers
         }
         let log: ActivityLog

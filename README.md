@@ -74,7 +74,7 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 
 Press `:` and type `sanitizer`, or press `t` to open the test picker. Press Enter to toggle **Address Sanitizer** (ASan), **Thread Sanitizer** (TSan), or **Undefined Behavior Sanitizer** (UBSan). ASan and TSan can't run together, so selecting one turns the other off. You can combine UBSan with either.
 
-Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
+Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Analyze doesn't use them and leaves the selection for the next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
 
 Rerunning failed tests or an individual test from a result bundle uses the original run's sanitizer settings. Your current selection stays available for the next fresh run.
 

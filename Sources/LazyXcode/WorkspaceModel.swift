@@ -524,7 +524,9 @@ final class WorkspaceModel {
         // A retry repeats the original test configuration, including a run with no flags.
         // Picking a test from discovery is a fresh run and uses the workspace selection.
         let isRerun = original?.operation == .test
-        let flags = isRerun ? (original?.sanitizers ?? Sanitizers()) : sanitizers
+        // Sanitizers apply to the app that is built, run, or tested. An analysis leaves the selection for that.
+        let flags =
+            isRerun ? (original?.sanitizers ?? Sanitizers()) : operation == .analyze ? Sanitizers() : sanitizers
         var reservation: Int?
         func reserveSanitizers() {
             // Reserve one-shot flags before asynchronous cleanup. Discovery still needs
