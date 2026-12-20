@@ -94,3 +94,23 @@ struct SimulatorNameView: View {
         }
     }
 }
+
+struct TextPromptView: View {
+    let prompt: TextPrompt
+    let width: Int
+    let height: Int
+
+    var body: some View {
+        Pane(title: prompt.title, focused: true, width: width, height: height) {
+            Text(OutputFormatter.sanitize(prompt.detail)).foregroundStyle(.muted).lineLimit(1)
+            Text(prompt.label + ": " + String(prompt.text.suffix(max(1, width - prompt.label.count - 8))) + "▏")
+                .foregroundStyle(.info).lineLimit(1)
+            if let error = prompt.error {
+                Text(OutputFormatter.sanitize(error).replacingOccurrences(of: "\n", with: " ")).foregroundStyle(.danger)
+                    .lineLimit(1)
+            } else {
+                Text("Enter Send · Esc Cancel · Ctrl-U Clear").foregroundStyle(.muted).lineLimit(1)
+            }
+        }
+    }
+}
