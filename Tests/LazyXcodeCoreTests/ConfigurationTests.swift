@@ -6,8 +6,10 @@ import Testing
 /// Answers `-list` for each project with its configurations, and records every command.
 private actor ConfigurationRunner: CommandRunning {
     var calls: [[String]] = []
-    let lists: [String: [String]]
+    var lists: [String: [String]]
     init(lists: [String: [String]] = [:]) { self.lists = lists }
+    func list(_ project: String, _ names: [String]) { lists[project] = names }
+    var listings: Int { calls.filter { $0.contains("-list") }.count }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         calls.append([executable] + arguments)
         if arguments.contains("-list"), let index = arguments.firstIndex(of: "-project") {
@@ -145,6 +147,80 @@ private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run
     } catch let error as ActivityUsageError {
         #expect(error.message.contains("The configuration saved for App, Beta, is no longer in App.xcodeproj."))
     }
+}
+
+@Test func cachedConfigurationsAreCheckedAgainAfterTheProjectChanges() async throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let bundle = URL(fileURLWithPath: fixture.container.path)
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    let pbxproj = bundle.appendingPathComponent("project.pbxproj")
+    try "// with Beta".write(to: pbxproj, atomically: true, encoding: .utf8)
+    let runner = ConfigurationRunner(lists: ["App.xcodeproj": ["Debug", "Beta", "Release"]])
+    var preferences = Preferences()
+    preferences.schemes[fixture.container.path] = "App"
+    preferences.simulators[fixture.container.path + "\0App"] = "mac"
+    DiscoveryCache(store: fixture.store).saveDestinations(
+        [Destination(id: "mac", name: "My Mac", platform: "macOS")], scheme: "App")
+    func plan(_ request: ActivityRequest) async throws -> ActivityPlan {
+        try await ActivityResolver(
+            client: XcodeClient(runner: runner), preferences: preferences,
+            stateRoot: fixture.root.appendingPathComponent("state"),
+            cacheRoot: fixture.root.appendingPathComponent("cache")
+        ).plan(request, container: fixture.container)
+    }
+    #expect(try await plan(ActivityRequest(operation: .build, configuration: "Beta")).configuration == "Beta")
+    #expect(await runner.listings == 1)
+    // While the project is unchanged, the cached list answers.
+    #expect(try await plan(ActivityRequest(operation: .build, configuration: "Beta")).configuration == "Beta")
+    #expect(await runner.listings == 1)
+
+    // Another branch has no Beta. Neither the flag nor a saved choice may keep using the cached list.
+    try "// without Beta".write(to: pbxproj, atomically: true, encoding: .utf8)
+    await runner.list("App.xcodeproj", ["Debug", "Release"])
+    do {
+        _ = try await plan(ActivityRequest(operation: .build, configuration: "Beta"))
+        Issue.record("A configuration removed from the project was accepted from the cache")
+    } catch let error as ActivityUsageError {
+        #expect(error.message.contains("no build configuration named “Beta”"))
+        #expect(error.configurations == ["Debug", "Release"])
+    }
+    #expect(await runner.listings == 2)
+    try "// with Beta again".write(to: pbxproj, atomically: true, encoding: .utf8)
+    _ = try await plan(ActivityRequest(operation: .build, configuration: "Release"))
+    #expect(await runner.listings == 3)
+    try "// without Beta again".write(to: pbxproj, atomically: true, encoding: .utf8)
+    preferences.configurations[fixture.container.path + "\0App"] = "Beta"
+    do {
+        _ = try await plan(ActivityRequest(operation: .build))
+        Issue.record("A saved configuration removed from the project was accepted from the cache")
+    } catch let error as ActivityUsageError {
+        #expect(error.message.contains("The configuration saved for App, Beta, is no longer in App.xcodeproj."))
+    }
+}
+
+@Test func configurationFingerprintFollowsAWorkspacesProjects() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = root.appendingPathComponent("App.xcworkspace")
+    let project = root.appendingPathComponent("App.xcodeproj")
+    try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    let contents = workspace.appendingPathComponent("contents.xcworkspacedata")
+    try #"<Workspace version="1.0"><FileRef location="group:App.xcodeproj"/></Workspace>"#.write(
+        to: contents, atomically: true, encoding: .utf8)
+    try "A".write(to: project.appendingPathComponent("project.pbxproj"), atomically: true, encoding: .utf8)
+    let client = XcodeClient(runner: ConfigurationRunner())
+    let container = Container(kind: .workspace, name: "App.xcworkspace", path: workspace.path)
+    let first = client.configurationFingerprint(container)
+    #expect(client.configurationFingerprint(container) == first)
+    try "B".write(to: project.appendingPathComponent("project.pbxproj"), atomically: true, encoding: .utf8)
+    let edited = client.configurationFingerprint(container)
+    #expect(edited != first)
+    try
+        #"<Workspace version="1.0"><FileRef location="group:App.xcodeproj"/><FileRef location="group:Pods/Pods.xcodeproj"/></Workspace>"#
+        .write(to: contents, atomically: true, encoding: .utf8)
+    #expect(client.configurationFingerprint(container) != edited)
 }
 
 @Test @MainActor func configurationsShareTheDerivedDataSlotAndAreRecorded() async throws {

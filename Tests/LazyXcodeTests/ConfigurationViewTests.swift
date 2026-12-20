@@ -109,6 +109,39 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     await model.shutdown()
 }
 
+@Test @MainActor func buildChecksTheChosenConfigurationAfterTheProjectChanges() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let container = try fixture.container
+    let pbxproj = fixture.project.appendingPathComponent("App.xcodeproj/project.pbxproj")
+    try "// Debug, Release".write(to: pbxproj, atomically: true, encoding: .utf8)
+    let client = XcodeClient(runner: fixture.xcode)
+    let store = ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    // A list from before the project changed, such as on another branch, that still has Beta.
+    DiscoveryCache(store: store).saveConfigurations(
+        ["Debug", "Beta", "Release"], fingerprint: client.configurationFingerprint(container))
+    try "// Debug, Release on another branch".write(to: pbxproj, atomically: true, encoding: .utf8)
+    var preferences = Preferences()
+    preferences.configurations[container.path + "\0App"] = "Beta"
+    let model = WorkspaceModel(
+        containers: [container], preferences: preferences, client: client, stateRoot: fixture.state)
+    model.manager = try BuildManager(store: store, client: client)
+    model.reload(useCache: true)
+    // The stale list isn't offered.
+    #expect(model.configurations.isEmpty)
+    model.discovery?.cancel()
+    model.discovery = nil
+    model.scheme = "App"
+    model.destinations = [Destination(id: "MAC-1", name: "My Mac", platform: "macOS")]
+    model.destinationID = "MAC-1"
+    _ = WorkspaceView(model: model, live: false).handle(KeyPress(.character("b")))
+    for request in model.queuedRequests.values { await request.value }
+    #expect(model.status == "App.xcodeproj no longer has a Beta configuration. Choose one in Build.")
+    #expect(model.records.isEmpty)
+    #expect(await !fixture.xcode.calls.contains { $0.last == "build" })
+    await model.shutdown()
+}
+
 @Test(arguments: [(80, 24), (120, 30), (60, 15), (44, 10)]) @MainActor
 func buildPaneFitsTheConfigurationRow(width: Int, height: Int) {
     let model = WorkspaceModel(containers: [

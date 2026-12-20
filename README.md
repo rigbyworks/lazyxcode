@@ -136,7 +136,7 @@ lazyxcode test --json                             # one JSON document for tools
 ```
 
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
-- `--configuration <name>` does the same for the build configuration. It must be one of the project's configurations; otherwise the command lists them and exits with status 2. Without a saved configuration, `build` and `run` use the scheme's Run configuration and `test` its Test configuration, as Xcode does.
+- `--configuration <name>` does the same for the build configuration. It must be one of the project's configurations; otherwise the command lists them and exits with status 2. A saved configuration that the project no longer has, as after switching branches, is reported the same way, and lazyxcode won't build with it until you choose again. Without a saved configuration, `build` and `run` use the scheme's Run configuration and `test` its Test configuration, as Xcode does.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
 - `--json` prints the status, configuration, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
 - When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.

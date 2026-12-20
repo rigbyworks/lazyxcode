@@ -229,21 +229,40 @@ public struct ActivityResolver: Sendable {
         guard let wanted = requested?.trimmingCharacters(in: .whitespaces) ?? saved else {
             return client.schemeConfigurations(container, scheme: scheme).configuration(for: operation)
         }
-        func match(_ names: [String]) -> String? {
-            names.first { $0 == wanted } ?? names.first { $0.caseInsensitiveCompare(wanted) == .orderedSame }
-        }
-        // xcodebuild quietly builds the default for a configuration that the project doesn't have, so check the
-        // name, from the TUI's last list when it has it.
-        if let name = match(cache.configurations() ?? []) { return name }
-        let configurations = try await client.configurations(container)
-        cache.saveConfigurations(configurations)
-        if let name = match(configurations) { return name }
+        let (name, configurations) = try await lookUp(configuration: wanted, container: container, cache: cache)
+        if let name { return name }
         throw ActivityUsageError(
             requested != nil
                 ? "\(container.name) has no build configuration named “\(wanted)”."
                 : "The configuration saved for \(scheme), \(wanted), is no longer in \(container.name). Pass "
                     + "--configuration, or choose one in lazyxcode.",
             configurations: configurations)
+    }
+
+    /// The project's configuration named `name`, matched case-insensitively, or nil when the project has none by that
+    /// name, and the project's configurations. xcodebuild quietly builds the default for a configuration that the
+    /// project doesn't have, so check a name before passing it.
+    public func configuration(named name: String, in container: Container) async throws -> (
+        match: String?, configurations: [String]
+    ) {
+        try await lookUp(configuration: name, container: container, cache: cache(container))
+    }
+
+    /// Uses the last list while the project's files are unchanged. Otherwise, or when the list lacks the name, asks
+    /// Xcode, since the project may have gained the configuration since.
+    private func lookUp(configuration name: String, container: Container, cache: DiscoveryCache) async throws -> (
+        match: String?, configurations: [String]
+    ) {
+        func match(_ names: [String]) -> String? {
+            names.first { $0 == name } ?? names.first { $0.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        let fingerprint = client.configurationFingerprint(container)
+        if let cached = cache.configurations(fingerprint: fingerprint), let found = match(cached) {
+            return (found, cached)
+        }
+        let configurations = try await client.configurations(container)
+        cache.saveConfigurations(configurations, fingerprint: fingerprint)
+        return (match(configurations), configurations)
     }
 
     private func destination(

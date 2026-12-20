@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The build configuration each action of a scheme uses when none is chosen, from the scheme's file.
@@ -65,6 +66,21 @@ extension XcodeClient {
             }
         }
         return SchemeConfigurations()
+    }
+
+    /// Identifies the contents of the files that define a project's configurations: each project's project.pbxproj,
+    /// and a workspace's list of projects. It changes when they do, such as after switching branches, so that a list
+    /// of configurations saved with it is used only while it is current.
+    public func configurationFingerprint(_ container: Container) -> String {
+        var hash = SHA256()
+        for bundle in Self.bundles(container) {
+            let file = bundle.appendingPathComponent(
+                bundle.pathExtension == "xcodeproj" ? "project.pbxproj" : "contents.xcworkspacedata")
+            let contents = (try? Data(contentsOf: file)) ?? Data()
+            hash.update(data: Data("\(file.path)\0\(contents.count)\0".utf8))
+            hash.update(data: contents)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// The project's build configurations, or a workspace's projects' configurations, in the order Xcode lists them.

@@ -348,7 +348,9 @@ final class WorkspaceModel {
         let cached = useCache ? cache?.schemes() ?? [] : []
         let initial = useCache && cached.isEmpty ? client.localSchemes(container) : cached
         // The Configuration picker asks Xcode for the current list when it opens.
-        if useCache, configurations.isEmpty { configurations = cache?.configurations() ?? [] }
+        if useCache, configurations.isEmpty {
+            configurations = cache?.configurations(fingerprint: client.configurationFingerprint(container)) ?? []
+        }
         // The scheme's default may have changed, as after editing the scheme in Xcode.
         if !scheme.isEmpty { schemeConfigurations = client.schemeConfigurations(container, scheme: scheme) }
         if !initial.isEmpty {
@@ -501,12 +503,13 @@ final class WorkspaceModel {
         let token = generation
         let container = container
         let cache = discoveryCache
+        let fingerprint = client.configurationFingerprint(container)
         configurationLoad = Task {
             defer { if requestID == configurationLoadID { configurationLoad = nil } }
             do {
                 let found = try await client.configurations(container)
                 guard !Task.isCancelled, token == generation, requestID == configurationLoadID else { return }
-                cache?.saveConfigurations(found)
+                cache?.saveConfigurations(found, fingerprint: fingerprint)
                 configurations = found
                 if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
                     preferences.configurations[configurationKey] = nil
@@ -556,15 +559,17 @@ final class WorkspaceModel {
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
         // A rerun keeps the configuration it ran in.
+        let chosen = original == nil ? self.configuration : nil
         let configuration =
-            original.map(\.configuration) ?? self.configuration ?? schemeConfigurations.configuration(for: operation)
+            original.map(\.configuration) ?? chosen ?? schemeConfigurations.configuration(for: operation)
         let coverage = original?.coverage ?? coverage
         let token = generation
         func start() {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, configuration: configuration,
-                destination: destination, targets: targets, scope: scope, coverage: coverage)
+                checkingConfiguration: chosen != nil, destination: destination, targets: targets, scope: scope,
+                coverage: coverage)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -578,13 +583,28 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        configuration: String?, destination: Destination, targets: [String], scope: String, coverage: Bool
+        configuration: String?, checkingConfiguration: Bool, destination: Destination, targets: [String],
+        scope: String, coverage: Bool
     ) {
         let token = generation
         let requestID = UUID()
+        let resolver = ActivityResolver(
+            client: client, preferences: preferences, stateRoot: manager.store.buildCache.stateRoot,
+            cacheRoot: manager.store.buildCache.root)
         queuedRequests[requestID] = Task {
             defer { queuedRequests[requestID] = nil }
             do {
+                var configuration = configuration
+                // The chosen configuration may be gone from the project, as after switching branches.
+                if checkingConfiguration, let name = configuration {
+                    let found = try await resolver.configuration(named: name, in: container)
+                    guard !Task.isCancelled, token == generation else { return }
+                    guard let match = found.match else {
+                        status = "\(container.name) no longer has a \(name) configuration. Choose one in Build."
+                        return
+                    }
+                    configuration = match
+                }
                 let id = try await manager.start(
                     container: container, scheme: scheme, configuration: configuration, destination: destination,
                     operation: operation, targets: targets, scope: scope, coverage: coverage)

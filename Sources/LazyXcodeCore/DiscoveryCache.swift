@@ -18,9 +18,20 @@ public struct DiscoveryCache: Sendable {
     public func destinations(scheme: String) -> [Destination]? {
         read("destinations-" + Store.shortHash(scheme))
     }
-    public func configurations() -> [String]? { read("configurations") }
-    public func saveConfigurations(_ configurations: [String]) {
-        write(configurations, name: "configurations")
+    private struct Configurations: Codable {
+        var fingerprint: String
+        var names: [String]
+    }
+    /// The project's configurations, while the files that define them are as they were when they were saved.
+    ///
+    /// - Parameter fingerprint: `XcodeClient.configurationFingerprint` of the project now.
+    public func configurations(fingerprint: String) -> [String]? {
+        guard let saved: Configurations = read("configurations"), saved.fingerprint == fingerprint else { return nil }
+        return saved.names
+    }
+    /// - Parameter fingerprint: `XcodeClient.configurationFingerprint` of the project from before Xcode listed them.
+    public func saveConfigurations(_ configurations: [String], fingerprint: String) {
+        write(Configurations(fingerprint: fingerprint, names: configurations), name: "configurations")
     }
     public func saveSchemes(_ schemes: [String]) {
         write(schemes, name: "schemes")
