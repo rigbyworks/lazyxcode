@@ -84,7 +84,7 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
-        } else if sanitizers != Sanitizers(), operation != .archive, operation != .export {
+        } else if sanitizers != Sanitizers(), operation != .analyze, operation != .archive, operation != .export {
             // An archive is for distribution, so it is never sanitized.
             record.sanitizers = sanitizers
         }
@@ -115,6 +115,9 @@ public final class BuildManager {
                 } else {
                     record.enumerationPath = directory.appendingPathComponent("tests.json").path
                 }
+            } else if operation == .analyze {
+                let directory = try store.resultDirectory(id: id)
+                record.resultBundlePath = directory.appendingPathComponent("Analysis.xcresult").path
             }
             log = try ActivityLog(url: store.logURL(id: id))
             owned.insert(id)
@@ -152,6 +155,10 @@ public final class BuildManager {
             if record.reuse == nil {
                 setPhase(
                     record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
+                if record.operation == .analyze {
+                    let derivedData = record.derivedDataKey
+                    await Task.detached { XcodeClient.removeAnalyzerResults(in: derivedData) }.value
+                }
                 if record.operation == .export {
                     let file = try await client.export(record, log: log)
                     if let index = records.firstIndex(where: { $0.id == record.id }) {

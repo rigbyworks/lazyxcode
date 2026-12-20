@@ -345,6 +345,7 @@ extension WorkspaceModel {
             case .discoverTests: message = "Found tests · \(record.scheme)"
             case .archive: message = "Archived \(record.scheme) (\(duration))"
             case .export: message = "Exported \(record.scheme) (\(duration))"
+            case .analyze: message = "Analyzed \(record.scheme) (\(duration))"
             }
             unseenTerminalOutcome = ProgramStatus.Report(state: .done, msg: message)
         case .buildFailed:
@@ -384,7 +385,12 @@ extension WorkspaceModel {
             return "Queued \(record.operationLabel.lowercased()) · \(record.scheme)"
         case .building:
             let verb =
-                record.operation == .archive ? "Archiving" : record.operation == .export ? "Exporting" : "Building"
+                switch record.operation {
+                case .archive: "Archiving"
+                case .export: "Exporting"
+                case .analyze: "Analyzing"
+                default: "Building"
+                }
             return "\(verb) \(record.scheme) · \(record.simulator.name)"
         case .testing:
             return record.operation == .discoverTests

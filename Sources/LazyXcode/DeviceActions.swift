@@ -276,6 +276,7 @@ extension WorkspaceModel {
                 actions.append(MenuItem("Erase content and settings...") { self.requestErase(device) })
             }
             if device.isSimulator && device.state == "Booted" { actions += simulatorActionItems(device) }
+            actions += captureActions(for: device)
         }
         actions.append(
             MenuItem(pinnedDeviceIDs.contains(device.id) ? "Unpin from top" : "Pin to top") {

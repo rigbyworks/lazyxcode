@@ -87,6 +87,8 @@ public enum Operation: String, Codable, Sendable {
     case archive
     /// `xcodebuild -exportArchive` of an archive that lazyxcode made. It never uploads.
     case export
+    /// Xcode's static analyzer, through the scheme's analyze action.
+    case analyze
 }
 
 public struct Sanitizers: Codable, Equatable, Sendable {

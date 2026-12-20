@@ -19,6 +19,7 @@ private struct OpenWindow {
         let container = try fixture.container
         model = WorkspaceModel(
             containers: [container], preferences: try Preferences.load(root: fixture.state), client: client)
+        model.preferencesRoot = fixture.state
         let manager = try BuildManager(
             store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache),
             client: client)
