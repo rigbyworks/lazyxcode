@@ -1,0 +1,161 @@
+import Foundation
+import LazyXcodeCore
+import SwiftTUI
+import SwiftTUICLI
+import Testing
+
+@testable import LazyXcode
+
+@MainActor private func debuggerModel(
+    _ fixture: CommandFixture, destination: Destination, runner: (any CommandRunning)? = nil
+) throws -> WorkspaceModel {
+    let client = XcodeClient(runner: runner ?? fixture.xcode)
+    let container = try fixture.container
+    let model = WorkspaceModel(containers: [container], client: client)
+    let manager = try BuildManager(
+        store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
+    model.manager = manager
+    model.managers[container.path] = manager
+    model.scheme = "App"
+    model.destinations = [destination]
+    model.destinationID = destination.id
+    return model
+}
+
+@MainActor private func debugMenu(_ model: WorkspaceModel) -> WorkspaceView {
+    let view = WorkspaceView(model: model, live: false)
+    for key in ":debug" { _ = view.handle(KeyPress(.character(key))) }
+    return view
+}
+
+@Test @MainActor func debuggerUnavailableOnPhysicalDevices() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let phone = Destination(id: "PHONE", name: "Phone", platform: "iOS", physical: true)
+    let model = try debuggerModel(fixture, destination: phone)
+    let view = debugMenu(model)
+    let output = RenderOnce.render(
+        view.frame(width: 100, height: 24), width: 100, environment: ["NO_COLOR": "1"], isStdoutTTY: false)
+    #expect(output.contains("Run with debugger"))
+    #expect(output.contains("physical devices"))
+    _ = view.handle(KeyPress(.return))
+    #expect(model.status.contains("physical devices"))
+    #expect(model.queuedRequests.isEmpty)
+    #expect(await fixture.xcode.calls.isEmpty)
+    await model.shutdown()
+}
+
+/// A simulator whose installed copy of the app is a stand-in process in the fixture directory.
+private actor DebugSimulator: CommandRunning {
+    let xcode: FakeXcode
+    let app: URL
+    let pid: pid_t
+    var attachments: [pid_t] = []
+
+    init(_ fixture: CommandFixture, app: URL, pid: pid_t) {
+        xcode = fixture.xcode
+        self.app = app
+        self.pid = pid
+    }
+
+    func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        if arguments == ["simctl", "get_app_container", "SIM-1", "com.example.app", "app"] {
+            return Data((app.path + "\n").utf8)
+        }
+        if arguments.starts(with: ["simctl", "launch"]) {
+            #expect(executable == "xcrun")
+            #expect(arguments.contains("--wait-for-debugger"))
+            #expect(arguments.contains("--terminate-running-process"))
+            #expect(arguments.suffix(2) == ["SIM-1", "com.example.app"])
+            return Data("com.example.app: \(pid)\n".utf8)
+        }
+        return try await xcode.run(executable, arguments, output: output)
+    }
+
+    func debug(pid: pid_t) async throws {
+        attachments.append(pid)
+        if attachments.count == 2 { throw AppError("error: attach failed: permission denied") }
+    }
+}
+
+private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process) {
+    let app = fixture.root.appendingPathComponent("App.app")
+    try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+    let process = Process()
+    let executable = app.appendingPathComponent("Runner")
+    try PropertyListSerialization.data(
+        fromPropertyList: ["CFBundleExecutable": "Runner"], format: .xml, options: 0
+    ).write(to: app.appendingPathComponent("Info.plist"))
+    let source = fixture.root.appendingPathComponent("app.c")
+    try "#include <unistd.h>\nint main(void) { sleep(60); }".write(to: source, atomically: true, encoding: .utf8)
+    try await CommandRunner().run("xcrun", ["clang", "-o", executable.path, source.path])
+    process.executableURL = executable
+    try process.run()
+    return (app, process)
+}
+
+@Test @MainActor func debuggerLaunchDetachAndReattachFromActions() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let (app, process) = try await runningApp(fixture)
+    defer { if process.isRunning { process.terminate() } }
+    let runner = DebugSimulator(fixture, app: app, pid: process.processIdentifier)
+    let sim = Destination(id: "SIM-1", name: "iPhone", platform: "iOS Simulator")
+    let model = try debuggerModel(fixture, destination: sim, runner: runner)
+    var handoffs = 0
+    var returns = 0
+    model.debuggerHandoff = TerminalHandoffAction { operation in
+        handoffs += 1
+        defer { returns += 1 }
+        try await operation()
+    }
+    let view = debugMenu(model)
+    #expect(model.menu?.filtered.map(\.title) == ["Run with debugger"])
+    _ = view.handle(KeyPress(.return))
+    let deadline = Date().addingTimeInterval(10)
+    while returns < 1 && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await fixture.xcode.calls.contains { $0.first == "xcodebuild" && $0.last == "build" })
+    #expect(await runner.attachments == [process.processIdentifier])
+    #expect(model.selectedRecord?.phase == .running)
+    #expect(process.isRunning)
+    #expect(model.status == "LLDB exited")
+    _ = debugMenu(model)
+    let output = RenderOnce.render(
+        view.frame(width: 100, height: 24), width: 100, environment: ["NO_COLOR": "1"], isStdoutTTY: false)
+    #expect(output.contains(" Debug "))
+    #expect(output.contains("Run with debugger"))
+    #expect(model.menu?.filtered.map(\.title) == ["Debug", "Run with debugger"])
+    _ = view.handle(KeyPress(.return))
+    await model.pending?.value
+    #expect(await runner.attachments == [process.processIdentifier, process.processIdentifier])
+    #expect(handoffs == 2 && returns == 2)
+    #expect(model.detailText?.contains("error: attach failed: permission denied") == true)
+    #expect(!model.debugging)
+    #expect(process.isRunning)
+    await model.shutdown()
+}
+
+@Test @MainActor func debuggerCanAttachAfterStoppingMacConsoleRecording() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let (app, process) = try await runningApp(fixture)
+    defer { if process.isRunning { process.terminate() } }
+    let runner = DebugSimulator(fixture, app: app, pid: process.processIdentifier)
+    let mac = Destination(id: "MAC-1", name: "My Mac", platform: "macOS")
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    var run = BuildRecord(
+        container: try fixture.container, scheme: "App", destination: mac, operation: .run,
+        derivedData: store.derivedData(slot: 0).path, logPath: store.logURL(id: "MAC").path)
+    run.phase = .cancelled
+    run.error = MacAppLeftOpen.message
+    run.product = Product(appPath: app.path, bundleID: "com.example.app")
+    try store.save([run])
+    let model = try debuggerModel(fixture, destination: mac, runner: runner)
+    model.debuggerHandoff = TerminalHandoffAction { try await $0() }
+    let view = debugMenu(model)
+    #expect(model.menu?.filtered.first?.title == "Debug")
+    _ = view.handle(KeyPress(.return))
+    await model.pending?.value
+    #expect(await runner.attachments == [process.processIdentifier])
+    await model.shutdown()
+}

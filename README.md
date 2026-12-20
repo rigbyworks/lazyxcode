@@ -66,6 +66,12 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
 6. Press `:` to search every available action.
 
+### Debug with LLDB
+
+Type `:debug` to filter the Actions menu. Choose **Debug** to attach to the running app selected in Activity, or **Run with debugger** to build the selected scheme and launch it paused. Both work on simulators and the Mac. Debugging physical devices isn't supported yet.
+
+LLDB takes over the same terminal. Set breakpoints, then type `continue`. To leave the app running, type `process detach` and then `quit`. When LLDB exits, lazyxcode redraws the workspace. If LLDB couldn't attach, the Output pane shows the error.
+
 ### Open diagnostics in your editor
 
 Every compiler diagnostic, test failure, and other `file:line` location in the Output pane can open in your editor. Press `n` or `N` to highlight the next or previous one, then Enter to open it. Esc clears the highlight.

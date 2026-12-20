@@ -25,9 +25,12 @@ public final class BuildManager {
     public func log(_ id: String) -> ActivityLog? { logs[id] }
     /// Returns when the activity has finished, or at once if it isn't running in this process.
     public func wait(_ id: String) async { await tasks[id]?.value }
+    public typealias Debugger = @MainActor @Sendable (pid_t) async throws -> Void
+
     /// Starts an activity and returns its ID.
     ///
     /// - Parameters:
+    ///   - debugger: Launch paused and hand the process ID to the terminal debugger before the app runs.
     ///   - console: Receives the app's console output during a run, as it arrives. A Mac app then runs attached
     ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
     ///   - onPhase: Called after each phase change of this activity, including the last.
@@ -35,9 +38,13 @@ public final class BuildManager {
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
         targets: [String] = [], scope: String = "All tests", coverage: Bool = true, requester: String? = nil,
-        console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
+        debugger: Debugger? = nil, console: (@Sendable (Data) -> Void)? = nil,
+        onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
+        if debugger != nil && !destination.isSimulator && !destination.isMac {
+            throw AppError(XcodeClient.deviceDebuggingUnavailable)
+        }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
@@ -79,10 +86,12 @@ public final class BuildManager {
         logs[id] = log
         leases[id] = lease
         phaseObservers[id] = onPhase
-        tasks[id] = Task { await self.execute(record, log: log, console: console) }
+        tasks[id] = Task { await self.execute(record, log: log, console: console, debugger: debugger) }
         return id
     }
-    private func execute(_ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?) async {
+    private func execute(
+        _ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?, debugger: Debugger?
+    ) async {
         defer {
             tasks[record.id] = nil
             logs[record.id] = nil
@@ -114,7 +123,7 @@ public final class BuildManager {
                 setPhase(record.id, .running)
                 let launchedAt = Date()
                 let ending = try await client.launch(
-                    product, on: record.simulator, log: log, console: console,
+                    product, on: record.simulator, log: log, console: console, debugger: debugger,
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })

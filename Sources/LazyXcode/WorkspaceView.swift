@@ -55,6 +55,10 @@ struct WorkspaceView: View {
                 return handle(key)
             }
         }
+        .onTerminationRequest { request in
+            // The foreground child receives Ctrl-C too. Let it handle the interrupt.
+            request == .signal("SIGINT") && model.debugging ? .cancel : .allow
+        }
         .task {
             guard live else { return }
             while !Task.isCancelled {
@@ -239,6 +243,7 @@ struct WorkspaceView: View {
         Local
           b               Build
           r               Build and run
+          :debug          Debug the selected run or run with debugger
           t               All / unit / UI / individual tests and coverage
           x               Cancel the selected activity
           c               Clear managed DerivedData
@@ -755,6 +760,14 @@ extension WorkspaceModel {
                 MenuItem("Build and run") {
                     self.closeMenu()
                     self.queue(.run)
+                },
+            ]
+            if let run = selectedRecord, canDebug(run) {
+                items.append(debuggerAction("Debug", on: run.simulator) { self.debug(run) })
+            }
+            items += [
+                debuggerAction("Run with debugger", on: destination) {
+                    self.queue(.run, debugger: self.attachDebugger)
                 },
                 MenuItem("Run tests...") { self.testMenu() },
                 MenuItem("Inspect test activity") {

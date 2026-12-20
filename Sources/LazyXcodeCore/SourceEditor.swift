@@ -239,80 +239,9 @@ public enum EditorLauncher {
     public static func spawn(
         _ command: EditorCommand, environment: [String: String] = CommandRunner.childEnvironment()
     ) throws -> pid_t {
-        var attributes: posix_spawnattr_t?
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawnattr_destroy(&attributes) }
-        var flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
-        if !command.terminal {
-            flags |= POSIX_SPAWN_SETPGROUP
-            posix_spawnattr_setpgroup(&attributes, 0)
-        }
-        posix_spawnattr_setflags(&attributes, Int16(flags))
-        var defaults = sigset_t()
-        sigfillset(&defaults)
-        sigdelset(&defaults, SIGKILL)
-        sigdelset(&defaults, SIGSTOP)
-        posix_spawnattr_setsigdefault(&attributes, &defaults)
-        var mask = sigset_t()
-        sigemptyset(&mask)
-        posix_spawnattr_setsigmask(&attributes, &mask)
-
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        for descriptor in Int32(0)...2 {
-            if command.terminal {
-                posix_spawn_file_actions_addinherit_np(&actions, descriptor)
-            } else {
-                posix_spawn_file_actions_addopen(
-                    &actions, descriptor, "/dev/null", descriptor == 0 ? O_RDONLY : O_WRONLY, 0)
-            }
-        }
-
-        let arguments = command.argv.map { strdup($0) } + [nil]
-        let variables = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { for pointer in arguments + variables { free(pointer) } }
-        var pid: pid_t = 0
-        let result = posix_spawn(&pid, "/bin/sh", &actions, &attributes, arguments, variables)
-        guard result == 0 else {
-            throw AppError("Could not start \(command.name): \(String(cString: strerror(result)))")
-        }
-        return pid
+        try CommandRunner.spawn(
+            command.argv, name: command.name, environment: environment, terminal: command.terminal)
     }
 
-    /// Waits for the process to exit without holding a thread, since a GUI editor such as `code -w` can stay open
-    /// for hours. Returns its exit status, or 128 plus the signal that ended it.
-    public static func wait(_ pid: pid_t) async -> Int32 {
-        final class Watch: @unchecked Sendable {
-            // Touched only on `queue`.
-            var source: (any DispatchSourceProcess)?
-            var continuation: CheckedContinuation<Int32, Never>?
-        }
-        let queue = DispatchQueue(label: "lazyxcode.editor-exit")
-        let watch = Watch()
-        return await withCheckedContinuation { continuation in
-            queue.async {
-                watch.continuation = continuation
-                // Reaps the process once it has exited. The source covers an exit after this point, and the first
-                // call covers one before the source was watching.
-                func reap() {
-                    guard let continuation = watch.continuation else { return }
-                    var status: Int32 = 0
-                    var result = waitpid(pid, &status, WNOHANG)
-                    while result < 0 && errno == EINTR { result = waitpid(pid, &status, WNOHANG) }
-                    guard result != 0 else { return }
-                    watch.continuation = nil
-                    watch.source?.cancel()
-                    watch.source = nil
-                    let signal = status & 0x7F
-                    continuation.resume(returning: result < 0 ? -1 : signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
-                }
-                let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
-                source.setEventHandler(handler: reap)
-                watch.source = source
-                source.activate()
-                reap()
-            }
-        }
-    }
+    public static func wait(_ pid: pid_t) async -> Int32 { await CommandRunner.wait(pid) }
 }

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import LazyXcodeCore
 import Observation
+import SwiftTUI
 
 @MainActor
 struct MenuItem: Identifiable {
@@ -132,6 +133,8 @@ final class WorkspaceModel {
     /// Runs an editor and returns its exit status. Tests replace it.
     @ObservationIgnored var launchEditor: @MainActor (EditorCommand) async throws -> Int32 = WorkspaceModel.runEditor
     @ObservationIgnored var editing = false
+    @ObservationIgnored var debugging = false
+    @ObservationIgnored var debuggerHandoff = TerminalHandoffAction { try await TerminalHandoffAction.perform($0) }
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
@@ -469,7 +472,7 @@ final class WorkspaceModel {
     }
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil
+        original: BuildRecord? = nil, debugger: BuildManager.Debugger? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
         guard !waitingForBuildChoices else {
@@ -488,7 +491,7 @@ final class WorkspaceModel {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                targets: targets, scope: scope, coverage: coverage, debugger: debugger)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -502,7 +505,7 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
+        destination: Destination, targets: [String], scope: String, coverage: Bool, debugger: BuildManager.Debugger?
     ) {
         let token = generation
         let requestID = UUID()
@@ -511,7 +514,7 @@ final class WorkspaceModel {
             do {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage, debugger: debugger)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
