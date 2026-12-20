@@ -35,9 +35,18 @@ public final class BuildManager {
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
         targets: [String] = [], scope: String = "All tests", coverage: Bool = true, requester: String? = nil,
+        launch: LaunchOptions? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
+        var options = LaunchOptions()
+        if operation == .run {
+            options = try store.launchSettings(for: scheme, client: client).options
+            if let launch {
+                options.arguments += launch.arguments
+                options.environment.merge(launch.environment) { _, value in value }
+            }
+        }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
@@ -79,10 +88,12 @@ public final class BuildManager {
         logs[id] = log
         leases[id] = lease
         phaseObservers[id] = onPhase
-        tasks[id] = Task { await self.execute(record, log: log, console: console) }
+        tasks[id] = Task { await self.execute(record, log: log, options: options, console: console) }
         return id
     }
-    private func execute(_ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?) async {
+    private func execute(
+        _ record: BuildRecord, log: ActivityLog, options: LaunchOptions, console: (@Sendable (Data) -> Void)?
+    ) async {
         defer {
             tasks[record.id] = nil
             logs[record.id] = nil
@@ -114,7 +125,7 @@ public final class BuildManager {
                 setPhase(record.id, .running)
                 let launchedAt = Date()
                 let ending = try await client.launch(
-                    product, on: record.simulator, log: log, console: console,
+                    product, on: record.simulator, log: log, options: options, console: console,
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })

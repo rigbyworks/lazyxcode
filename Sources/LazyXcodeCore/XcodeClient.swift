@@ -276,7 +276,8 @@ public struct XcodeClient: Sendable {
     /// - Returns: How the app ended, which only an attached Mac app reports.
     @discardableResult
     public func launch(
-        _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil,
+        _ product: Product, on destination: Destination, log: ActivityLog, options: LaunchOptions = LaunchOptions(),
+        console: (@Sendable (Data) -> Void)? = nil,
         onOpen: (@Sendable () -> Void)? = nil, pollInterval: Duration = .milliseconds(200)
     ) async throws -> AppEnding {
         let output: @Sendable (Data) -> Void = { data in
@@ -287,23 +288,36 @@ public struct XcodeClient: Sendable {
             if console != nil, let executable = Self.macExecutable(product.appPath) {
                 // A copy that an earlier run opened on its own would run beside this one.
                 await Self.quit(product.appPath)
-                do { try await runner.run(executable, [], output: output) } catch let error as CommandSignaled {
+                do {
+                    try await runner.run(
+                        executable, options.arguments, environment: options.environment, output: output)
+                } catch let error as CommandSignaled {
                     return .signaled(error.signal)
                 }
                 return .exited(0)
             }
-            try await open(product.appPath, output: output, onOpen: onOpen, pollInterval: pollInterval)
+            try await open(
+                product.appPath, options: options, output: output, onOpen: onOpen, pollInterval: pollInterval)
             return .unknown
         }
-        let arguments =
-            destination.isSimulator
-            ? ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id, product.bundleID]
-            : [
+        var arguments: [String]
+        var environment: [String: String] = [:]
+        if destination.isSimulator {
+            arguments = ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id]
+            for (key, value) in options.environment { environment["SIMCTL_CHILD_" + key] = value }
+        } else {
+            arguments = [
                 "devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device",
-                destination.id, product.bundleID,
+                destination.id,
             ]
+            if !options.environment.isEmpty {
+                let json = try JSONEncoder().encode(options.environment)
+                arguments += ["--environment-variables", String(decoding: json, as: UTF8.self)]
+            }
+        }
         // simctl exits 0 whether the app quit or crashed.
-        try await runner.run("xcrun", arguments, output: output)
+        try await runner.run(
+            "xcrun", arguments + [product.bundleID] + options.arguments, environment: environment, output: output)
         return .unknown
     }
     /// Quits an app that a run left on a simulator. A physical device's app quits when its console session ends,
@@ -315,7 +329,8 @@ public struct XcodeClient: Sendable {
     /// Opens a Mac app the way Finder does, with its stdout and stderr in a file that is read into `output` until
     /// the app exits.
     private func open(
-        _ appPath: String, output: @escaping @Sendable (Data) -> Void, onOpen: (@Sendable () -> Void)?,
+        _ appPath: String, options: LaunchOptions, output: @escaping @Sendable (Data) -> Void,
+        onOpen: (@Sendable () -> Void)?,
         pollInterval: Duration
     ) async throws {
         // `open` only brings forward a copy that is already running, such as one a previous run left open. That
@@ -340,8 +355,11 @@ public struct XcodeClient: Sendable {
         defer { drain() }
         // `open` appends both streams to the file, and returns once the app is running. Without NSUnbufferedIO,
         // `print` output written to a file arrives only when the app quits.
-        try await runner.run(
-            "open", ["--env", "NSUnbufferedIO=YES", "--stdout", file.path, "--stderr", file.path, appPath])
+        let environment = ["NSUnbufferedIO": "YES"].merging(options.environment) { _, value in value }
+        var arguments = environment.sorted { $0.key < $1.key }.flatMap { ["--env", $0.key + "=" + $0.value] }
+        arguments += ["--stdout", file.path, "--stderr", file.path, appPath]
+        if !options.arguments.isEmpty { arguments += ["--args"] + options.arguments }
+        try await runner.run("open", arguments)
         onOpen?()
         do {
             try await watch(appPath, pollInterval: pollInterval, drain: drain)

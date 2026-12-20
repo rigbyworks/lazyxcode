@@ -66,6 +66,14 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
 6. Press `:` to search every available action.
 
+### Launch arguments and environment variables
+
+Press `a` in Local mode to see the selected scheme’s Run settings. Press `a` again to add an argument or `e` to add a variable such as `MODE=preview`. An argument row can include a flag and its value, such as `-name "Test User"`. Use quotes to keep spaces together.
+
+Use the arrows to select a row, Space to turn it on or off, Enter to edit, and `x` to remove it. While typing, Ctrl-U clears the line, Enter saves, and Esc cancels. Press Esc to close the list, then `r` to run.
+
+The Build pane shows **Overrides** when you’ve changed launch settings. lazyxcode saves edits in plain text in its local state for this project and scheme and leaves the `.xcscheme` file untouched. Press `R` in the list to discard all edits and use the scheme defaults again.
+
 ### Open diagnostics in your editor
 
 Every compiler diagnostic, test failure, and other `file:line` location in the Output pane can open in your editor. Press `n` or `N` to highlight the next or previous one, then Enter to open it. Esc clears the highlight.
@@ -127,12 +135,14 @@ Apps that log with `Logger` or `os_log` print nothing to the console, so those m
 
 ```sh
 lazyxcode build                                   # saved scheme and destination
+lazyxcode run --arg -Debug --env MODE=preview     # for this run only
 lazyxcode run                                     # streams app output until the app exits or you press Ctrl-C
 lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
 lazyxcode build --scheme App --destination "iPhone 16"
 lazyxcode test --json                             # one JSON document for tools
 ```
 
+- For `run`, each `--arg <value>` appends one argument to the saved launch settings. Each `--env KEY=VALUE` sets or replaces a variable. Repeat either option for more. These flags apply to one run only.
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
 - `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
@@ -267,6 +277,7 @@ Press `?` in the app for the full list.
 | `n` / `N` | Highlight the next / previous diagnostic or test failure in Output |
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
+| `a` | Edit launch arguments and environment variables in Local mode |
 | `t` | Run tests |
 | `x` | Cancel the selected activity |
 | `c` | Clear this project's or other projects' DerivedData |

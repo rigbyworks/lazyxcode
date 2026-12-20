@@ -17,7 +17,8 @@ enum ActivityCommand {
             }
         var lines = [
             "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>]"
-                + (test ? " [--only <test>]..." : "") + " [--json] [--standalone]",
+                + (test ? " [--only <test>]..." : "")
+                + (operation == .run ? " [--arg <value>]... [--env KEY=VALUE]..." : "") + " [--json] [--standalone]",
             "",
             summary,
             "Uses the scheme and destination saved for the project in this directory, and shares its DerivedData",
@@ -29,6 +30,12 @@ enum ActivityCommand {
             "  --destination <udid|name>   Use this destination instead of the saved one, by UDID or by name,",
             "                              such as \"iPhone 16\" or \"iPhone 16 (18.4)\"",
         ]
+        if operation == .run {
+            lines += [
+                "  --arg <value>               Append one launch argument. Repeat for more.",
+                "  --env KEY=VALUE             Set or replace a launch variable. Repeat for more.",
+            ]
+        }
         if test {
             lines += [
                 "  --only <test>               Run only this test target, class, or test, such as",
@@ -84,7 +91,7 @@ enum ActivityCommand {
                 if let inline {
                     value = inline
                 } else {
-                    guard index < arguments.endIndex, !arguments[index].hasPrefix("--") else {
+                    guard index < arguments.endIndex, flag == "--arg" || !arguments[index].hasPrefix("--") else {
                         throw UsageError("\(flag) needs a value")
                     }
                     value = arguments[index]
@@ -98,6 +105,15 @@ enum ActivityCommand {
             switch flag {
             case "--scheme": options.request.scheme = try value()
             case "--destination": options.request.destination = try value()
+            case "--arg" where operation == .run:
+                if options.request.launch == nil { options.request.launch = LaunchOptions() }
+                options.request.launch?.arguments.append(try value())
+            case "--env" where operation == .run:
+                guard let variable = LaunchSettings.Row.variable(try value()), let key = variable.key else {
+                    throw UsageError("--env needs KEY=VALUE")
+                }
+                if options.request.launch == nil { options.request.launch = LaunchOptions() }
+                options.request.launch?.environment[key] = variable.value
             case "--only" where operation == .test: options.request.only.append(try value())
             case "--json" where inline == nil: options.json = true
             case "--standalone" where inline == nil: options.standalone = true
@@ -198,10 +214,16 @@ enum ActivityCommand {
         let socket = ControlSocket.url(for: directory, stateRoot: stateRoot)
         // Checking for the file first keeps the usual case, with no window open, from waiting on another task.
         if !options.standalone, FileManager.default.fileExists(atPath: socket.path) {
-            if let (connection, _) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value {
-                return await runInSession(
-                    options.request, requester: options.requester, json: json, connection: connection,
-                    reporter: reporter)
+            if let (connection, hello) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value
+            {
+                // Older windows silently ignore launch options. Run locally in that case.
+                if operation == .run && hello.supportsLaunchSettings != true {
+                    connection.close()
+                } else {
+                    return await runInSession(
+                        options.request, requester: options.requester, json: json, connection: connection,
+                        reporter: reporter)
+                }
             }
         }
         do {

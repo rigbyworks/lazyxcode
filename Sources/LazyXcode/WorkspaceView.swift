@@ -21,6 +21,12 @@ struct WorkspaceView: View {
                     } else {
                         WorkspacePanes(model: model, build: BuildPaneState(model: model), layout: layout)
                     }
+                    if let editor = model.launchForm {
+                        LaunchEditorView(
+                            editor: editor, scheme: model.scheme, width: min(76, width - 2),
+                            height: min(16, layout.contentHeight)
+                        ).background(.background)
+                    }
                     if model.showingDevices {
                         DevicesView(
                             state: DevicesState(model: model), width: min(76, width - 2),
@@ -75,6 +81,12 @@ struct WorkspaceView: View {
             if press.modifiers == .ctrl && press.key == .character("c") {
                 return model.requestQuit() ? .ignored : .handled
             }
+            if press.modifiers == .ctrl && press.key == .character("u"), model.menu == nil,
+                model.launchForm?.draft != nil
+            {
+                model.launchForm?.draft?.text = ""
+                return .handled
+            }
             if press.modifiers == .ctrl && press.key == .character("u"), model.simulatorDraft != nil,
                 model.simulatorCreation == nil
             {
@@ -82,6 +94,10 @@ struct WorkspaceView: View {
                 return .handled
             }
             return .ignored
+        }
+        if model.launchForm != nil && model.menu == nil {
+            model.handleLaunchKey(press)
+            return .handled
         }
         if model.simulatorDraft != nil && model.menu == nil {
             guard model.simulatorCreation == nil else {
@@ -195,7 +211,7 @@ struct WorkspaceView: View {
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
         case .character("L"): if model.cloudMode && !model.cloudPage.next.isEmpty { model.refreshCloud(older: true) }
-        case .character("a"): if model.cloudMode { model.openArtifacts() }
+        case .character("a"): if model.cloudMode { model.openArtifacts() } else { model.openLaunchEditor() }
         case .character("o"): model.openProject()
         case .character("m"): model.toggleMode()
         case .character("v"): if model.showingUnifiedLog { model.toggleUnifiedLog() } else { model.toggleOutput() }
@@ -239,6 +255,7 @@ struct WorkspaceView: View {
         Local
           b               Build
           r               Build and run
+          a               Launch arguments and environment variables
           t               All / unit / UI / individual tests and coverage
           x               Cancel the selected activity
           c               Clear managed DerivedData
@@ -402,7 +419,8 @@ private struct BuildPane: View {
     var expanded: Bool { height >= (state.cloudMode ? 10 : 8) }
     var body: some View {
         Pane(
-            title: state.cloudMode ? "[1] Build · read only" : "[1] Build",
+            title: state.cloudMode
+                ? "[1] Build · read only" : state.hasLaunchOverrides ? "[1] Build · Overrides" : "[1] Build",
             focused: state.focused, width: width, height: height
         ) {
             ForEach(Array(state.settings.enumerated()), id: \.offset) { index, setting in
@@ -417,7 +435,7 @@ private struct BuildPane: View {
                     Text(state.destinationDetail).foregroundStyle(.muted).lineLimit(1)
                 }
                 if height >= 10 {
-                    Text("")
+                    Text("[a] Launch settings").foregroundStyle(.info).lineLimit(1)
                     Text("[b] Build  [r] Run  [t] Test").foregroundStyle(.info).lineLimit(1)
                     Text(state.cacheDetail).foregroundStyle(state.cacheWarning ? .warning : .muted).lineLimit(1)
                 }
@@ -755,6 +773,10 @@ extension WorkspaceModel {
                 MenuItem("Build and run") {
                     self.closeMenu()
                     self.queue(.run)
+                },
+                MenuItem("Launch arguments and environment variables") {
+                    self.closeMenu()
+                    self.openLaunchEditor()
                 },
                 MenuItem("Run tests...") { self.testMenu() },
                 MenuItem("Inspect test activity") {

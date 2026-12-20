@@ -196,7 +196,9 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     defer { fixture.remove() }
     try fixture.savePreferences(destination: "SIM-1")
     let window = try await OpenWindow(fixture)
-    let result = await fixture.run(.run)
+    let result = await fixture.run(.run, ["--arg", "-feature", "--env", "MODE=agent"])
+    #expect(await fixture.xcode.calls.contains { $0.last == "-feature" })
+    #expect(await fixture.xcode.environments == [["SIMCTL_CHILD_MODE": "agent"]])
     #expect(result.status == 0)
     #expect(result.output.hasPrefix("Running App on iPhone 16 (18.4)...\n✓ Compile sources"))
     #expect(result.output.contains("App console (Ctrl-C to stop):\nhello from the app\n"))

@@ -8,9 +8,23 @@ public protocol CommandRunning: Sendable {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data
+
+    @discardableResult
+    func run(
+        _ executable: String, _ arguments: [String], environment: [String: String],
+        output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data
 }
 
 extension CommandRunning {
+    public func run(
+        _ executable: String, _ arguments: [String], environment: [String: String],
+        output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
+        guard environment.isEmpty else { throw AppError("This runner doesn't support a custom environment") }
+        return try await run(executable, arguments, output: output)
+    }
+
     @discardableResult
     public func run(_ executable: String, _ arguments: [String]) async throws -> Data {
         try await run(executable, arguments, output: nil)
@@ -89,6 +103,13 @@ public struct CommandRunner: CommandRunning {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data {
+        try await run(executable, arguments, environment: [:], output: output)
+    }
+
+    public func run(
+        _ executable: String, _ arguments: [String], environment: [String: String],
+        output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -99,7 +120,7 @@ public struct CommandRunner: CommandRunning {
                     process.executableURL = URL(
                         fileURLWithPath: executable.hasPrefix("/") ? executable : "/usr/bin/\(executable)")
                     process.arguments = arguments
-                    process.environment = Self.childEnvironment()
+                    process.environment = Self.childEnvironment().merging(environment) { _, value in value }
                     process.standardInput = FileHandle.nullDevice
                     let pipe = Pipe()
                     process.standardOutput = pipe

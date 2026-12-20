@@ -34,7 +34,14 @@ final class WorkspaceModel {
     let containers: [Container]
     var container: Container
     var schemes: [String] = []
-    var scheme = ""
+    var scheme = "" {
+        didSet {
+            launchForm = nil
+            hasLaunchOverrides = manager?.store.hasLaunchOverrides(for: scheme, client: client) == true
+        }
+    }
+    var launchForm: LaunchEditor?
+    var hasLaunchOverrides = false
     var destinations: [Destination] = []
     var destinationID = ""
     var manager: BuildManager?
@@ -332,6 +339,7 @@ final class WorkspaceModel {
             // The fresh scheme list below replaces it if the scheme was removed.
             chooseScheme(remembered)
         } else if !scheme.isEmpty {
+            hasLaunchOverrides = manager?.store.hasLaunchOverrides(for: scheme, client: client) == true
             // Refresh both queries concurrently when we already know a scheme.
             destinationRefresh?.cancel()
             destinationRefresh = nil

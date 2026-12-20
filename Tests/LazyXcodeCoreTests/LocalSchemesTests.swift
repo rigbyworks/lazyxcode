@@ -51,3 +51,64 @@ private func saveSchemes(_ names: [String], in bundle: URL) throws {
     try Data("broken".utf8).write(to: workspace.appendingPathComponent("contents.xcworkspacedata"))
     #expect(XcodeClient().localSchemes(container) == ["App"])
 }
+
+@Test func launchSettingsReadOnlyRunRowsFromWorkspaceProject() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = root.appendingPathComponent("App.xcworkspace")
+    try saveSchemes(["Other"], in: workspace)
+    try Data(#"<Workspace><FileRef location="group:App.xcodeproj"/></Workspace>"#.utf8)
+        .write(to: workspace.appendingPathComponent("contents.xcworkspacedata"))
+    let project = root.appendingPathComponent("App.xcodeproj")
+    try saveSchemes(["App"], in: project)
+    let xml = """
+        <Scheme>
+          <TestAction><EnvironmentVariables><EnvironmentVariable key="TEST" value="yes" isEnabled="YES"/></EnvironmentVariables></TestAction>
+          <LaunchAction>
+            <CommandLineArguments>
+              <CommandLineArgument argument="-name &quot;A &amp; B&quot;" isEnabled="YES"/>
+              <CommandLineArgument argument="-disabled" isEnabled="NO"/>
+            </CommandLineArguments>
+            <EnvironmentVariables>
+              <EnvironmentVariable key="FLAG" value="one=two" isEnabled="YES"/>
+              <EnvironmentVariable key="OFF" value="" isEnabled="NO"/>
+            </EnvironmentVariables>
+          </LaunchAction>
+        </Scheme>
+        """
+    try Data(xml.utf8).write(to: project.appendingPathComponent("xcshareddata/xcschemes/App.xcscheme"))
+    let container = Container(kind: .workspace, name: "App", path: workspace.path)
+    let settings = XcodeClient().launchSettings(container, scheme: "App")
+    #expect(settings.rows.map(\.enabled) == [true, false, true, false])
+    #expect(settings.options.arguments == ["-name", "A & B"])
+    #expect(settings.options.environment == ["FLAG": "one=two"])
+    #expect(XcodeClient().launchSettings(container, scheme: "Missing").rows.isEmpty)
+}
+
+@Test func launchOverridesFollowSchemeChangesAndProtectOtherWindows() throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let project = URL(fileURLWithPath: fixture.container.path)
+    let directory = project.appendingPathComponent("xcuserdata/\(NSUserName()).xcuserdatad/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    func update(_ value: String) throws {
+        let xml = """
+            <Scheme><LaunchAction><EnvironmentVariables>
+              <EnvironmentVariable key="MODE" value="\(value)" isEnabled="NO"/>
+            </EnvironmentVariables></LaunchAction></Scheme>
+            """
+        try Data(xml.utf8).write(to: directory.appendingPathComponent("Private.xcscheme"))
+    }
+    try update("original")
+    let client = XcodeClient()
+    #expect(client.localSchemes(fixture.container).isEmpty)
+    var settings = try fixture.store.launchSettings(for: "Private", client: client)
+    var stale = settings
+    try #require(settings.rows.count == 1)
+    settings.rows[0].enabled.toggle()
+    try fixture.store.saveLaunchSettings(&settings, for: "Private")
+    #expect(throws: AppError.self) { try fixture.store.saveLaunchSettings(&stale, for: "Private") }
+    try update("new")
+    let updated = try fixture.store.launchSettings(for: "Private", client: client)
+    #expect(updated.options.environment == ["MODE": "new"])
+}

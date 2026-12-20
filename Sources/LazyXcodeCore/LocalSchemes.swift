@@ -1,19 +1,25 @@
 import Foundation
 
 extension XcodeClient {
-    /// Best-effort starting choices while Xcode loads its complete list.
-    public func localSchemes(_ container: Container) -> [String] {
-        var names = Set<String>()
+    private func schemeFiles(_ container: Container, named scheme: String? = nil) -> [String: URL] {
+        var schemes: [String: URL] = [:]
         var visited = Set<String>()
         func read(_ bundle: URL) {
+            if scheme != nil && !schemes.isEmpty { return }
             guard ["xcodeproj", "xcworkspace"].contains(bundle.pathExtension),
                 visited.insert(bundle.resolvingSymlinksInPath().path).inserted
             else { return }
-            let directory = bundle.appendingPathComponent("xcshareddata/xcschemes")
-            let files = try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-            for file in files ?? [] where file.pathExtension == "xcscheme" {
-                names.insert(file.deletingPathExtension().lastPathComponent)
+            var paths = ["xcshareddata/xcschemes"]
+            if scheme != nil { paths.append("xcuserdata/\(NSUserName()).xcuserdatad/xcschemes") }
+            for path in paths {
+                let directory = bundle.appendingPathComponent(path)
+                let files = try? FileManager.default.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                for file in files ?? [] where file.pathExtension == "xcscheme" {
+                    let name = file.deletingPathExtension().lastPathComponent
+                    if scheme == nil || name == scheme { schemes[name] = file }
+                    if scheme != nil && !schemes.isEmpty { return }
+                }
             }
             guard bundle.pathExtension == "xcworkspace",
                 let data = try? Data(contentsOf: bundle.appendingPathComponent("contents.xcworkspacedata")),
@@ -45,8 +51,41 @@ extension XcodeClient {
             }
             walk(root, relativeTo: containerRoot)
         }
+        read(URL(fileURLWithPath: container.path))
+        return schemes
+    }
+
+    public func launchSettings(_ container: Container, scheme: String) -> LaunchSettings {
+        guard let url = schemeFiles(container, named: scheme)[scheme],
+            let data = try? Data(contentsOf: url),
+            let document = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]),
+            let action = document.rootElement()?.elements(forName: "LaunchAction").first
+        else { return LaunchSettings() }
+        var rows: [LaunchSettings.Row] = []
+        for item in action.elements(forName: "CommandLineArguments").first?.elements(forName: "CommandLineArgument")
+            ?? []
+        {
+            guard let value = item.attribute(forName: "argument")?.stringValue else { continue }
+            rows.append(.init(value: value, enabled: item.attribute(forName: "isEnabled")?.stringValue != "NO"))
+        }
+        for item in action.elements(forName: "EnvironmentVariables").first?.elements(forName: "EnvironmentVariable")
+            ?? []
+        {
+            guard let key = item.attribute(forName: "key")?.stringValue, !key.isEmpty, !key.contains("=") else {
+                continue
+            }
+            rows.append(
+                .init(
+                    key: key, value: item.attribute(forName: "value")?.stringValue ?? "",
+                    enabled: item.attribute(forName: "isEnabled")?.stringValue != "NO"))
+        }
+        return LaunchSettings(rows: rows)
+    }
+
+    /// Best-effort starting choices while Xcode loads its complete list.
+    public func localSchemes(_ container: Container) -> [String] {
+        var names = Set(schemeFiles(container).keys)
         let bundle = URL(fileURLWithPath: container.path)
-        read(bundle)
         // New projects often have no shared scheme files. A single app target gives us a likely
         // automatic scheme to validate in parallel with -list. Avoid parsing every project in a workspace.
         if names.isEmpty, container.kind == .project,

@@ -10,6 +10,13 @@ import Testing
 actor FakeXcode: CommandRunning {
     let developer: String
     var calls: [[String]] = []
+    var environments: [[String: String]] = []
+    func run(
+        _ executable: String, _ arguments: [String], environment: [String: String], output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
+        environments.append(environment)
+        return try await run(executable, arguments, output: output)
+    }
     var buildOutput = "SwiftCompile normal arm64 /src/App.swift\nLd App\n** BUILD SUCCEEDED **\n"
     var buildFails = false
     /// Keeps builds going until they are cancelled.
@@ -403,4 +410,37 @@ let testTargetCompileError = """
     #expect(await fixture.run(.build, ["--destination", "iPhone 16"]).status == 0)
     let build = try #require(await fixture.xcode.calls.first { $0.last == "build" })
     #expect(build.contains("id=SIM-1"))
+}
+
+@Test @MainActor func launchFlagsApplyOnlyToThisRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    let directory = fixture.project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let scheme = """
+        <Scheme><LaunchAction>
+          <CommandLineArguments><CommandLineArgument argument="-default" isEnabled="YES"/></CommandLineArguments>
+          <EnvironmentVariables><EnvironmentVariable key="MODE" value="default" isEnabled="YES"/></EnvironmentVariables>
+        </LaunchAction></Scheme>
+        """
+    try Data(scheme.utf8).write(to: directory.appendingPathComponent("App.xcscheme"))
+    let first = await fixture.run(
+        .run, ["--arg", "--flag", "--arg=two words", "--env", "MODE=one=two", "--env=EMPTY="])
+    #expect(first.status == 0)
+    let second = await fixture.run(.run)
+    #expect(second.status == 0)
+    let launches = await fixture.xcode.calls.filter { $0.starts(with: ["xcrun", "simctl", "launch"]) }
+    #expect(
+        launches.map { Array($0.dropFirst(6)) } == [
+            ["com.example.app", "-default", "--flag", "two words"], ["com.example.app", "-default"],
+        ])
+    #expect(
+        await fixture.xcode.environments == [
+            ["SIMCTL_CHILD_MODE": "one=two", "SIMCTL_CHILD_EMPTY": ""], ["SIMCTL_CHILD_MODE": "default"],
+        ])
+    for value in ["NO_EQUALS", "=empty", "BAD KEY=value"] {
+        #expect(throws: ActivityCommand.UsageError.self) { try ActivityCommand.parse(.run, ["--env", value]) }
+    }
+    #expect(throws: ActivityCommand.UsageError.self) { try ActivityCommand.parse(.test, ["--arg", "arg"]) }
 }

@@ -468,3 +468,92 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     }
     await model.shutdown()
 }
+
+@Test @MainActor func editLaunchSettingsAndRunFromBuildPane() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    let directory = fixture.project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let scheme = directory.appendingPathComponent("App.xcscheme")
+    let data = Data(
+        """
+        <Scheme><LaunchAction>
+          <CommandLineArguments><CommandLineArgument argument="-original" isEnabled="YES"/></CommandLineArguments>
+          <EnvironmentVariables><EnvironmentVariable key="MODE" value="old" isEnabled="NO"/></EnvironmentVariables>
+        </LaunchAction></Scheme>
+        """.utf8)
+    try data.write(to: scheme)
+    let client = XcodeClient(runner: fixture.xcode)
+    let model = WorkspaceModel(containers: [store.container], client: client)
+    let manager = try BuildManager(store: store, client: client)
+    model.manager = manager
+    model.scheme = "App"
+    model.destinations = [Destination(id: "SIM-1", name: "Phone", platform: "iOS Simulator")]
+    model.destinationID = "SIM-1"
+    let view = WorkspaceView(model: model, live: false)
+    func render() -> String {
+        RenderOnce.render(
+            view.frame(width: 110, height: 28), width: 110, environment: ["NO_COLOR": "1"], isStdoutTTY: false)
+    }
+    func type(_ text: String) { for character in text { _ = view.handle(KeyPress(.character(character))) } }
+    func enter() { _ = view.handle(KeyPress(.return)) }
+    func toggle() { _ = view.handle(KeyPress(.space)) }
+    type("a")
+    try #require(render().contains("[ ] Env  MODE=old"))
+    toggle()
+    type("j")
+    enter()
+    _ = view.handle(KeyPress(.character("u"), modifiers: .ctrl))
+    type("MODE=new")
+    enter()
+    toggle()
+    type("a-debug")
+    enter()
+    enter()
+    type("2")
+    enter()
+    type("eINVALID")
+    enter()
+    #expect(render().contains("KEY=VALUE"))
+    type("=123")
+    enter()
+    #expect(render().contains("[x] Env  INVALID=123"))
+    type("x")
+    _ = view.handle(KeyPress(.escape))
+    #expect(render().contains("Overrides"))
+    #expect(try Data(contentsOf: scheme) == data)
+    #expect(try store.launchSettings(for: "Other", client: client).rows.isEmpty)
+    type("r")
+    for task in model.queuedRequests.values { await task.value }
+    let id = try #require(model.selectedRecordID)
+    await manager.wait(id)
+    #expect(manager.records.first?.phase == .succeeded)
+    let launch = try #require(await fixture.xcode.calls.first { $0.contains("launch") })
+    #expect(Array(launch.dropFirst(6)) == ["com.example.app", "-debug2"])
+    #expect(await fixture.xcode.environments == [["SIMCTL_CHILD_MODE": "new"]])
+    type("a")
+    let editor = render()
+    #expect(editor.contains("[ ] Arg  -original"))
+    if let directory = ProcessInfo.processInfo.environment["LAZYXCODE_SNAPSHOT_DIR"] {
+        let directory = URL(fileURLWithPath: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try editor.write(to: directory.appendingPathComponent("launch-settings.txt"), atomically: true, encoding: .utf8)
+    }
+    type("x")
+    #expect(!render().contains("-original"))
+    type("R")
+    _ = view.handle(KeyPress(.escape))
+    #expect(!render().contains("Overrides"))
+    #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
+
+    // Reset should also clear edits to rows temporarily absent from the scheme.
+    type("a")
+    toggle()
+    _ = view.handle(KeyPress(.escape))
+    try Data("<Scheme/>".utf8).write(to: scheme)
+    type("aR")
+    _ = view.handle(KeyPress(.escape))
+    try data.write(to: scheme)
+    #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
+}

@@ -9,6 +9,7 @@ public struct ActivityRequest: Codable, Hashable, Sendable {
     public var destination: String?
     /// Test identifiers for `-only-testing`, such as `AppTests/LoginTests/testSignIn()`. Tests only.
     public var only: [String]
+    public var launch: LaunchOptions?
     public init(operation: Operation, scheme: String? = nil, destination: String? = nil, only: [String] = []) {
         self.operation = operation
         self.scheme = scheme
@@ -26,6 +27,7 @@ public struct ActivityPlan: Sendable {
     public var targets: [String]
     public var scope: String
     public var coverage: Bool
+    public var launch: LaunchOptions? = nil
 }
 
 /// A request that can't start as given. The command line exits with status 2.
@@ -169,7 +171,7 @@ public struct ActivityResolver: Sendable {
         return ActivityPlan(
             container: container, scheme: scheme, destination: destination, operation: request.operation,
             targets: request.only, scope: request.only.isEmpty ? "All tests" : "Selected tests",
-            coverage: preferences.coverageDisabled[container.path] != true)
+            coverage: preferences.coverageDisabled[container.path] != true, launch: request.launch)
     }
 
     private func scheme(_ requested: String?, container: Container, cache: DiscoveryCache) async throws -> String {
@@ -477,7 +479,7 @@ public struct ActivityRunner {
         let id = try await manager.start(
             container: plan.container, scheme: plan.scheme, destination: plan.destination,
             operation: plan.operation, targets: plan.targets, scope: plan.scope, coverage: plan.coverage,
-            requester: requester, console: console,
+            requester: requester, launch: plan.launch, console: console,
             onPhase: { record in
                 guard record.phase == .running, !launched else { return }
                 launched = true
