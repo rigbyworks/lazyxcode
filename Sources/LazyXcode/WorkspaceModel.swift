@@ -147,8 +147,6 @@ final class WorkspaceModel {
     /// The project's file changes in batches. Tests replace FSEvents.
     @ObservationIgnored var fileEvents: @Sendable (URL) -> AsyncStream<[String]> = FileEvents.stream
     @ObservationIgnored var watchDebounce: Duration = .milliseconds(500)
-    /// Where preferences are saved. Tests use a temporary directory.
-    @ObservationIgnored var preferencesRoot = Store.stateRoot
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
