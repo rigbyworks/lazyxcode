@@ -132,6 +132,11 @@ final class WorkspaceModel {
     /// Runs an editor and returns its exit status. Tests replace it.
     @ObservationIgnored var launchEditor: @MainActor (EditorCommand) async throws -> Int32 = WorkspaceModel.runEditor
     @ObservationIgnored var editing = false
+    /// Puts a path on the pasteboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyPath: @MainActor (String) -> Bool = { path in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(path, forType: .string)
+    }
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
@@ -467,28 +472,32 @@ final class WorkspaceModel {
         preferences.simulators[container.path + "\0" + scheme] = id
         savePreferences()
     }
+    /// - Parameter export: For an export, the archive to export and how. Its scheme and destination are the
+    ///   archive's.
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil
+        original: BuildRecord? = nil, export: (archive: ArchiveSummary, options: ExportOptions)? = nil
     ) {
         guard !shuttingDown, !cloudMode, let manager else { return }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return
         }
-        guard let destination = original?.simulator ?? destination, !(original?.scheme ?? scheme).isEmpty else {
+        guard let destination = export?.archive.destination ?? original?.simulator ?? destination,
+            !(export?.archive.scheme ?? original?.scheme ?? scheme).isEmpty
+        else {
             status = "Choose a scheme and destination first"
             return
         }
         let container = original?.container ?? container
-        let scheme = original?.scheme ?? scheme
+        let scheme = export?.archive.scheme ?? original?.scheme ?? scheme
         let coverage = original?.coverage ?? coverage
         let token = generation
         func start() {
             guard !shuttingDown, !cloudMode, token == generation else { return }
             self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                targets: targets, scope: scope, coverage: coverage, export: export)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -502,7 +511,8 @@ final class WorkspaceModel {
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
+        destination: Destination, targets: [String], scope: String, coverage: Bool,
+        export: (archive: ArchiveSummary, options: ExportOptions)?
     ) {
         let token = generation
         let requestID = UUID()
@@ -511,7 +521,8 @@ final class WorkspaceModel {
             do {
                 let id = try await manager.start(
                     container: container, scheme: scheme, destination: destination,
-                    operation: operation, targets: targets, scope: scope, coverage: coverage)
+                    operation: operation, targets: targets, scope: scope, coverage: coverage,
+                    archive: export?.archive.path, exportOptions: export?.options)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
@@ -740,6 +751,7 @@ final class WorkspaceModel {
         if raw { return pageEnd == nil ? OutputFormatter.rawWindow(outputText) : outputText }
         let header = "\(record.scheme) · \(record.simulator.label)\n\(record.statusLabel) · \(record.duration)\n\n"
         var text = header + (outputSummary?.text(now: clock, phase: record.phase) ?? "Loading build summary...")
+        if let section = record.archiveSection { text += "\n\n" + section }
         if let error = record.error, !error.isEmpty { text += "\n\n[\(record.statusLabel)] \(error)" }
         if !record.phase.active && record.resultBundlePath != nil {
             text += "\n\n[Enter] Results, rerun failures, coverage"
@@ -848,7 +860,11 @@ final class WorkspaceModel {
         } else if cloudMode {
             openArtifacts(resultsOnly: true)
         } else if let record = selectedRecord {
-            openTestActivity(record)
+            if record.operation == .archive || record.operation == .export {
+                openArchiveActivity(record)
+            } else {
+                openTestActivity(record)
+            }
         }
     }
     func openBuildSetting(_ row: Int) {
@@ -972,6 +988,8 @@ final class WorkspaceModel {
         showDetail(
             "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
                 + (selectedRecord?.crash.map { "\nCrash report: \($0.reportPath ?? "None found")" } ?? "")
+                + (selectedRecord?.archivePath.map { "\nArchive: \($0)" } ?? "")
+                + (selectedRecord?.export.map { "\nExported: \($0.file ?? "Not yet")" } ?? "")
         )
     }
     func shutdown() async {

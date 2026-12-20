@@ -56,7 +56,10 @@ public struct EditorBuildSettings: Equatable, Sendable {
             ?? records.first { $0.simulator.id == destinationID }?.simulator
         settings.destination = destination?.label ?? destinationID
         let builds = records.filter { record in
-            guard record.scheme == scheme, record.phase.built(record.operation), let destinationID else { return false }
+            // An archive builds the Release configuration into its own intermediates, which an editor doesn't index.
+            guard record.scheme == scheme, record.operation != .archive, record.phase.built(record.operation),
+                let destinationID
+            else { return false }
             let sameDestination =
                 destination.map { $0.platform == record.simulator.platform } ?? (record.simulator.id == destinationID)
             return sameDestination && FileManager.default.fileExists(atPath: record.logPath)

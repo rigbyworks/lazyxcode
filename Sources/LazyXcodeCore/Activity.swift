@@ -286,6 +286,10 @@ public struct ActivityReport: Codable, Sendable {
     public var logPath: String
     public var resultBundlePath: String?
     public var appPath: String?
+    /// For an archive, the archive it made, and for an export, the archive it exported, while it exists.
+    public var archivePath: String?
+    /// For an export that succeeded, the file it wrote, such as `App.ipa`.
+    public var exportedPath: String?
     /// For a run, whether the app started. Stopping a running app is how a run normally ends.
     public var appLaunched: Bool?
     /// For a run whose app crashed (`status` is `crashed`), why and where it crashed.
@@ -326,6 +330,8 @@ public struct ActivityReport: Codable, Sendable {
             FileManager.default.fileExists(atPath: $0) ? $0 : nil
         }
         appPath = record.product?.appPath
+        archivePath = record.archivePath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+        exportedPath = record.export?.file
         if operation == .run { self.appLaunched = appLaunched }
         crash = record.crash
         error = Self.shorten(
@@ -400,12 +406,21 @@ public struct ActivityReport: Codable, Sendable {
         outcome.append("Log: \(logPath)")
         if let resultBundlePath { outcome.append("Result: \(resultBundlePath)") }
         if let appPath { outcome.append("App: \(appPath)") }
+        if let archivePath { outcome.append("Archive: \(archivePath)") }
+        if let exportedPath { outcome.append("Exported: \(exportedPath)") }
         sections.append(outcome.joined(separator: "\n"))
         return sections.joined(separator: "\n\n")
     }
 
     private var headline: String {
-        let noun = operation == .test ? "Tests" : operation == .run ? "Run" : "Build"
+        let noun =
+            switch operation {
+            case .test: "Tests"
+            case .run: "Run"
+            case .archive: "Archive"
+            case .export: "Export"
+            default: "Build"
+            }
         let time = BuildOutput.duration(durationSeconds)
         let counts =
             tests.map { counts in
@@ -415,7 +430,9 @@ public struct ActivityReport: Codable, Sendable {
         if let phase { return "\(noun) still in progress (\(phase.rawValue)) after \(time)" }
         switch status {
         case .succeeded: return "\(noun) succeeded in \(time)\(counts)"
-        case .buildFailed: return "Build failed in \(time)"
+        case .buildFailed:
+            return operation == .archive || operation == .export
+                ? "\(noun) failed in \(time)" : "Build failed in \(time)"
         case .testFailed: return "Tests failed in \(time)\(counts)"
         case .runFailed: return "Run failed in \(time)"
         case .crashed:

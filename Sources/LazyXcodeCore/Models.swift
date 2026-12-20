@@ -83,6 +83,10 @@ public enum Phase: String, Codable, Sendable {
 public enum Operation: String, Codable, Sendable {
     case build, run, test
     case discoverTests = "discover_tests"
+    /// `xcodebuild archive` of the scheme, for a device platform or the Mac.
+    case archive
+    /// `xcodebuild -exportArchive` of an archive that lazyxcode made. It never uploads.
+    case export
 }
 
 public struct BuildRecord: Codable, Identifiable, Sendable {
@@ -111,6 +115,10 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var requester: String? = nil
     /// Why and where a run's app crashed.
     public var crash: CrashSummary? = nil
+    /// The archive that an archive activity makes, or that an export activity exports.
+    public var archivePath: String? = nil
+    /// What an export activity exports with, and where.
+    public var export: ExportDetails? = nil
     public init(
         id: String = UUID().uuidString, container: Container, scheme: String,
         destination: Destination, operation: Operation, derivedData: String, logPath: String

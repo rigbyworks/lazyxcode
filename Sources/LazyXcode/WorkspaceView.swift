@@ -204,7 +204,8 @@ struct WorkspaceView: View {
             guard model.showingUnifiedLog else { return .ignored }
             model.openUnifiedLogFilters()
         case .character("y"): model.copyOutput()
-        case .character("Y"): if !model.cloudMode { model.copyCrashReportPath() }
+        case .character("Y"): if !model.cloudMode { model.copyActivityPath() }
+        case .character("A"): if !model.cloudMode { model.archiveMenu() }
         case .character("["), .character("]"):
             // Raw log pages show the run's output, not its unified log.
             if model.showingUnifiedLog { model.toggleUnifiedLog() }
@@ -240,6 +241,8 @@ struct WorkspaceView: View {
           b               Build
           r               Build and run
           t               All / unit / UI / individual tests and coverage
+          A               Archive for a device or the Mac, or export
+                          an archive
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations
@@ -272,7 +275,8 @@ struct WorkspaceView: View {
           u               Unified log (os_log and Logger) of the selected run
           f               Unified log filters: level, subsystem, category
           y               Copy displayed output
-          Y               Copy the crash report path of a crashed run
+          Y               Copy the crash report path of a crashed run,
+                          or the path of an archive or exported file
           o               Open the project in Xcode
 
         Pickers
@@ -585,7 +589,7 @@ func outputStyle(_ line: String) -> SemanticShapeStyle {
     if line.contains("warning:") { return .warning }
     if line.contains("✓") || line.contains("SUCCEEDED") { return .success }
     if line.hasPrefix("BUILD ") || line.hasPrefix("DIAGNOSTICS") || line.hasPrefix("TEST SUITES")
-        || line == "APP CONSOLE" || line == "DEPLOYMENT" || line.contains("●")
+        || line == "APP CONSOLE" || line == "DEPLOYMENT" || line == "ARCHIVE" || line == "EXPORT" || line.contains("●")
     {
         return .info
     }
@@ -757,6 +761,12 @@ extension WorkspaceModel {
                     self.queue(.run)
                 },
                 MenuItem("Run tests...") { self.testMenu() },
+                MenuItem("Archive for distribution") { self.startArchive() },
+                MenuItem("Export an archive...") { self.exportArchiveMenu() },
+                MenuItem("Copy archive or exported file path") {
+                    self.closeMenu()
+                    self.copyActivityPath()
+                },
                 MenuItem("Inspect test activity") {
                     if let record = self.selectedRecord { self.openTestActivity(record) }
                 },

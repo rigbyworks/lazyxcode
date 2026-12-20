@@ -47,6 +47,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Unified log** of the running app: its `Logger` and `os_log` messages on a simulator or the Mac, filtered by level, subsystem, and category. Press `u`.
 - **Concise build output** with one row per build phase, timings, and deduplicated diagnostics. Press `v` for the raw log.
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
+- **Archive and export** the selected scheme for a device or the Mac, then export an `.ipa` or app for App Store Connect, ad hoc, development, or Developer ID without opening Organizer. Press `A`.
 - **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
@@ -109,6 +110,23 @@ CRASH
 - lazyxcode symbolicates your app's frames with `atos` against the build in DerivedData, or its dSYM, and only when the binary's UUID matches the one that crashed. Frames it can't resolve keep the names in the report.
 - An uncaught Objective-C exception shows its name and reason and the backtrace where it was thrown.
 - Stopping a run with `x` or Ctrl-C isn't a crash. Physical devices keep their crash reports until they sync with a Mac, so lazyxcode doesn't look for them.
+
+### Archive and export
+
+Press `A` to archive the selected scheme, or to export an archive that lazyxcode made. Exporting never uploads. Upload the file with Transporter or Organizer when you're ready.
+
+1. Choose a device or My Mac as the **Target**. Archive and export aren't available while a Simulator is the Target, because a Simulator build can't be signed for distribution.
+2. Press `A` and choose **Archive**. The archive runs as an activity with the same concise output as a build, and code signing errors, such as a missing team, profile, or certificate, appear under DIAGNOSTICS.
+3. Press `A` again. Archives are listed newest first with their scheme, version, build number, and date. Choose one to export.
+4. Choose a method, **App Store Connect**, **Ad hoc**, **Development**, or **Developer ID**, or an export options plist from the project.
+5. When the export finishes, the Output pane shows the exported file's path. Press `Y` to copy it, or Enter on the export in Activity to copy it or show it in Finder.
+
+- An archive of a device's scheme builds for every device of its platform, such as `generic/platform=iOS`, with the scheme's Archive configuration, usually Release. lazyxcode saves it in Xcode's default Archives folder, `~/Library/Developer/Xcode/Archives`, where Organizer lists it too. lazyxcode lists the archives it made for the project that still exist.
+- A method exports with automatic signing. lazyxcode passes `-allowProvisioningUpdates`, so Xcode can fetch or create the distribution certificate and profiles with the account signed in to Xcode, as Organizer does.
+- Export options plists are the plists in the project's directory, up to four folders down, that set `method`, such as `ExportOptions.plist`. Hidden folders, `Pods`, `Carthage`, `build`, and `DerivedData` are skipped.
+- When a project's plist sets `destination` to `upload`, lazyxcode exports with `export` instead and says so in the raw log.
+- The exported `.ipa`, `.app`, or `.pkg` is kept with the activity's results, next to Xcode's export logs, until the activity leaves the history. Copy it somewhere else to keep it.
+- `lazyxcode last --json` reports an archive's `archivePath`, and an export's `archivePath` and the `exportedPath` of the file it wrote.
 
 ### Unified log
 
@@ -268,6 +286,7 @@ Press `?` in the app for the full list.
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |
+| `A` | Archive, or export an archive |
 | `x` | Cancel the selected activity |
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |
@@ -276,7 +295,7 @@ Press `?` in the app for the full list.
 | `u` | Unified log of the selected run |
 | `f` | Unified log filters |
 | `y` | Copy output |
-| `Y` | Copy the crash report path of a crashed run |
+| `Y` | Copy the crash report path of a crashed run, or the path of an archive or exported file |
 | `[` / `]` | Older / newer raw log page |
 | `o` | Open the project in Xcode |
 | `i` | Show log, result, and project paths |
@@ -305,8 +324,9 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 
 | What | Location |
 | --- | --- |
-| Preferences, history, logs, test results | `$XDG_STATE_HOME/lazyxcode` (default `~/.local/state/lazyxcode`) |
+| Preferences, history, logs, test results, exported apps | `$XDG_STATE_HOME/lazyxcode` (default `~/.local/state/lazyxcode`) |
 | DerivedData and Cloud artifacts | `$XDG_CACHE_HOME/lazyxcode` (default `~/.cache/lazyxcode`) |
+| Archives | `~/Library/Developer/Xcode/Archives`, where Xcode keeps its own |
 
 lazyxcode keeps the newest 100 activities. `c` clears only this project's managed DerivedData. Xcode's global DerivedData is never touched.
 
