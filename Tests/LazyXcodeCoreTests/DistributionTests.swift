@@ -120,7 +120,8 @@ private func plist(_ data: Data) throws -> [String: String] {
     let calls = await runner.calls
     let export = try #require(calls.first { $0.contains("-exportArchive") })
     #expect(export.contains(path))
-    #expect(export.contains("-allowProvisioningUpdates"))
+    // Xcode may sign only with what is already on this Mac, and may not create certificates or change profiles.
+    #expect(!export.contains("-allowProvisioningUpdates"))
     #expect(
         try plist(#require(await runner.exportOptions.first)) == [
             "method": "release-testing", "signingStyle": "automatic", "destination": "export",

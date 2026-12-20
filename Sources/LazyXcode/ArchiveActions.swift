@@ -153,6 +153,14 @@ extension WorkspaceModel {
 }
 
 extension BuildRecord {
+    /// How to fix an export that Xcode couldn't sign, since lazyxcode never lets Xcode create certificates or change
+    /// profiles.
+    static let exportSigningHelp = [
+        "If the export couldn't be signed: lazyxcode uses only the certificates and profiles on this Mac,",
+        "and never creates or changes them. Add the distribution certificate and profiles for the method you",
+        "chose, such as by downloading them in Xcode > Settings > Accounts > Download Manual Profiles,",
+        "or export with an options plist that names them with signingStyle manual.",
+    ]
     /// The archive that an archive made, or the file that an export wrote, once it has succeeded.
     var outputPath: String? {
         guard phase == .succeeded else { return nil }
@@ -173,6 +181,7 @@ extension BuildRecord {
             guard let export else { return nil }
             var lines = ["EXPORT", "  \(export.options) · export only, nothing uploaded"]
             if let archivePath { lines.append("  Archive: \(archivePath)") }
+            if phase == .buildFailed { lines += [""] + Self.exportSigningHelp }
             if let path = outputPath {
                 lines += ["  Exported: \(path)", "", "[Enter] Copy or show in Finder   [Y] Copy path"]
             }

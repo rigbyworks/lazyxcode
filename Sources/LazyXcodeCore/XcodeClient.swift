@@ -231,12 +231,12 @@ public struct XcodeClient: Sendable {
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
     }
-    /// The arguments of an export. `-allowProvisioningUpdates` lets automatic signing fetch the distribution
-    /// profiles that the archive's development signing didn't need, as Organizer does.
+    /// The arguments of an export. They leave out `-allowProvisioningUpdates`, so Xcode signs only with the
+    /// certificates and profiles already on this Mac, and never creates a certificate or changes the team's profiles.
     public static func exportArguments(archive: String, export: ExportDetails) -> [String] {
         [
             "-exportArchive", "-archivePath", archive, "-exportOptionsPlist", export.optionsPath, "-exportPath",
-            export.directory, "-allowProvisioningUpdates",
+            export.directory,
         ]
     }
     /// Exports the record's archive and returns the file Xcode wrote, such as `App.ipa`, or the export folder when

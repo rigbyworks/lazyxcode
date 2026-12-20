@@ -11,6 +11,9 @@ private actor Xcodebuild: CommandRunning {
     var calls: [[String]] = []
     /// The `destination` of each export's options plist.
     var exportDestinations: [String] = []
+    /// Fails exports the way Xcode does without a distribution certificate.
+    var exportFails = false
+    func failExports() { exportFails = true }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         calls.append([executable] + arguments)
         guard executable == "xcodebuild" else { return Data() }
@@ -32,6 +35,12 @@ private actor Xcodebuild: CommandRunning {
         } else if let options = value(after: "-exportOptionsPlist"), let directory = value(after: "-exportPath") {
             let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: options), format: nil)
             exportDestinations.append((plist as? [String: Any])?["destination"] as? String ?? "")
+            if exportFails {
+                let failure =
+                    "error: exportArchive: No signing certificate \"iOS Distribution\" found\n** EXPORT FAILED **\n"
+                output?(Data(failure.utf8))
+                throw AppError("xcodebuild exited 70:\n" + failure)
+            }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: directory.appendingPathComponent("App.ipa").path, contents: nil)
             output?(Data("Exported App to: \(directory.path)\n** EXPORT SUCCEEDED **\n".utf8))
@@ -215,5 +224,35 @@ private actor Xcodebuild: CommandRunning {
     await model.queuedRequests.values.first?.value
     #expect(model.records.isEmpty)
     #expect(await project.xcode.calls.isEmpty)
+    await model.shutdown()
+}
+
+@Test @MainActor func aFailedExportSaysHowToFixSigningWithoutLettingXcodeChangeProfiles() async throws {
+    let project = try ArchiveProject(target: ArchiveProject.iPhone)
+    let model = project.model
+    await project.xcode.failExports()
+    let store = try #require(model.manager?.store)
+    let path = store.archiveURL(scheme: "App", date: Date(), id: UUID().uuidString)
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    try PropertyListSerialization.data(fromPropertyList: ["SchemeName": "App"], format: .xml, options: 0)
+        .write(to: path.appendingPathComponent("Info.plist"))
+    try store.recordArchive(path: path.path, scheme: "App", destination: ArchiveProject.iPhone, createdAt: Date())
+    model.startExport(try #require(store.archives().first), .method(.appStoreConnect))
+
+    let export = try await project.finished(.export)
+    #expect(export.phase == .buildFailed)
+    #expect(export.outputPath == nil)
+    model.selectRecord(export.id)
+    await model.historyLoad?.value
+    let text = model.displayedText
+    #expect(text.contains("error: Signing — No signing certificate \"iOS Distribution\" found"))
+    #expect(text.contains("EXPORT\n  App Store Connect · export only, nothing uploaded"))
+    #expect(text.contains(BuildRecord.exportSigningHelp.joined(separator: "\n")))
+    #expect(!text.contains("Exported:"))
+    let calls = await project.xcode.calls.filter { $0.first == "xcodebuild" }
+    #expect(calls.count == 1)
+    #expect(!calls.contains { $0.contains("-allowProvisioningUpdates") })
+    model.pane = 2
+    #expect(!model.footer(width: 200).contains("[Y] Copy path"))
     await model.shutdown()
 }
