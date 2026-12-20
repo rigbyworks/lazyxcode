@@ -18,6 +18,7 @@ cd "$work_dir"
 "$executable" destinations --help | grep -q -- '--scheme <name>'
 "$executable" mcp --help | grep -q 'claude mcp add lazyxcode'
 "$executable" build --help | grep -q -- '--standalone'
+"$executable" test --help | grep -q -- '--watch'
 "$executable" --help | grep -q 'lazyxcode lsp setup'
 "$executable" lsp --help | grep -q 'add it to .gitignore'
 "$executable" bsp --help | grep -q 'Usage: lazyxcode bsp'
@@ -59,6 +60,12 @@ build_empty_status=$?
 run_empty_status=$?
 "$executable" build --only AppTests > build-only.txt 2>&1
 build_only_status=$?
+"$executable" build --watch > build-watch-empty.txt 2>&1
+build_watch_empty_status=$?
+"$executable" run --watch > run-watch.txt 2>&1
+run_watch_status=$?
+"$executable" test --watch --json > test-watch-json.txt 2>&1
+test_watch_json_status=$?
 "$executable" last --json > last-empty.json 2>&1
 last_empty_status=$?
 "$executable" logs --bogus > logs-bogus.txt 2>&1
@@ -77,6 +84,12 @@ test "$build_only_status" = 2
 grep -q 'No .xcworkspace or .xcodeproj' build-empty.txt
 grep -q '"status" : "usage_error"' run-empty.json
 grep -q -- '--only applies to lazyxcode test' build-only.txt
+test "$build_watch_empty_status" = 2
+grep -q 'No .xcworkspace or .xcodeproj' build-watch-empty.txt
+test "$run_watch_status" = 2
+grep -q -- '--watch applies to lazyxcode build and test' run-watch.txt
+test "$test_watch_json_status" = 2
+grep -q -- "--watch can't be combined with --json" test-watch-json.txt
 test "$last_empty_status" = 2
 grep -q '"status" : "usage_error"' last-empty.json
 test "$logs_bogus_status" = 2

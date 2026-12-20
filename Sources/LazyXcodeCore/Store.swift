@@ -84,9 +84,11 @@ public struct Preferences: Codable, Sendable {
     public var cloudProducts: [String: String] = [:]
     public var cloudWorkflows: [String: String] = [:]
     public var coverageDisabled: [String: Bool] = [:]
+    /// The `WatchMode` of each project that isn't off.
+    public var watch: [String: String] = [:]
     public init() {}
     enum CodingKeys: String, CodingKey {
-        case version, containers, schemes, simulators, cloudProducts, cloudWorkflows, coverageDisabled
+        case version, containers, schemes, simulators, cloudProducts, cloudWorkflows, coverageDisabled, watch
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -96,6 +98,7 @@ public struct Preferences: Codable, Sendable {
         cloudProducts = try values.decodeIfPresent([String: String].self, forKey: .cloudProducts) ?? [:]
         cloudWorkflows = try values.decodeIfPresent([String: String].self, forKey: .cloudWorkflows) ?? [:]
         coverageDisabled = try values.decodeIfPresent([String: Bool].self, forKey: .coverageDisabled) ?? [:]
+        watch = try values.decodeIfPresent([String: String].self, forKey: .watch) ?? [:]
     }
     public static func load(root: URL = Store.stateRoot) throws -> Preferences {
         let url = root.appendingPathComponent("preferences.json")

@@ -8,6 +8,7 @@ enum CLI {
     static let help = """
         Usage: lazyxcode [--help | --version | --snapshot]
                lazyxcode build | run | test [--scheme <name>] [--destination <udid|name>] [--json] [--standalone]
+               lazyxcode build | test --watch
                lazyxcode last [--kind build|run|test] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow [--unified]]
@@ -26,6 +27,7 @@ enum CLI {
           build       Build without the TUI, using the saved scheme and destination. See lazyxcode build --help.
           run         Build, run, and stream the app's output. See lazyxcode run --help.
           test        Build and run tests. Add --only <test> for some. See lazyxcode test --help.
+                      Add --watch to build or test again after each change to the project's files.
           last        Show the latest build, run, or test result. See lazyxcode last --help.
           activities  List recent builds, runs, and tests with their IDs.
           logs        Print or follow the app's console output, or with --follow --unified its

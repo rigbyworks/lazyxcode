@@ -372,6 +372,73 @@ let testTargetCompileError = """
     #expect(await command.value.status == 130)
 }
 
+@Test func watchOptionsParse() throws {
+    #expect(try ActivityCommand.parse(.build, ["--watch"]).watch)
+    #expect(try ActivityCommand.parse(.test, ["--only", "AppTests", "--watch"]).watch)
+    #expect(!(try ActivityCommand.parse(.test, []).watch))
+    #expect(throws: ActivityCommand.UsageError("--watch applies to lazyxcode build and test")) {
+        try ActivityCommand.parse(.run, ["--watch"])
+    }
+    #expect(throws: ActivityCommand.UsageError("--watch can't be combined with --json")) {
+        try ActivityCommand.parse(.test, ["--watch", "--json"])
+    }
+    #expect(ActivityCommand.help(.build).contains("--watch"))
+    #expect(!ActivityCommand.help(.run).contains("--watch"))
+}
+
+@Test @MainActor func buildWatchBuildsAgainAfterEachChangeUntilInterrupted() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    // Discovered as lazyxcode does, so the path resolves /var to /private/var as FSEvents reports it.
+    let project = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
+    let (events, changes) = AsyncStream.makeStream(of: [String].self)
+    let standard = Mutex("")
+    let xcode = fixture.xcode
+    let command = Task {
+        await ActivityCommand.run(
+            .build, ["--watch"], directory: fixture.project, client: XcodeClient(runner: xcode),
+            stateRoot: fixture.state, cacheRoot: fixture.cache,
+            output: ActivityCommand.Output(
+                standard: { line in standard.withLock { $0 += line + "\n" } },
+                error: { line in standard.withLock { $0 += line + "\n" } },
+                console: { _, _ in }),
+            watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
+    }
+    func waitUntil(_ condition: () throws -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while try !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try condition())
+    }
+    // Builds once at the start.
+    try await waitUntil {
+        standard.withLock {
+            $0.contains("Build succeeded") && $0.hasSuffix("Watching for changes. Press Ctrl-C to stop.\n")
+        }
+    }
+    #expect(standard.withLock { $0.hasPrefix("Watching \(project.path) for changes. Press Ctrl-C to stop.\n") })
+    #expect(try fixture.history().map(\.phase) == [.succeeded])
+
+    // Ignored changes start nothing. A change in the project starts a build.
+    await xcode.blockBuilds()
+    changes.yield([project.appendingPathComponent(".build/debug/App.o").path])
+    changes.yield([project.appendingPathComponent("Sources/App.swift").path])
+    try await waitUntil { try fixture.history().first?.phase == .building }
+    #expect(standard.withLock { $0.contains("\nSources/App.swift changed. Starting the build...\n") })
+    #expect(try fixture.history().count == 2)
+
+    // A change during a build cancels it and builds again.
+    changes.yield([project.appendingPathComponent("Sources/Model.swift").path])
+    try await waitUntil { try fixture.history().count == 3 && fixture.history().first?.phase == .building }
+    #expect(standard.withLock { $0.contains("\nSources/Model.swift changed. Restarting the build...\n") })
+    #expect(try fixture.history().map(\.phase) == [.building, .cancelled, .succeeded])
+
+    // Ctrl-C stops the build and the watch.
+    command.cancel()
+    #expect(await command.value == 130)
+    #expect(try fixture.history().map(\.phase) == [.cancelled, .cancelled, .succeeded])
+}
+
 @Test @MainActor func cachedSimulatorThatWasDeletedIsAUsageError() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

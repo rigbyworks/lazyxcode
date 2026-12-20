@@ -49,6 +49,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
 - **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
+- **Watch mode** builds, runs, or tests again each time you save a file in the project. Press `w`.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
 - **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators is an incremental build. A second copy is made only while two builds run at once.
@@ -65,6 +66,18 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 4. Select a finished test activity in Activity and press Enter to see failures, coverage, and attachments, or rerun failed tests.
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
 6. Press `:` to search every available action.
+
+### Build, run, or test on every save
+
+Press `w` and choose what lazyxcode does when a file in the project changes: **Build**, **Build and run**, or **Test**, which runs the same tests as the latest test run of the selected scheme, or all tests if there's none. Choose **Off** to stop. Watch mode is off until you turn it on, and lazyxcode remembers the choice for each project.
+
+- The Build pane's title shows the action while watch mode is on, such as `[1] Build · Watch: Test`.
+- lazyxcode waits until files have been quiet for 500 ms, then starts the action once for all the changes.
+- If the activity that watch mode started is still running when another change lands, lazyxcode cancels it, waits for it to stop, and starts again. A run's app quits first.
+- Changes under the directory that holds the project or workspace count, including new, deleted, and renamed files. Changes in `DerivedData`, `.git`, `.build`, Xcode's `xcuserdata`, `.DS_Store` files, and files that git ignores don't.
+- It uses the scheme and destination selected when the change lands. While Cloud mode is showing, changes start nothing.
+
+From a shell, `lazyxcode build --watch` and `lazyxcode test --watch` do the same. See [Build, run, and test from a shell](#build-run-and-test-from-a-shell).
 
 ### Open diagnostics in your editor
 
@@ -131,8 +144,10 @@ lazyxcode run                                     # streams app output until the
 lazyxcode test --only AppTests/LoginTests         # one test target, class, or test; repeat for more
 lazyxcode build --scheme App --destination "iPhone 16"
 lazyxcode test --json                             # one JSON document for tools
+lazyxcode test --watch                            # test now and again after each change, until Ctrl-C
 ```
 
+- `--watch`, for `build` and `test`, builds or tests at once and again each time files in the current directory change, with the same 500 ms wait, ignored files, and cancelling of an activity still running as [watch mode](#build-run-or-test-on-every-save). `test --watch` runs the tests that `--only` names, or all of them. It prints a line naming the changed file before each one and runs until you press Ctrl-C, which exits with status 130. It can't be combined with `--json`.
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
 - `--json` prints the status, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
@@ -268,6 +283,7 @@ Press `?` in the app for the full list.
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |
+| `w` | Watch files: build, run, or test after each save |
 | `x` | Cancel the selected activity |
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |

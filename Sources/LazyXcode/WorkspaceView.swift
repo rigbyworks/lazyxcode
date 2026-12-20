@@ -191,6 +191,7 @@ struct WorkspaceView: View {
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
+        case .character("w"): model.watchMenu()
         case .character("x"): model.cancelSelected()
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
@@ -240,6 +241,7 @@ struct WorkspaceView: View {
           b               Build
           r               Build and run
           t               All / unit / UI / individual tests and coverage
+          w               Watch files: build, run, or test after each change
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations
@@ -402,7 +404,8 @@ private struct BuildPane: View {
     var expanded: Bool { height >= (state.cloudMode ? 10 : 8) }
     var body: some View {
         Pane(
-            title: state.cloudMode ? "[1] Build · read only" : "[1] Build",
+            title: state.cloudMode
+                ? "[1] Build · read only" : "[1] Build" + (state.watch.map { " · Watch: \($0)" } ?? ""),
             focused: state.focused, width: width, height: height
         ) {
             ForEach(Array(state.settings.enumerated()), id: \.offset) { index, setting in
@@ -757,6 +760,7 @@ extension WorkspaceModel {
                     self.queue(.run)
                 },
                 MenuItem("Run tests...") { self.testMenu() },
+                MenuItem("Watch files...") { self.watchMenu() },
                 MenuItem("Inspect test activity") {
                     if let record = self.selectedRecord { self.openTestActivity(record) }
                 },

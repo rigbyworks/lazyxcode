@@ -132,6 +132,20 @@ final class WorkspaceModel {
     /// Runs an editor and returns its exit status. Tests replace it.
     @ObservationIgnored var launchEditor: @MainActor (EditorCommand) async throws -> Int32 = WorkspaceModel.runEditor
     @ObservationIgnored var editing = false
+    /// Starts the watch mode's action after files in the project change.
+    @ObservationIgnored var watchTask: Task<Void, Never>?
+    /// The activity that watch mode started last, which the next change cancels if it still runs.
+    @ObservationIgnored var watchRecordID: String?
+    /// Cancels the watched activity, waits for it to end, then starts the next one. Changes during it join it.
+    @ObservationIgnored var watchRestart: Task<Void, Never>?
+    @ObservationIgnored var watchRestartID = UUID()
+    /// The changes the next watched activity is for.
+    @ObservationIgnored var watchChanges: [String] = []
+    /// The project's file changes in batches. Tests replace FSEvents.
+    @ObservationIgnored var fileEvents: @Sendable (URL) -> AsyncStream<[String]> = FileEvents.stream
+    @ObservationIgnored var watchDebounce: Duration = .milliseconds(500)
+    /// Where preferences are saved. Tests use a temporary directory.
+    @ObservationIgnored var preferencesRoot = Store.stateRoot
 
     @ObservationIgnored let client: XcodeClient
     @ObservationIgnored var managers: [String: BuildManager] = [:]
@@ -248,7 +262,9 @@ final class WorkspaceModel {
         }
     }
     func savePreferences() {
-        do { try preferences.save() } catch { status = "Could not save preferences: \(error.localizedDescription)" }
+        do { try preferences.save(root: preferencesRoot) } catch {
+            status = "Could not save preferences: \(error.localizedDescription)"
+        }
     }
     func chooseContainer(_ value: Container, measureCache: Bool = true) {
         cancelPending()
@@ -302,7 +318,9 @@ final class WorkspaceModel {
             }
             reload(useCache: true)
             if measureCache { refreshCacheSize() }
+            startWatching()
         } catch {
+            stopWatching()
             manager = nil
             openMarker = nil
             status = error.localizedDescription
@@ -467,46 +485,51 @@ final class WorkspaceModel {
         preferences.simulators[container.path + "\0" + scheme] = id
         savePreferences()
     }
+    /// - Parameter onStart: Called with the activity's ID once it has started.
+    /// - Returns: The request, which ends once the activity has started or failed to, or nil when nothing starts
+    ///   now, such as while the low disk space warning asks first.
+    @discardableResult
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
-        original: BuildRecord? = nil
-    ) {
-        guard !shuttingDown, !cloudMode, let manager else { return }
+        original: BuildRecord? = nil, onStart: (@MainActor (String) -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        guard !shuttingDown, !cloudMode, let manager else { return nil }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
-            return
+            return nil
         }
         guard let destination = original?.simulator ?? destination, !(original?.scheme ?? scheme).isEmpty else {
             status = "Choose a scheme and destination first"
-            return
+            return nil
         }
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
         let coverage = original?.coverage ?? coverage
         let token = generation
-        func start() {
-            guard !shuttingDown, !cloudMode, token == generation else { return }
-            self.start(
+        func start() -> Task<Void, Never>? {
+            guard !shuttingDown, !cloudMode, token == generation else { return nil }
+            return self.start(
                 manager, operation, container: container, scheme: scheme, destination: destination,
-                targets: targets, scope: scope, coverage: coverage)
+                targets: targets, scope: scope, coverage: coverage, onStart: onStart)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
         {
             // Clearing other projects finishes after the menu closes, so start what was asked for even if
             // the selection has changed since, and nothing at all if the project has.
-            warnLowSpace(free, then: start)
-            return
+            warnLowSpace(free) { _ = start() }
+            return nil
         }
-        start()
+        return start()
     }
     private func start(
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
-        destination: Destination, targets: [String], scope: String, coverage: Bool
-    ) {
+        destination: Destination, targets: [String], scope: String, coverage: Bool,
+        onStart: (@MainActor (String) -> Void)?
+    ) -> Task<Void, Never> {
         let token = generation
         let requestID = UUID()
-        queuedRequests[requestID] = Task {
+        let request = Task {
             defer { queuedRequests[requestID] = nil }
             do {
                 let id = try await manager.start(
@@ -518,9 +541,12 @@ final class WorkspaceModel {
                 pane = 2
                 if operation == .discoverTests { discoveryRecordID = id }
                 status = "Started \(operation.rawValue)"
+                onStart?(id)
                 syncTerminalStatus()
             } catch { if !Task.isCancelled && token == generation { status = error.localizedDescription } }
         }
+        queuedRequests[requestID] = request
+        return request
     }
     func tick() {
         guard !shuttingDown else { return }
@@ -979,7 +1005,7 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch,
+                simulatorCreation, sourceFileSearch, watchTask, watchRestart,
             ].compactMap { $0 }
             + Array(queuedRequests.values)
         for task in background { task.cancel() }

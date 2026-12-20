@@ -1,0 +1,217 @@
+import Foundation
+import LazyXcodeCore
+import SwiftTUI
+import SwiftTUICLI
+import Synchronization
+import Testing
+
+@testable import LazyXcode
+
+/// Builds that run until cancelled. While stops are held, a cancelled build keeps going until the test releases it,
+/// like xcodebuild cleaning up after SIGTERM. Ignores nothing for `git check-ignore`.
+private actor SlowXcode: CommandRunning {
+    var builds: [[String]] = []
+    var holdStops = false
+    var gates: [CheckedContinuation<Void, Never>] = []
+    var stopping: Int { gates.count }
+    func holdStopping() { holdStops = true }
+    func releaseStops() {
+        holdStops = false
+        for gate in gates { gate.resume() }
+        gates = []
+    }
+    func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        guard executable == "xcodebuild", arguments.last == "build" || arguments.last == "test" else {
+            if executable == "/bin/sh" { throw AppError("git exited 1") }
+            return Data()
+        }
+        builds.append(arguments)
+        output?(Data("SwiftCompile normal arm64 /src/App.swift\n".utf8))
+        do { try await Task.sleep(for: .seconds(60)) } catch {
+            if holdStops { await withCheckedContinuation { gates.append($0) } }
+            throw CancellationError()
+        }
+        return Data()
+    }
+}
+
+/// A project in a temporary directory, with a model whose file events the test sends.
+@MainActor private struct WatchFixture {
+    let root: URL
+    let project: URL
+    let model: WorkspaceModel
+    let xcode: SlowXcode
+    let events: AsyncStream<[String]>.Continuation
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent("App")
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+        // Discovered as lazyxcode does, so the path resolves /var to /private/var as FSEvents reports it.
+        let container = try #require(try Container.discover(in: directory).first)
+        project = URL(fileURLWithPath: container.path).deletingLastPathComponent()
+        xcode = SlowXcode()
+        let state = root.appendingPathComponent("state")
+        let store = ProjectStore(
+            container: container, stateRoot: state, cacheRoot: root.appendingPathComponent("cache"))
+        model = WorkspaceModel(containers: [container], client: XcodeClient(runner: xcode))
+        model.preferencesRoot = state
+        let manager = try BuildManager(store: store, client: model.client)
+        model.manager = manager
+        model.managers[container.path] = manager
+        model.scheme = "App"
+        model.destinations = [Destination(id: "phone", name: "Phone", platform: "iOS Simulator")]
+        model.destinationID = "phone"
+        model.status = "Ready"
+        model.watchDebounce = .milliseconds(20)
+        let (stream, events) = AsyncStream.makeStream(of: [String].self)
+        self.events = events
+        model.fileEvents = { _ in stream }
+    }
+    func save(_ relative: String) { events.yield([project.appendingPathComponent(relative).path]) }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+    func preferences() throws -> Preferences { try Preferences.load(root: root.appendingPathComponent("state")) }
+}
+
+@MainActor private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = Date().addingTimeInterval(30)
+    while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(condition())
+}
+
+@MainActor private func render(_ model: WorkspaceModel) -> String {
+    RenderOnce.render(
+        WorkspaceView(model: model, live: false).frame(width: 110, height: 28), width: 110,
+        environment: ["NO_COLOR": "1"], isStdoutTTY: false)
+}
+
+@Test @MainActor func watchIsOffByDefaultAndTheBuildPaneShowsTheChosenAction() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    #expect(model.watchMode == .off)
+    #expect(!render(model).contains("Watch:"))
+    // Off: a saved file starts nothing.
+    model.startWatching()
+    #expect(model.watchTask == nil)
+    let view = WorkspaceView(model: model, live: false)
+    #expect(view.handle(KeyPress(.character("w"))) == .handled)
+    #expect(model.menu?.title == "Watch files")
+    #expect(model.menu?.items.map(\.title) == ["Off", "Build", "Build and run", "Test: All tests"])
+    #expect(model.menu?.filtered[model.menu?.index ?? 0].id == "off")
+    _ = view.handle(KeyPress(.arrowDown))
+    _ = view.handle(KeyPress(.return))
+    #expect(model.watchMode == .build)
+    #expect(model.status == "Watching for changes: build after each save")
+    // Plain-text rendering replaces the title's "·" with "?".
+    #expect(render(model).contains("[1] Build ? Watch: Build"))
+    // Saved per project.
+    #expect(try fixture.preferences().watch == [model.container.path: "build"])
+
+    _ = view.handle(KeyPress(.character("w")))
+    #expect(model.menu?.filtered[model.menu?.index ?? 0].id == "build")
+    model.setWatchMode(.off)
+    #expect(model.watchTask == nil)
+    #expect(!render(model).contains("Watch:"))
+    #expect(try fixture.preferences().watch.isEmpty)
+    await model.shutdown()
+}
+
+@Test @MainActor func savingAFileStartsTheWatchedActionOnce() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    model.setWatchMode(.build)
+    // Changes in build output and version control start nothing.
+    fixture.save(".git/index")
+    fixture.save("DerivedData/App/Build.o")
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(model.records.isEmpty)
+    fixture.save("Sources/App.swift")
+    fixture.save("Sources/Model.swift")
+    try await waitUntil { model.records.first?.phase == .building }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(model.records.count == 1)
+    #expect(model.records.first?.operation == .build)
+    #expect(model.status == "2 files changed · started build")
+    #expect(model.watchRecordID == model.records.first?.id)
+    await model.shutdown()
+}
+
+@Test @MainActor func aChangeDuringASlowCancellationRestartsTheActivityOnce() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    let xcode = fixture.xcode
+    model.setWatchMode(.build)
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.first?.phase == .building }
+    let first = try #require(model.records.first?.id)
+
+    // The build takes a while to stop. Changes meanwhile wait for it rather than failing to start over it.
+    await xcode.holdStopping()
+    fixture.save("Sources/App.swift")
+    var stopping = 0
+    while stopping == 0 {
+        try await Task.sleep(for: .milliseconds(10))
+        stopping = await xcode.stopping
+    }
+    fixture.save("Sources/Model.swift")
+    fixture.save("Sources/View.swift")
+    try await waitUntil { model.watchChanges.count == 3 }
+    #expect(model.records.count == 1)
+    #expect(model.records.first?.phase == .building)
+    #expect(model.status == "Stopping the previous build for new changes...")
+
+    // Once it has stopped, one build starts for all three changes.
+    await xcode.releaseStops()
+    try await waitUntil { model.records.count == 2 && model.watchRestart == nil }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(model.records.count == 2)
+    #expect(model.records.first { $0.id == first }?.phase == .cancelled)
+    #expect(model.records.first?.phase == .building)
+    #expect(model.watchRecordID == model.records.first?.id)
+    #expect(model.status == "3 files changed · started build")
+    #expect(await xcode.builds.count == 2)
+    await model.shutdown()
+}
+
+@Test @MainActor func turningWatchOffDuringACancellationStartsNothing() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    model.setWatchMode(.build)
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.first?.phase == .building }
+    await fixture.xcode.holdStopping()
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.watchRestart != nil }
+    model.setWatchMode(.off)
+    await fixture.xcode.releaseStops()
+    try await waitUntil { model.records.first?.phase.active == false }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(model.records.count == 1)
+    #expect(model.records.first?.phase == .cancelled)
+    await model.shutdown()
+}
+
+@Test @MainActor func watchedTestsRunTheLatestTestSet() async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    model.queue(.test, targets: ["AppTests/LoginTests"], scope: "AppTests/LoginTests")
+    try await waitUntil { model.records.first?.phase == .testing || model.records.first?.phase == .building }
+    model.cancelSelected()
+    try await waitUntil { model.manager?.active == false }
+    model.setWatchMode(.test)
+    model.watchMenu()
+    #expect(model.menu?.items.last?.title == "Test: AppTests/LoginTests")
+    model.closeMenu()
+    #expect(render(model).contains("[1] Build ? Watch: Test"))
+    fixture.save("Sources/App.swift")
+    try await waitUntil { model.records.count == 2 }
+    #expect(model.records.first?.operation == .test)
+    #expect(model.records.first?.testTargets == ["AppTests/LoginTests"])
+    #expect(model.records.first?.testScope == "AppTests/LoginTests")
+    await model.shutdown()
+}
