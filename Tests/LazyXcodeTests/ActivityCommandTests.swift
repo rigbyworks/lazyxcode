@@ -400,8 +400,25 @@ let testTargetCompileError = """
     #expect(throws: ActivityCommand.UsageError("--watch can't be combined with --json")) {
         try ActivityCommand.parse(.test, ["--watch", "--json"])
     }
+    #expect(throws: ActivityCommand.UsageError("--watch applies to lazyxcode build and test")) {
+        try ActivityCommand.parse(.analyze, ["--watch"])
+    }
+    #expect(!(try ActivityCommand.parse(.analyze, ["--json"]).watch))
     #expect(ActivityCommand.help(.build).contains("--watch"))
+    #expect(ActivityCommand.help(.test).contains("--watch"))
     #expect(!ActivityCommand.help(.run).contains("--watch"))
+    #expect(!ActivityCommand.help(.analyze).contains("--watch"))
+}
+
+/// Waits on the main actor, where the watch loop and the activity it starts run too. Counting polls rather than wall
+/// time keeps a main actor that other tests keep busy from running out the wait before that work gets its turn.
+@MainActor func pollUntil(_ condition: () throws -> Bool, polls: Int = 3000) async throws {
+    var remaining = polls
+    while try !condition() && remaining > 0 {
+        remaining -= 1
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try condition())
 }
 
 @Test @MainActor func buildWatchBuildsAgainAfterEachChangeUntilInterrupted() async throws {
@@ -423,11 +440,7 @@ let testTargetCompileError = """
                 console: { _, _ in }),
             watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
     }
-    func waitUntil(_ condition: () throws -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(30)
-        while try !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(try condition())
-    }
+    func waitUntil(_ condition: () throws -> Bool) async throws { try await pollUntil(condition) }
     // Builds once at the start.
     try await waitUntil {
         standard.withLock {
@@ -476,11 +489,7 @@ let testTargetCompileError = """
                 console: { _, _ in }),
             watchEvents: { _ in events }, watchDebounce: .milliseconds(20))
     }
-    func waitUntil(_ condition: () throws -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(30)
-        while try !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(try condition())
-    }
+    func waitUntil(_ condition: () throws -> Bool) async throws { try await pollUntil(condition) }
     func waiting() -> Int { standard.withLock { $0.components(separatedBy: "Watching for changes.").count - 1 } }
     try await waitUntil { waiting() == 1 }
     changes.yield([project.appendingPathComponent("Sources/App.swift").path])

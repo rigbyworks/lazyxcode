@@ -85,17 +85,15 @@ private actor SlowXcode: CommandRunning {
     func preferences() throws -> Preferences { try Preferences.load(root: root.appendingPathComponent("state")) }
 }
 
-@MainActor private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = Date().addingTimeInterval(30)
-    while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(condition())
-}
+/// Waits by counting polls rather than wall time, like `pollUntil`, since the model works on the main actor too.
+@MainActor private func waitUntil(_ condition: () -> Bool) async throws { try await pollUntil(condition) }
 
 /// Waits until a cancelled build or app is held from stopping.
 @MainActor private func waitUntilStopping(_ xcode: SlowXcode) async throws {
-    let deadline = Date().addingTimeInterval(30)
     var stopping = await xcode.stopping
-    while stopping == 0 && Date() < deadline {
+    var remaining = 3000
+    while stopping == 0 && remaining > 0 {
+        remaining -= 1
         try await Task.sleep(for: .milliseconds(10))
         stopping = await xcode.stopping
     }

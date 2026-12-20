@@ -12,7 +12,7 @@ enum ActivityCommand {
 
     static func help(_ operation: LazyXcodeCore.Operation) -> String {
         let test = operation == .test
-        let watches = operation != .run
+        let watches = operation == .build || operation == .test
         let summary =
             switch operation {
             case .run: "Build and run the app. App output streams until the app exits or you press Ctrl-C."
@@ -147,7 +147,7 @@ enum ActivityCommand {
             case "--relaunch" where inline == nil: relaunch = true
             case "--json" where inline == nil: options.json = true
             case "--standalone" where inline == nil: options.standalone = true
-            case "--watch" where inline == nil && operation != .run: options.watch = true
+            case "--watch" where inline == nil && (operation == .build || operation == .test): options.watch = true
             case "--help" where inline == nil, "-h": options.help = true
             default:
                 throw UsageError(
