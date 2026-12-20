@@ -371,3 +371,58 @@ private actor SettingsXcode: CommandRunning {
     #expect(loaded.contains("8 settings"))
     await model.shutdown()
 }
+
+/// The Build settings view takes typing only while it's open, so URL entry and the simulator actions keep their keys.
+@Test @MainActor func buildSettingsLeaveSimulatorActionsAndURLEntryWorking() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("lazyxcode-settings-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = "5C2F8D2E-7B7A-4B4A-9E1D-6A8F0C1B2D3E"
+    let runner = SimulatorActionRunner(settingsBundleIDs: [id: "com.example.app"])
+    let model = WorkspaceModel(
+        containers: [Container(kind: .project, name: "App.xcodeproj", path: root.path + "/App.xcodeproj")],
+        client: XcodeClient(runner: runner))
+    model.preferencesRoot = root.appendingPathComponent("state")
+    model.scheme = "App"
+    model.destinations = [
+        Destination(id: id, name: "QA phone", os: "27.0", platform: "iOS Simulator", state: "Booted")
+    ]
+    model.destinationID = id
+    let view = WorkspaceView(model: model, live: false)
+
+    _ = view.handle(KeyPress(.character("s")))
+    await settled(model)
+    type("bundle", into: view)
+    #expect(render(view).contains("PRODUCT_BUNDLE_IDENTIFIER = com.example.app"))
+    _ = view.handle(KeyPress(.escape))
+    _ = view.handle(KeyPress(.escape))
+    #expect(model.settingsBrowser == nil)
+
+    // The new entry sits with the project's setup, apart from the simulator and test entries.
+    _ = view.handle(KeyPress(.character(":")))
+    let titles = try #require(model.menu?.items.map(\.title))
+    let index = try #require(titles.firstIndex(of: "Search and compare build settings"))
+    #expect(titles[index - 1] == "Set up editor completion (buildServer.json)")
+    #expect(titles[index + 1] == "Reload schemes and destinations")
+
+    type("Open URL", into: view)
+    _ = view.handle(KeyPress(.return))
+    _ = view.handle(KeyPress(.return))
+    #expect(model.textPrompt != nil)
+    // s is text in the URL prompt, and Ctrl-U clears the prompt.
+    type("s", into: view)
+    #expect(model.textPrompt?.text == "s")
+    #expect(model.settingsBrowser == nil)
+    _ = view.handle(KeyPress(.character("u"), modifiers: .ctrl))
+    #expect(model.textPrompt?.text == "")
+    type("myapp://settings", into: view)
+    _ = view.handle(KeyPress(.return))
+    while let pending = model.pending { await pending.value }
+    #expect(await runner.commands == [["simctl", "openurl", id, "myapp://settings"]])
+
+    // In Devices, s is not the Build settings key.
+    _ = view.handle(KeyPress(.character("d")))
+    _ = view.handle(KeyPress(.character("s")))
+    #expect(model.showingDevices)
+    #expect(model.settingsBrowser == nil)
+    await model.shutdown()
+}

@@ -43,6 +43,12 @@ struct WorkspaceView: View {
                         )
                         .background(.background)
                     }
+                    if let prompt = model.textPrompt {
+                        TextPromptView(
+                            prompt: prompt, width: min(76, width - 2), height: min(8, layout.contentHeight)
+                        )
+                        .background(.background)
+                    }
                     if let menu = model.menu {
                         MenuView(
                             menu: menu, discoveryStatus: model.menuDiscoveryStatus, width: min(76, width - 2),
@@ -88,7 +94,12 @@ struct WorkspaceView: View {
                 model.simulatorDraft?.name = ""
                 return .handled
             }
-            if press.modifiers == .ctrl, model.settingsBrowser != nil, model.menu == nil {
+            if press.modifiers == .ctrl && press.key == .character("u"), model.textPrompt != nil, model.menu == nil {
+                model.textPrompt?.text = ""
+                return .handled
+            }
+            // A URL or payload prompt opened over the view keeps its own Ctrl-U.
+            if press.modifiers == .ctrl, model.settingsBrowser != nil, model.textPrompt == nil, model.menu == nil {
                 switch press.key {
                 case .character("r"): model.reloadBuildSettings()
                 case .character("u"): model.editBuildSettingsFilter { $0 = "" }
@@ -97,6 +108,17 @@ struct WorkspaceView: View {
                 return .handled
             }
             return .ignored
+        }
+        if model.textPrompt != nil && model.menu == nil {
+            switch press.key {
+            case .escape: model.back()
+            case .return: model.submitTextPrompt()
+            case .backspace: if model.textPrompt?.text.isEmpty == false { model.textPrompt?.text.removeLast() }
+            case .character(let character): model.textPrompt?.text.append(character)
+            case .space: model.textPrompt?.text.append(" ")
+            default: break
+            }
+            return .handled
         }
         if model.simulatorDraft != nil && model.menu == nil {
             guard model.simulatorCreation == nil else {
@@ -797,14 +819,13 @@ extension WorkspaceModel {
                 MenuItem("Create simulator") {
                     self.closeMenu()
                     self.newSimulator()
-                },
+                }
+            ]
+            items += targetSimulatorItems()
+            items += [
                 MenuItem("Build") {
                     self.closeMenu()
                     self.queue(.build)
-                },
-                MenuItem("Search and compare build settings") {
-                    self.closeMenu()
-                    self.showBuildSettings()
                 },
                 MenuItem("Build and run") {
                     self.closeMenu()
@@ -825,6 +846,10 @@ extension WorkspaceModel {
                 MenuItem("Set up editor completion (buildServer.json)") {
                     self.closeMenu()
                     self.setUpEditor()
+                },
+                MenuItem("Search and compare build settings") {
+                    self.closeMenu()
+                    self.showBuildSettings()
                 },
                 MenuItem("Reload schemes and destinations") {
                     self.closeMenu()

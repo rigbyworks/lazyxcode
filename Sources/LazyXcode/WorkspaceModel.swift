@@ -39,6 +39,8 @@ final class WorkspaceModel {
     var destinationID = ""
     var manager: BuildManager?
     var preferences: Preferences
+    /// Where `savePreferences` writes. Tests point it at a temporary folder.
+    @ObservationIgnored var preferencesRoot = Store.stateRoot
     var status = "Loading schemes and destinations..."
     var pane = 0
     var showingDevices = false
@@ -56,6 +58,7 @@ final class WorkspaceModel {
     @ObservationIgnored var simulatorRefresh: Task<String?, Never>?
     var simulatorDraft: SimulatorDraft?
     var simulatorCreation: Task<Void, Never>?
+    var textPrompt: TextPrompt?
     @ObservationIgnored var deviceRefreshID = UUID()
     /// The Build settings view, while it's open.
     var settingsBrowser: BuildSettingsBrowser?
@@ -258,7 +261,9 @@ final class WorkspaceModel {
         }
     }
     func savePreferences() {
-        do { try preferences.save() } catch { status = "Could not save preferences: \(error.localizedDescription)" }
+        do { try preferences.save(root: preferencesRoot) } catch {
+            status = "Could not save preferences: \(error.localizedDescription)"
+        }
     }
     func chooseContainer(_ value: Container, measureCache: Bool = true) {
         cancelPending()
@@ -787,6 +792,10 @@ final class WorkspaceModel {
         menuParents = []
     }
     func back() {
+        if textPrompt != nil && menu == nil {
+            textPrompt = nil
+            return
+        }
         // The quit confirmation can open over the name form.
         if simulatorDraft != nil && menu == nil {
             if simulatorCreation != nil { cancelSimulatorCreation() } else { simulatorDraft = nil }

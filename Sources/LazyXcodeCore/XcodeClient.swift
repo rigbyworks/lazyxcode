@@ -81,7 +81,8 @@ public struct XcodeClient: Sendable {
     /// The UDIDs of available simulators, which is much faster to ask than Xcode's destination list.
     public func availableSimulators() async throws -> Set<String> { Set(try await simulatorStates().keys) }
 
-    private func simulatorStates() async throws -> [String: String] {
+    /// The state, such as `Booted` or `Shutdown`, of each available simulator by UDID.
+    func simulatorStates() async throws -> [String: String] {
         try await Self.simulatorStates(runner.run("xcrun", ["simctl", "list", "devices", "available", "--json"]))
     }
 
@@ -222,8 +223,11 @@ public struct XcodeClient: Sendable {
         let arguments = Self.buildSettingsArguments(
             record.container, scheme: record.scheme, destination: record.simulator.id,
             derivedData: record.derivedDataKey)
-        let data = try await runner.run("xcodebuild", arguments)
-        let products = try Self.parseBuildSettings(data).compactMap { target -> Product? in
+        return try Self.runnableProduct(await runner.run("xcodebuild", arguments))
+    }
+    /// The one app product in `-showBuildSettings -json` output.
+    static func runnableProduct(_ data: Data) throws -> Product {
+        let products = try parseBuildSettings(data).compactMap { target -> Product? in
             let settings = target.settings
             guard settings["WRAPPER_EXTENSION"] == "app", settings["SKIP_INSTALL"] != "YES",
                 let bundleID = settings["PRODUCT_BUNDLE_IDENTIFIER"], !bundleID.isEmpty,
