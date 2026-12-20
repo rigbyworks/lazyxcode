@@ -242,3 +242,20 @@ import Testing
     #expect(WorkspaceView.help.contains("n / N           Highlight the next / previous file location"))
     #expect(WorkspaceView.help.contains("$EDITOR, or Xcode"))
 }
+
+@Test @MainActor func sanitizerDiagnosticOpensTheReportedStackFrame() async throws {
+    let build = try FailedBuild(log: "")
+    build.model.outputSummary?.append(
+        Data(
+            "[lazyxcode] App console\n==7==ERROR: AddressSanitizer: stack-buffer-overflow\n    #0 in load \(build.path()):16:3\n"
+                .utf8))
+    let view = WorkspaceView(model: build.model, live: false)
+    #expect(outputStyle("==7==ERROR: AddressSanitizer: stack-buffer-overflow") == .danger)
+    #expect(outputStyle("WARNING: ThreadSanitizer: data race") == .warning)
+    #expect(outputStyle("App.m:2:3: runtime error: division by zero") == .danger)
+    _ = view.handle(KeyPress(.character("n")))
+    #expect(build.model.outputHighlight?.text.contains("error: App.swift:16:3") == true)
+    _ = view.handle(KeyPress(.return))
+    await build.waitForEditor()
+    #expect(build.opened.first?.arguments == ["+16", build.path()])
+}

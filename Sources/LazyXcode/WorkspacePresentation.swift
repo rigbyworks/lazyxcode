@@ -127,13 +127,16 @@ extension WorkspaceModel {
         guard buildCache != nil, let total = cacheTotalBytes, total > cacheBytes else { return nil }
         return total - cacheBytes
     }
-    func warnLowSpace(_ free: Int64, then start: @escaping @MainActor () -> Void) {
+    func warnLowSpace(
+        _ free: Int64, onContinue: @escaping @MainActor () -> Void = {}, then start: @escaping @MainActor () -> Void
+    ) {
         var items: [MenuItem] = []
-        if let others = otherProjectsBytes {
+        if let others = otherProjectsBytes, cacheClearing == nil {
             items.append(
                 MenuItem("Clear other projects' DerivedData (\(Self.bytes(others))), then continue") {
                     self.lowSpaceAcknowledged = true
                     self.closeMenu()
+                    onContinue()
                     self.clearCache(.others, then: start)
                 })
         }
@@ -141,6 +144,7 @@ extension WorkspaceModel {
             MenuItem("Continue anyway") {
                 self.lowSpaceAcknowledged = true
                 self.closeMenu()
+                onContinue()
                 start()
             })
         items.append(MenuItem("Cancel") { self.closeMenu() })
