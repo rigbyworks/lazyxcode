@@ -235,9 +235,21 @@ Press `d` to open the Devices window. It lists every simulator and physical devi
 - `p` pins the highlighted device to the top of the list, marked with `★`, or unpins it. Pins apply to every project and are remembered by device UDID. A pinned device that is unplugged or deleted drops out of the list, and comes back to the top if it reappears.
 - `n` creates a simulator from an installed runtime. If no runtimes are listed, install one in Xcode > Settings > Components.
 
+#### Simulator actions
+
+Enter on a booted simulator in the Devices window also offers these actions. They're in the `:` menu too, under `Simulator:`, where they act on the selected build target. Without a simulator target, the `:` menu still lists them and says to choose one.
+
+- **Open URL** opens a URL, such as a deep link or a universal link, on the simulator. It offers the 10 URLs used most recently in this project.
+- **Send push** sends a payload file to the selected scheme's app. It offers the project's `.apns` and `.json` files, leaving out build output, dependencies, asset catalogs, hidden folders, and links to files outside the project. The payload needs an `aps` key and must be 4 KB or less. You can also enter a path, relative to the project folder.
+- **Permissions** grants, revokes, or resets a privacy service for the app: location, photos, contacts, calendar, reminders, camera, microphone, media library, motion, Siri, or all of them. A change can quit the app if it's running. simctl can't change the notification permission, so the menu explains how to reset it instead.
+- **Location** sets the simulated location to a coordinate entered as `latitude,longitude`, and offers the 10 coordinates used most recently in this project.
+- **Appearance** switches the simulator to light or dark mode.
+
+Each action first checks that the simulator is booted. Send push and Permissions also check that the app is installed on it. The app is the one the selected scheme last ran on that simulator, or the one its build settings name for that simulator. Recent URLs and coordinates are saved in lazyxcode's preferences for each project.
+
 ### Screenshots and recordings
 
-Boot a simulator or connect a device. Press `:` and choose **Screenshot** or **Record** for the current build target. To capture a different screen without changing the target, press `d`, highlight the device, then press Enter for the same actions. Choose **Record** again or press Esc on the recording to stop and save. Output shows the PNG or MP4 path. Press `y` to copy it.
+Boot a simulator or connect a device. Press `:` and choose **Screenshot** or **Record** for the current build target. To capture a different screen without changing the target, press `d`, highlight the device, then press Enter for the same actions. On a simulator, wait for **Recording** before starting your reproduction. Choose **Record** again or press Esc on the recording to stop and save. Output shows the PNG or MP4 path. Press `y` to copy it.
 
 Toggle **Clean status bar** in either menu to show 9:41, full battery and full signal during captures for this session. After each capture, lazyxcode clears the status bar overrides, including any you set manually. Physical devices require an Xcode and device that support `devicectl device capture` and, for clean captures, `devicectl device simulate statusBar`.
 
