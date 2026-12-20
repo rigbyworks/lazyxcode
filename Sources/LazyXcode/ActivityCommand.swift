@@ -17,7 +17,7 @@ enum ActivityCommand {
             }
         var lines = [
             "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>]"
-                + (test ? " [--only <test>]..." : "")
+                + (test ? " [--only <test>]... [--repeat N | --until-failure | --retry N] [--relaunch]" : "")
                 + (operation == .run ? " [--arg <value>]... [--env KEY=VALUE]..." : "") + " [--json] [--standalone]",
             "",
             summary,
@@ -40,6 +40,10 @@ enum ActivityCommand {
             lines += [
                 "  --only <test>               Run only this test target, class, or test, such as",
                 "                              AppTests/LoginTests/testSignIn(). Repeat for more.",
+                "  --repeat N                  Run each test N times",
+                "  --until-failure             Run each test until it fails (Xcode defaults to 100 attempts)",
+                "  --retry N                   Retry failed tests up to N more times",
+                "  --relaunch                  Relaunch the app between repetitions",
             ]
         }
         lines += [
@@ -77,6 +81,7 @@ enum ActivityCommand {
 
     static func parse(_ operation: LazyXcodeCore.Operation, _ arguments: [String]) throws(UsageError) -> Options {
         var options = Options(request: ActivityRequest(operation: operation))
+        var relaunch = false
         var index = arguments.startIndex
         while index < arguments.endIndex {
             var flag = arguments[index]
@@ -115,6 +120,21 @@ enum ActivityCommand {
                 if options.request.launch == nil { options.request.launch = LaunchOptions() }
                 options.request.launch?.environment[key] = variable.value
             case "--only" where operation == .test: options.request.only.append(try value())
+            case "--repeat", "--retry", "--until-failure":
+                guard operation == .test else { throw UsageError("\(flag) applies to lazyxcode test") }
+                guard options.request.repetition == nil else {
+                    throw UsageError("Choose only one of --repeat, --retry or --until-failure")
+                }
+                if flag == "--until-failure" {
+                    guard inline == nil else { throw UsageError("--until-failure takes no value") }
+                    options.request.repetition = TestRepetition(.untilFailure)
+                } else {
+                    guard let count = Int(try value()), count > 0, count < Int.max else {
+                        throw UsageError("\(flag) needs a positive integer")
+                    }
+                    options.request.repetition = TestRepetition(flag == "--repeat" ? .fixed(count) : .retry(count))
+                }
+            case "--relaunch" where inline == nil: relaunch = true
             case "--json" where inline == nil: options.json = true
             case "--standalone" where inline == nil: options.standalone = true
             case "--help" where inline == nil, "-h": options.help = true
@@ -123,6 +143,12 @@ enum ActivityCommand {
                     flag == "--only"
                         ? "--only applies to lazyxcode test" : "unknown option \(arguments[index - 1])")
             }
+        }
+        if relaunch {
+            guard options.request.repetition != nil else {
+                throw UsageError("--relaunch requires --repeat, --retry or --until-failure")
+            }
+            options.request.repetition?.relaunch = true
         }
         return options
     }
@@ -216,14 +242,15 @@ enum ActivityCommand {
         if !options.standalone, FileManager.default.fileExists(atPath: socket.path) {
             if let (connection, hello) = await Task.detached(operation: { ControlConnection.connect(to: socket) }).value
             {
-                // Older windows silently ignore launch options. Run locally in that case.
-                if operation == .run && hello.supportsLaunchSettings != true {
-                    connection.close()
-                } else {
+                if options.request.repetition == nil || hello.supportsTestRepetition == true,
+                    operation != .run || hello.supportsLaunchSettings == true
+                {
                     return await runInSession(
                         options.request, requester: options.requester, json: json, connection: connection,
                         reporter: reporter)
                 }
+                // Run locally if an older window would ignore repetition or launch settings.
+                connection.close()
             }
         }
         do {

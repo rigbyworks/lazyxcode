@@ -72,6 +72,7 @@ public struct ControlMessage: Codable, Sendable {
     /// `hello`: the protocol version, the directory the server serves, and its process.
     public var version: Int?
     public var supportsLaunchSettings: Bool?
+    public var supportsTestRepetition: Bool?
     public var directory: String?
     public var processID: Int32?
     /// `start`: what to run, who asks, shown next to the activity, and whether to find a build's app path.
@@ -98,6 +99,7 @@ public struct ControlMessage: Codable, Sendable {
         var message = ControlMessage(.hello)
         message.version = ControlSocket.version
         message.supportsLaunchSettings = true
+        message.supportsTestRepetition = true
         message.directory = directory
         message.processID = ProcessInfo.processInfo.processIdentifier
         return message
