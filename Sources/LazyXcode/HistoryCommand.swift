@@ -14,14 +14,16 @@ enum HistoryCommand {
             switch name {
             case .last:
                 [
-                    "Usage: lazyxcode last [--kind build|run|test] [--id <id>] [--json]",
+                    "Usage: lazyxcode last [--kind build|run|test|analyze] [--id <id>] [--json]",
                     "",
-                    "Show the most recent build, run, or test of the project in this directory: its scheme,",
-                    "destination, status, duration, diagnostics, and failed tests with their failure messages.",
+                    "Show the most recent build, run, test, or analysis of the project in this directory: its",
+                    "scheme, destination, status, duration, diagnostics, failed tests with their failure",
+                    "messages, and analyzer issues.",
                     "",
-                    "  --kind build|run|test   Show the most recent activity of this kind",
-                    "  --id <id>               Show this activity. A unique start of the ID is enough.",
-                    "  --json                  Print one JSON document, in the format of lazyxcode build --json",
+                    "  --kind build|run|test|analyze  Show the most recent activity of this kind",
+                    "  --id <id>                      Show this activity. A unique start of the ID is enough.",
+                    "  --json                         Print one JSON document, in the format of lazyxcode build",
+                    "                                 --json",
                     "",
                     "A run whose app crashed shows the exception, the crashed thread's stack with the app's own",
                     "frames marked ▸, and the crash report's path. JSON has them under crash.",
@@ -128,7 +130,7 @@ enum HistoryCommand {
             case (.last, "--kind"):
                 let text = try value()
                 guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind.isBuildRequest else {
-                    throw UsageError("--kind must be build, run, or test, not \(text)")
+                    throw UsageError("--kind must be build, run, test, or analyze, not \(text)")
                 }
                 options.kind = kind
             case (.last, "--id"): options.id = try value()

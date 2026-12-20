@@ -84,6 +84,8 @@ public enum Phase: String, Codable, Sendable {
 public enum Operation: String, Codable, Sendable {
     case build, run, test
     case discoverTests = "discover_tests"
+    /// Xcode's static analyzer, through the scheme's analyze action.
+    case analyze
     case resolvePackages = "resolve_packages"
     case resolveStrictly = "resolve_strictly"
     case updatePackages = "update_packages"
@@ -99,7 +101,34 @@ public enum Operation: String, Codable, Sendable {
         }
     }
 
-    public var isBuildRequest: Bool { self == .build || self == .test || self == .run }
+    public var isBuildRequest: Bool { self == .build || self == .test || self == .run || self == .analyze }
+}
+
+public struct Sanitizers: Codable, Equatable, Sendable {
+    // Address and Thread require mutually exclusive runtimes.
+    public enum Mode: String, Codable, Sendable {
+        case address = "ASan"
+        case thread = "TSan"
+    }
+    public var mode: Mode?
+    public var undefinedBehavior: Bool
+
+    public init(mode: Mode? = nil, undefinedBehavior: Bool = false) {
+        self.mode = mode
+        self.undefinedBehavior = undefinedBehavior
+    }
+
+    public var label: String {
+        [mode?.rawValue, undefinedBehavior ? "UBSan" : nil].compactMap { $0 }.joined(separator: "+")
+    }
+
+    var arguments: [String] {
+        var flags: [String] = []
+        if mode == .address { flags += ["-enableAddressSanitizer", "YES"] }
+        if mode == .thread { flags += ["-enableThreadSanitizer", "YES"] }
+        if undefinedBehavior { flags += ["-enableUndefinedBehaviorSanitizer", "YES"] }
+        return flags
+    }
 }
 
 public struct BuildRecord: Codable, Identifiable, Sendable {
@@ -117,6 +146,7 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var resultBundlePath: String? = nil
     public var enumerationPath: String? = nil
     public var coverage: Bool? = nil
+    public var sanitizers: Sanitizers?
     public var testTargets: [String]? = nil
     public var startedAt: Date = Date()
     public var finishedAt: Date? = nil

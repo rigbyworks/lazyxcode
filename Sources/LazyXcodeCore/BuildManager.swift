@@ -39,20 +39,12 @@ public final class BuildManager {
     public func start(
         container: Container, scheme: String, destination: Destination, operation: Operation,
         targets: [String] = [], scope: String = "All tests", coverage: Bool = true, repetition: TestRepetition? = nil,
-        requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil,
+        sanitizers: Sanitizers = Sanitizers(), requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        let packages = operation.packageTitle != nil
-        guard
-            !records.contains(where: {
-                $0.phase.active && (packages || $0.operation?.packageTitle != nil) && owned.contains($0.id)
-            })
-        else {
-            throw AppError("Wait for the active project activity to finish before managing packages or building.")
-        }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
@@ -66,18 +58,7 @@ public final class BuildManager {
         }
         // Checked again, since the destination may have become unavailable while an earlier activity stopped.
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        let lease =
-            try reusing.map { try leaseReused($0.app, kind: $0.kind, scheme: scheme, destination: destination) }
-            ?? store.leaseDerivedData()
-        // Package actions must use the primary build slot's SourcePackages checkout.
-        if packages {
-            guard reusing == nil, let lease, lease.url.path == store.derivedData(slot: 0).path,
-                Store.contains(lease.url, in: store.cache)
-            else {
-                lease?.release()
-                throw AppError("The project's package checkout is in use.")
-            }
-        }
+        let lease = try leaseForActivity(operation, scheme: scheme, destination: destination, reusing: reusing)
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
@@ -87,6 +68,8 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
+        } else if sanitizers != Sanitizers(), operation != .analyze, operation.packageTitle == nil {
+            record.sanitizers = sanitizers
         }
         let log: ActivityLog
         do {
@@ -101,6 +84,9 @@ public final class BuildManager {
                 } else {
                     record.enumerationPath = directory.appendingPathComponent("tests.json").path
                 }
+            } else if operation == .analyze {
+                let directory = try store.resultDirectory(id: id)
+                record.resultBundlePath = directory.appendingPathComponent("Analysis.xcresult").path
             }
             log = try ActivityLog(url: store.logURL(id: id))
             owned.insert(id)
@@ -115,6 +101,31 @@ public final class BuildManager {
         phaseObservers[id] = onPhase
         tasks[id] = Task { await self.execute(record, log: log, console: console, onTests: onTests) }
         return id
+    }
+    private func leaseForActivity(
+        _ operation: Operation, scheme: String, destination: Destination, reusing: (app: BuiltApp, kind: Reuse)?
+    ) throws -> SlotLease? {
+        let packages = operation.packageTitle != nil
+        guard
+            !records.contains(where: {
+                $0.phase.active && (packages || $0.operation?.packageTitle != nil) && owned.contains($0.id)
+            })
+        else {
+            throw AppError("Wait for the active project activity to finish before managing packages or building.")
+        }
+        let lease =
+            try reusing.map { try leaseReused($0.app, kind: $0.kind, scheme: scheme, destination: destination) }
+            ?? store.leaseDerivedData()
+        // Package actions must use the primary build slot's SourcePackages checkout.
+        if packages {
+            guard reusing == nil, let lease, lease.url.path == store.derivedData(slot: 0).path,
+                Store.contains(lease.url, in: store.cache)
+            else {
+                lease?.release()
+                throw AppError("The project's package checkout is in use.")
+            }
+        }
+        return lease
     }
     private func execute(
         _ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?,
@@ -147,6 +158,10 @@ public final class BuildManager {
             if record.reuse == nil {
                 setPhase(
                     record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
+                if record.operation == .analyze {
+                    let derivedData = record.derivedDataKey
+                    await Task.detached { XcodeClient.removeAnalyzerResults(in: derivedData) }.value
+                }
                 try await client.build(record, log: log)
             }
             if record.operation == .run {

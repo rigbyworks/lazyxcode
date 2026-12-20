@@ -206,6 +206,7 @@ public struct XcodeClient: Sendable {
                 "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
                 "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
             ]
+        arguments += record.sanitizers?.arguments ?? []
         if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
             if record.operation == .discoverTests, let path = record.enumerationPath {
@@ -219,6 +220,9 @@ public struct XcodeClient: Sendable {
                 arguments += ["-enableCodeCoverage", record.coverage == true ? "YES" : "NO"]
             }
             arguments += ["test"]
+        } else if record.operation == .analyze {
+            if let path = record.resultBundlePath { arguments += ["-resultBundlePath", path] }
+            arguments += ["analyze"]
         } else {
             arguments += ["build"]
         }
@@ -235,7 +239,8 @@ public struct XcodeClient: Sendable {
             derivedData: record.derivedDataKey)
         let lock = try record.container.lockPackages()
         defer { try? lock?.close() }
-        return try Self.runnableProduct(await runner.run("xcodebuild", arguments))
+        let data = try await runner.run("xcodebuild", arguments + (record.sanitizers?.arguments ?? []))
+        return try Self.runnableProduct(data)
     }
     /// The one app product in `-showBuildSettings -json` output.
     static func runnableProduct(_ data: Data) throws -> Product {

@@ -38,6 +38,7 @@ private struct PackageRunner: CommandRunning {
     let manager = try BuildManager(store: store, client: client)
     model.manager = manager
     model.managers[container.path] = manager
+    model.sanitizers = Sanitizers(mode: .address)
     let view = WorkspaceView(model: model, live: false)
     _ = view.handle(KeyPress(.character("p")))
     let screen = RenderOnce.render(
@@ -82,6 +83,8 @@ private struct PackageRunner: CommandRunning {
     await manager.wait(id)
     model.tick()
     #expect(model.selectedRecord?.phase == .succeeded)
+    #expect(model.selectedRecord?.sanitizers == nil)
+    #expect(model.sanitizers == Sanitizers(mode: .address))
     #expect(model.displayedText.contains("kit  1.0.0 → 1.2.0"))
     await model.shutdown()
 }

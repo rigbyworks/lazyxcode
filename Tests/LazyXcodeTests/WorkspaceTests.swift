@@ -468,3 +468,238 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     }
     await model.shutdown()
 }
+
+@MainActor private func finishSanitizerActivity(_ model: WorkspaceModel) async throws {
+    for request in model.queuedRequests.values { await request.value }
+    let record = try #require(model.selectedRecord)
+    await model.manager?.wait(record.id)
+    #expect(model.selectedRecord?.phase == .succeeded)
+}
+
+@Test @MainActor func analyzingNeitherUsesNorConsumesTheSanitizerSelection() async throws {
+    actor Runner: CommandRunning {
+        var builds: [[String]] = []
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if executable == "xcodebuild" { builds.append(arguments) }
+            return Data()
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runner = Runner()
+    let model = sampleModel()
+    let store = ProjectStore(container: model.container, stateRoot: root, cacheRoot: root)
+    let manager = try BuildManager(store: store, client: XcodeClient(runner: runner))
+    model.manager = manager
+    model.destinations = [Destination(id: "mac", name: "Mac", platform: "macOS")]
+    model.destinationID = "mac"
+    let view = WorkspaceView(model: model, live: false)
+    model.sanitizers = Sanitizers(mode: .address)
+    _ = view.handle(KeyPress(.character("z")))
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.operation == .analyze)
+    #expect(model.selectedRecord?.sanitizers == nil)
+    #expect(model.sanitizers == Sanitizers(mode: .address))
+    #expect(await runner.builds.last?.last == "analyze")
+    #expect(await runner.builds.last?.contains("-enableAddressSanitizer") == false)
+    // The one-shot selection still applies to the next build.
+    _ = view.handle(KeyPress(.character("b")))
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.sanitizers == Sanitizers(mode: .address))
+    #expect(await runner.builds.last?.contains("-enableAddressSanitizer") == true)
+    #expect(model.sanitizers == Sanitizers())
+    // Pinned sanitizers stay pinned, and an analysis started from elsewhere doesn't record them either.
+    model.sanitizers = Sanitizers(mode: .thread, undefinedBehavior: true)
+    model.pinSanitizers = true
+    _ = view.handle(KeyPress(.character("z")))
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.sanitizers == nil)
+    #expect(model.sanitizerLabel == "Pinned TSan+UBSan")
+    let id = try await manager.start(
+        container: model.container, scheme: model.scheme, destination: try #require(model.destination),
+        operation: .analyze, sanitizers: Sanitizers(mode: .address))
+    await manager.wait(id)
+    #expect(manager.records.first { $0.id == id }?.sanitizers == nil)
+    #expect(await runner.builds.last?.contains("-enableAddressSanitizer") == false)
+}
+
+@Test @MainActor func sanitizerMenusShareOneShotAndPinnedSelections() async throws {
+    struct Runner: CommandRunning {
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            #expect(executable == "xcodebuild")
+            return Data()
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = sampleModel()
+    let store = ProjectStore(container: model.container, stateRoot: root, cacheRoot: root)
+    let manager = try BuildManager(store: store, client: XcodeClient(runner: Runner()))
+    model.manager = manager
+    model.destinations = [Destination(id: "mac", name: "Mac", platform: "macOS")]
+    model.destinationID = "mac"
+    let view = WorkspaceView(model: model, live: false)
+    func type(_ text: String) {
+        for character in text { _ = view.handle(KeyPress(.character(character))) }
+    }
+    func choose(_ text: String) {
+        type(text)
+        #expect(model.menu?.filtered.count == 1)
+        _ = view.handle(KeyPress(.return))
+    }
+    func render() -> String {
+        RenderOnce.render(
+            view.frame(width: 120, height: 30), width: 120,
+            environment: ["NO_COLOR": "1"], isStdoutTTY: false)
+    }
+    type(":")
+    choose("address sanitizer")
+    #expect(render().contains("Next ASan"))
+    choose("thread sanitizer")
+    #expect(render().contains("ASan off. ASan and TSan cannot run together."))
+    _ = view.handle(KeyPress(.escape))
+    type("t")
+    #expect(render().contains("Thread Sanitizer: on"))
+    choose("undefined behavior")
+    choose("address sanitizer")
+    let picker = render()
+    #expect(picker.contains("Thread Sanitizer: off"))
+    #expect(picker.contains("Address Sanitizer: on"))
+    #expect(picker.contains("Undefined Behavior Sanitizer: on"))
+    if let directory = ProcessInfo.processInfo.environment["LAZYXCODE_SNAPSHOT_DIR"] {
+        let url = URL(fileURLWithPath: directory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try picker.write(to: url.appendingPathComponent("sanitizers.txt"), atomically: true, encoding: .utf8)
+    }
+    choose("all tests")
+    try await finishSanitizerActivity(model)
+    #expect(model.sanitizers == Sanitizers())
+    #expect(render().contains("ASan+UBSan Test"))
+    #expect(try store.load().first?.sanitizers == Sanitizers(mode: .address, undefinedBehavior: true))
+    type("b")
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.sanitizers == nil)
+    type("t")
+    choose("thread sanitizer")
+    choose("pin sanitizers")
+    _ = view.handle(KeyPress(.escape))
+    for _ in 0..<2 {
+        type("b")
+        try await finishSanitizerActivity(model)
+        #expect(model.selectedRecord?.sanitizers == Sanitizers(mode: .thread))
+        #expect(render().contains("Pinned TSan"))
+    }
+    type(":")
+    choose("pin sanitizers")
+    _ = view.handle(KeyPress(.escape))
+    type("b")
+    try await finishSanitizerActivity(model)
+    #expect(model.sanitizerLabel.isEmpty)
+    #expect(!sampleModel().pinSanitizers)
+
+    type("t")
+    choose("mode")
+    choose("until")
+    choose("relaunch")
+    choose("address sanitizer")
+    choose("all tests")
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.repetition == TestRepetition(.untilFailure, relaunch: true))
+    #expect(model.selectedRecord?.sanitizers == Sanitizers(mode: .address))
+}
+
+@Test @MainActor func sanitizerSelectionSurvivesARejectedBuildAndStaleTestPicker() async throws {
+    struct BusyRunner: CommandRunning {
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            try await Task.sleep(for: .seconds(60))
+            return Data()
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = sampleModel()
+    let store = ProjectStore(container: model.container, stateRoot: root, cacheRoot: root)
+    let manager = try BuildManager(store: store, client: XcodeClient(runner: BusyRunner()))
+    model.manager = manager
+    let destination = Destination(id: "mac", name: "Mac", platform: "macOS")
+    model.destinations = [destination]
+    model.destinationID = destination.id
+    model.testMenu()
+    model.destinationID = "changed"
+    try #require(model.menu?.items.first { $0.id == "Address Sanitizer" }).action()
+    #expect(model.menu == nil)
+    #expect(model.status.contains("destination changed"))
+    model.destinationID = destination.id
+    _ = try await manager.start(
+        container: model.container, scheme: model.scheme, destination: destination, operation: .build)
+    model.sanitizers = Sanitizers(mode: .address)
+    model.queue(.build)
+    for request in model.queuedRequests.values { await request.value }
+    #expect(model.status.contains("already using"))
+    #expect(model.sanitizers == Sanitizers(mode: .address))
+    model.queue(.build)
+    model.sanitizers = Sanitizers(mode: .thread)
+    for request in model.queuedRequests.values { await request.value }
+    #expect(model.sanitizers == Sanitizers(mode: .thread))
+    await manager.shutdown()
+}
+
+@Test(arguments: [
+    (Sanitizers(mode: .address, undefinedBehavior: true), Sanitizers()),
+    (Sanitizers(mode: .thread), Sanitizers(mode: .address)),
+    (Sanitizers(), Sanitizers(mode: .address)),
+])
+@MainActor func sanitizerRerunFailedTestsUsesRecordedFlags(original: Sanitizers, next: Sanitizers) async throws {
+    actor Runner: CommandRunning {
+        var attempts: [[String]] = []
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if executable == "xcrun" {
+                return Data(
+                    #"{"testNodes":[{"nodeType":"Test Case","nodeIdentifier":"AppTests/Suite/testA()","result":"Failed"}]}"#
+                        .utf8)
+            }
+            #expect(executable == "xcodebuild")
+            attempts.append(arguments)
+            if attempts.count == 1 { throw AppError("Test failed") }
+            return Data()
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runner = Runner()
+    let client = XcodeClient(runner: runner)
+    let container = Container(kind: .project, name: "App", path: root.appendingPathComponent("App.xcodeproj").path)
+    let store = ProjectStore(container: container, stateRoot: root, cacheRoot: root)
+    let model = WorkspaceModel(containers: [container], client: client)
+    let manager = try BuildManager(store: store, client: client)
+    model.manager = manager
+    model.scheme = "App"
+    model.destinations = [Destination(id: "mac", name: "Mac", platform: "macOS")]
+    model.destinationID = "mac"
+    model.sanitizers = original
+    model.queue(.test)
+    for request in model.queuedRequests.values { await request.value }
+    let id = try #require(model.selectedRecordID)
+    await manager.wait(id)
+    let failed = try #require(try store.records().first)
+    #expect(failed.phase == .testFailed)
+    #expect((failed.sanitizers ?? Sanitizers()) == original)
+    #expect(model.sanitizers == Sanitizers())
+
+    model.sanitizers = next
+    model.resultMenu(path: try #require(failed.resultBundlePath), record: failed)
+    model.menu?.query = "Rerun failed tests"
+    model.activateMenu()
+    await model.pending?.value
+    try await finishSanitizerActivity(model)
+    let attempts = await runner.attempts
+    try #require(attempts.count == 2)
+    #expect(attempts[1].contains("-only-testing:AppTests/Suite/testA()"))
+    #expect(attempts[1].filter { $0.contains("Sanitizer") } == attempts[0].filter { $0.contains("Sanitizer") })
+    #expect(model.selectedRecord?.sanitizers == failed.sanitizers)
+    #expect(model.sanitizers == next)
+}

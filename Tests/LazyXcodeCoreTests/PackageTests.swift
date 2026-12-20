@@ -103,6 +103,31 @@ private struct PackageFixture: Sendable {
     #expect(try Data(contentsOf: fixture.file) == fixture.pins)
 }
 
+@Test @MainActor func cancellingActivePackageUpdateRestoresPinsAndReleasesCheckout() async throws {
+    let fixture = try PackageFixture()
+    defer { fixture.remove() }
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let runner = Resolver { _ in
+        try Data().write(to: fixture.file)
+        signal.yield()
+        try await Task.sleep(for: .seconds(30))
+    }
+    let manager = try BuildManager(store: fixture.store, client: XcodeClient(runner: runner))
+    let id = try await manager.start(
+        container: fixture.store.container, scheme: "App", destination: Destination(id: "", name: "App"),
+        operation: .updatePackages, onPhase: { if !$0.phase.active { signal.finish() } })
+    for await _ in started {
+        manager.cancel(id)
+        break
+    }
+    await manager.wait(id)
+    #expect(manager.records.first?.phase == .cancelled)
+    #expect(try Data(contentsOf: fixture.file) == fixture.pins)
+    let lease = try fixture.store.leaseDerivedData()
+    defer { lease.release() }
+    #expect(lease.url.path == fixture.store.derivedData(slot: 0).path)
+}
+
 @Test func signaledPackageUpdateRedactsHistoryAndLog() async throws {
     let fixture = try PackageFixture()
     defer { fixture.remove() }
