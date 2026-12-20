@@ -284,6 +284,7 @@ extension WorkspaceModel {
                 self.closeMenu()
                 self.information()
             })
+        if !cloudMode { actions += captureActions(for: device) }
         showMenu(device.name, actions)
     }
 

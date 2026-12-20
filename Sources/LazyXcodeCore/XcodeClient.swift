@@ -81,7 +81,7 @@ public struct XcodeClient: Sendable {
     /// The UDIDs of available simulators, which is much faster to ask than Xcode's destination list.
     public func availableSimulators() async throws -> Set<String> { Set(try await simulatorStates().keys) }
 
-    private func simulatorStates() async throws -> [String: String] {
+    func simulatorStates() async throws -> [String: String] {
         try await Self.simulatorStates(runner.run("xcrun", ["simctl", "list", "devices", "available", "--json"]))
     }
 

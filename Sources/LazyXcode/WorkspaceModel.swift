@@ -41,6 +41,11 @@ final class WorkspaceModel {
     var preferences: Preferences
     var status = "Loading schemes and destinations..."
     var pane = 0
+    var cleanStatusBar = false
+    var recording: Recording?
+    var captureTask: Task<Void, Never>?
+    @ObservationIgnored var captureStateRoot = Store.stateRoot
+    @ObservationIgnored var captureDirectory = ScreenCapture.directory()
     var showingDevices = false
     var deviceQuery = ""
     var filteringDevices = false
@@ -796,6 +801,10 @@ final class WorkspaceModel {
             outputHighlight = nil
             if visible { return }
         }
+        if let recording, detailText == recording.message || detailText == nil {
+            stopRecording()
+            return
+        }
         guard detailText != nil else { return }
         pausedOutput = nil
         detailText = nil
@@ -939,10 +948,12 @@ final class WorkspaceModel {
     nonisolated static func bytes(_ count: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
     }
-    func copyOutput() {
-        let text = OutputFormatter.sanitize(displayedText)
+    @ObservationIgnored var copyText: (String) -> Bool = { text in
         NSPasteboard.general.clearContents()
-        status = NSPasteboard.general.setString(text, forType: .string) ? "Copied output" : "Copy failed"
+        return NSPasteboard.general.setString(text, forType: .string)
+    }
+    func copyOutput() {
+        status = copyText(OutputFormatter.sanitize(displayedText)) ? "Copied output" : "Copy failed"
     }
     /// Copies where the selected run's crash report is, to open it in Console or attach it to a bug.
     func copyCrashReportPath() {
@@ -954,8 +965,7 @@ final class WorkspaceModel {
             status = "No crash report was found for this run"
             return
         }
-        NSPasteboard.general.clearContents()
-        status = NSPasteboard.general.setString(path, forType: .string) ? "Copied \(path)" : "Copy failed"
+        status = copyText(path) ? "Copied \(path)" : "Copy failed"
     }
     func information() {
         if showingDevices {
@@ -976,6 +986,7 @@ final class WorkspaceModel {
     }
     func shutdown() async {
         shuttingDown = true
+        if recording != nil { stopRecording() } else { captureTask?.cancel() }
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
@@ -986,6 +997,7 @@ final class WorkspaceModel {
         // Pruning is not awaited. Anything it leaves half-deleted is in the trash, which the next prune empties.
         cachePruning?.cancel()
         cancelPending()
+        await captureTask?.value
         await finishUnifiedLogs()
         for task in background { await task.value }
         for manager in managers.values { await manager.shutdown() }

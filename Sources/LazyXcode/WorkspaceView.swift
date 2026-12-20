@@ -237,6 +237,8 @@ struct WorkspaceView: View {
           q / Ctrl-C      Quit and cancel active commands
 
         Local
+          :               Screenshot, Record, Clean status bar
+          Esc             Stop and save a recording
           b               Build
           r               Build and run
           t               All / unit / UI / individual tests and coverage
@@ -250,7 +252,7 @@ struct WorkspaceView: View {
           n               New simulator, in Local mode
           p               Pin or unpin the highlighted device
           R               Refresh simulators and devices
-          Enter           Device actions
+          Enter           Device actions, including Screenshot and Record
           Esc             Clear the filter, then close
           d               Close
           Ctrl-U          Clear the new simulator name
@@ -320,7 +322,8 @@ private struct StatusView: View {
     var body: some View {
         let status = OutputFormatter.sanitize(
             model.showingDevices && !model.loading
-                ? model.deviceStatus : model.cloudMode && !model.loading ? model.cloudStatus : model.status
+                ? model.deviceStatus
+                : model.recording?.message ?? (model.cloudMode && !model.loading ? model.cloudStatus : model.status)
         )
         .replacingOccurrences(of: "\n", with: " · ")
         HStack(spacing: 1) {
@@ -541,7 +544,7 @@ private struct OutputPane: View {
         let position = "\(min(lines.count, offset + 1))-\(min(lines.count, offset + count))/\(lines.count)"
         let state =
             model.detailText != nil
-            ? "Esc back"
+            ? (model.recording?.message == model.detailText ? "Capture" : "Esc back")
             : empty
                 ? "Ready"
                 : model.pageEnd != nil && !model.cloudMode
@@ -780,6 +783,7 @@ extension WorkspaceModel {
                 MenuItem("Choose target") { self.openBuildSetting(1) },
                 MenuItem("Choose project or workspace") { self.openContainers() },
             ]
+            items += captureActions()
         }
         showMenu("Actions", items)
     }

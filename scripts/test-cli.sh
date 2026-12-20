@@ -14,6 +14,7 @@ cd "$work_dir"
 "$executable" --help | grep -q 'lazyxcode last'
 "$executable" logs --help | grep -q -- '--follow'
 "$executable" logs --help | grep -q -- '--unified'
+"$executable" screenshot --help | grep -q -- '--clean'
 "$executable" --help | grep -q 'lazyxcode mcp'
 "$executable" destinations --help | grep -q -- '--scheme <name>'
 "$executable" mcp --help | grep -q 'claude mcp add lazyxcode'

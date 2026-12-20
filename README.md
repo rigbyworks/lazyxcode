@@ -235,6 +235,14 @@ Press `d` to open the Devices window. It lists every simulator and physical devi
 - `p` pins the highlighted device to the top of the list, marked with `★`, or unpins it. Pins apply to every project and are remembered by device UDID. A pinned device that is unplugged or deleted drops out of the list, and comes back to the top if it reappears.
 - `n` creates a simulator from an installed runtime. If no runtimes are listed, install one in Xcode > Settings > Components.
 
+### Screenshots and recordings
+
+Boot a simulator or connect a device. Press `:` and choose **Screenshot** or **Record** for the current build target. To capture a different screen without changing the target, press `d`, highlight the device, then press Enter for the same actions. Choose **Record** again or press Esc on the recording to stop and save. Output shows the PNG or MP4 path. Press `y` to copy it.
+
+Toggle **Clean status bar** in either menu to show 9:41, full battery and full signal during captures for this session. After each capture, lazyxcode clears the status bar overrides, including any you set manually. Physical devices require an Xcode and device that support `devicectl device capture` and, for clean captures, `devicectl device simulate statusBar`.
+
+From the project directory, `lazyxcode screenshot` or `lazyxcode screenshot --clean` saves a PNG of the target you selected in lazyxcode and prints its absolute path. Set `LAZYXCODE_CAPTURE_DIR` before starting lazyxcode to change the folder for both the terminal UI and the command.
+
 ### Xcode Cloud
 
 Cloud mode needs an App Store Connect team API key. Set these before launching:
@@ -306,6 +314,7 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 | What | Location |
 | --- | --- |
 | Preferences, history, logs, test results | `$XDG_STATE_HOME/lazyxcode` (default `~/.local/state/lazyxcode`) |
+| Screenshots and recordings | `$LAZYXCODE_CAPTURE_DIR` (default `$XDG_STATE_HOME/lazyxcode/captures`) |
 | DerivedData and Cloud artifacts | `$XDG_CACHE_HOME/lazyxcode` (default `~/.cache/lazyxcode`) |
 
 lazyxcode keeps the newest 100 activities. `c` clears only this project's managed DerivedData. Xcode's global DerivedData is never touched.

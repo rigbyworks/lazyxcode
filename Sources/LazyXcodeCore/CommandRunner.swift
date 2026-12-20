@@ -8,9 +8,20 @@ public protocol CommandRunning: Sendable {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data
+    /// Interrupt the recorder on the first stop request and wait for it to finalize its file.
+    func record(
+        _ executable: String, _ arguments: [String], until stop: AsyncStream<Void>,
+        started: @escaping @Sendable () async -> Void) async throws
 }
 
 extension CommandRunning {
+    public func record(
+        _ executable: String, _ arguments: [String], until stop: AsyncStream<Void>,
+        started: @escaping @Sendable () async -> Void
+    ) async throws {
+        throw AppError("This runner does not support recording.")
+    }
+
     @discardableResult
     public func run(_ executable: String, _ arguments: [String]) async throws -> Data {
         try await run(executable, arguments, output: nil)
@@ -41,6 +52,12 @@ private final class ProcessHandle: Sendable {
         state.withLock { state in
             state.process = nil
             state.processGroup = nil
+        }
+    }
+
+    func interrupt() {
+        state.withLock { state in
+            if !state.cancelled { signal(state, SIGINT) }
         }
     }
 
@@ -89,6 +106,20 @@ public struct CommandRunner: CommandRunning {
         _ executable: String, _ arguments: [String],
         output: (@Sendable (Data) -> Void)?
     ) async throws -> Data {
+        try await run(executable, arguments, output: output, stop: nil, started: nil)
+    }
+
+    public func record(
+        _ executable: String, _ arguments: [String], until stop: AsyncStream<Void>,
+        started: @escaping @Sendable () async -> Void
+    ) async throws {
+        _ = try await run(executable, arguments, output: nil, stop: stop, started: started)
+    }
+
+    private func run(
+        _ executable: String, _ arguments: [String],
+        output: (@Sendable (Data) -> Void)?, stop: AsyncStream<Void>?, started: (@Sendable () async -> Void)?
+    ) async throws -> Data {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -109,6 +140,20 @@ public struct CommandRunner: CommandRunning {
                     let errorDrain = DispatchGroup()
                     do {
                         try handle.launch(process)
+                        let watcher = stop.map { requests in
+                            Task {
+                                // Give xcrun time to launch the recorder and install its interrupt handler.
+                                try await Task.sleep(for: .milliseconds(500))
+                                await started?()
+                                for await _ in requests {
+                                    handle.interrupt()
+                                    try await Task.sleep(for: .seconds(15))
+                                    handle.cancel()
+                                    break
+                                }
+                            }
+                        }
+                        defer { watcher?.cancel() }
                         if let errorPipe {
                             errorDrain.enter()
                             DispatchQueue.global().async {
