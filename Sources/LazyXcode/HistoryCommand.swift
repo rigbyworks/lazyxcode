@@ -497,7 +497,8 @@ enum HistoryCommand {
             [["ID", "KIND", "STATUS", "SCHEME", "DESTINATION", "STARTED", "DURATION"]]
             + listings.map {
                 [
-                    String($0.id.prefix(8)), $0.operation.rawValue, ($0.phase ?? $0.status).rawValue, $0.scheme,
+                    String($0.id.prefix(8)), $0.repetition ?? $0.operation.rawValue, ($0.phase ?? $0.status).rawValue,
+                    $0.scheme,
                     $0.destination.os.isEmpty ? $0.destination.name : "\($0.destination.name) (\($0.destination.os))",
                     timestamp($0.startedAt), BuildOutput.duration($0.durationSeconds),
                 ]
