@@ -40,8 +40,12 @@ public struct BuildOutput: Sendable {
     private var longLine = false
     /// Deduplicated compiler, linker, and test diagnostics in the order they first appeared.
     public private(set) var diagnostics: [Diagnostic] = []
-    /// The static analyzer's warnings among `diagnostics`, which clang prints with the checker that found them.
+    /// The static analyzer's warnings, which clang prints with the checker that found them. `diagnostics` has them too.
+    /// Unlike `diagnostics`, every one up to `analyzerIssueLimit`, so an analysis can be compared with another.
     public private(set) var analyzerIssues: [AnalyzerIssue] = []
+    /// Whether the log had more analyzer issues than `analyzerIssues` keeps.
+    public private(set) var analyzerIssuesLimited = false
+    static let analyzerIssueLimit = 10_000
     private var analyzerWarnings = Set<String>()
     private var seenDiagnostics = Set<String>()
     private var locatedMessages = Set<String>()
@@ -333,16 +337,22 @@ public struct BuildOutput: Sendable {
             seenDiagnostics.remove(diagnostics.remove(at: index).compilerStyle)
         }
         guard seenDiagnostics.insert(diagnostic.compilerStyle).inserted else { return }
-        if diagnostics.count < 256 {
-            diagnostics.append(diagnostic)
-            if diagnostic.severity == "warning", let (message, checker) = AnalyzerIssue.checker(in: diagnostic.message)
-            {
+        // An analysis is compared with the issues it lists, so they aren't held to the shown diagnostics' limit.
+        if diagnostic.severity == "warning", let (message, checker) = AnalyzerIssue.checker(in: diagnostic.message),
+            !analyzerWarnings.contains(diagnostic.compilerStyle)
+        {
+            if analyzerIssues.count < Self.analyzerIssueLimit {
                 analyzerWarnings.insert(diagnostic.compilerStyle)
                 analyzerIssues.append(
                     AnalyzerIssue(
                         file: diagnostic.file, line: diagnostic.line, column: diagnostic.column, checker: checker,
                         message: message))
+            } else {
+                analyzerIssuesLimited = true
             }
+        }
+        if diagnostics.count < 256 {
+            diagnostics.append(diagnostic)
         } else {
             seenDiagnostics.remove(diagnostic.compilerStyle)
             if limited { summaryLimited = true }

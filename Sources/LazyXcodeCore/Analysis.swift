@@ -289,7 +289,8 @@ extension ActivityHistory {
     }
 
     /// The issues in an analysis's result bundle, with the checkers its log names. Without a readable bundle, the
-    /// issues in its log. Nil when neither is left.
+    /// issues in its log. Nil when neither is left, or the log has more issues than it keeps, since an incomplete list
+    /// would make the rest look resolved.
     func analyzerIssues(of record: BuildRecord, summary: BuildOutput? = nil) async -> [AnalyzerIssue]? {
         let log = summary ?? (try? self.summary(of: record))
         if let path = record.resultBundlePath, FileManager.default.fileExists(atPath: path),
@@ -297,6 +298,7 @@ extension ActivityHistory {
         {
             return AnalyzerIssue.merging(issues, log: log?.analyzerIssues ?? [])
         }
-        return log?.analyzerIssues
+        guard let log, !log.analyzerIssuesLimited else { return nil }
+        return log.analyzerIssues
     }
 }

@@ -188,3 +188,14 @@ let analyzeBuildResults = #"""
     #expect(succeeded.diagnostics.map(\.line) == [2])
     #expect(succeeded.conciseText().contains("Analysis succeeded in 0ms: 2 issues\nLog: /log"))
 }
+
+@Test func analyzerIssuesAreAllKeptPastTheDiagnosticsLimit() {
+    var summary = BuildOutput()
+    let warnings = (1...300).map { "/src/a.c:\($0):1: warning: unused variable 'v\($0)' [-Wunused-variable]\n" }
+    summary.append(Data((warnings.joined() + analyzeLog).utf8))
+    summary.finish()
+    #expect(summary.diagnostics.count == 256)
+    #expect(summary.analyzerIssues.map(\.checker) == ["deadcode.DeadStores", "core.UndefinedBinaryOperatorResult"])
+    #expect(!summary.analyzerIssuesLimited)
+    #expect(summary.text().contains("[Summary limit reached"))
+}
