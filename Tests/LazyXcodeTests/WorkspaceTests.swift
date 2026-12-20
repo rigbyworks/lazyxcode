@@ -1,10 +1,10 @@
 import Foundation
-import LazyXcodeCore
 import SwiftTUI
 import SwiftTUICLI
 import Testing
 
 @testable import LazyXcode
+@testable import LazyXcodeCore
 
 @MainActor private func sampleModel() -> WorkspaceModel {
     let model = WorkspaceModel(containers: [
@@ -228,7 +228,7 @@ func destinationRefreshPreservesOpenPickerSelection(keepSelection: Bool) async t
     _ = view.handle(KeyPress(.escape))
     model.buildRow = 0
     model.move(-1)
-    #expect(model.buildRow == 1)
+    #expect(model.buildRow == 2)
     model.move(1)
     #expect(model.buildRow == 0)
     #expect(model.footer(width: 44).contains("[?] Help"))
@@ -452,7 +452,10 @@ func destinationRefreshPreservesOpenPickerSelection(keepSelection: Bool) async t
 func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     let model = sampleModel()
     model.schemes = ["Example"]
-    for (action, title, row) in [("Choose scheme", "Scheme", 0), ("Choose target", "Destination", 1)] {
+    for (action, title, row) in [
+        ("Choose scheme", "Scheme", 0), ("Choose target", "Destination", 1),
+        ("Choose configuration", "Configuration", 2),
+    ] {
         model.pane = pane
         model.detailText = "Test results"
         model.detailActions = [MenuItem("Result action") {}]
@@ -467,6 +470,124 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
         #expect(model.menu?.title == title)
     }
     await model.shutdown()
+}
+
+@Test @MainActor func editLaunchSettingsAndRunFromBuildPane() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let store = ProjectStore(container: try fixture.container, stateRoot: fixture.state, cacheRoot: fixture.cache)
+    let directory = fixture.project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let scheme = directory.appendingPathComponent("App.xcscheme")
+    let data = Data(
+        """
+        <Scheme><LaunchAction>
+          <CommandLineArguments><CommandLineArgument argument="-original" isEnabled="YES"/></CommandLineArguments>
+          <EnvironmentVariables><EnvironmentVariable key="MODE" value="old" isEnabled="NO"/></EnvironmentVariables>
+        </LaunchAction></Scheme>
+        """.utf8)
+    try data.write(to: scheme)
+    let client = XcodeClient(runner: fixture.xcode)
+    let model = WorkspaceModel(containers: [store.container], client: client)
+    let manager = try BuildManager(store: store, client: client)
+    model.manager = manager
+    model.scheme = "App"
+    model.destinations = [Destination(id: "SIM-1", name: "Phone", platform: "iOS Simulator")]
+    model.destinationID = "SIM-1"
+    let view = WorkspaceView(model: model, live: false)
+    func render() -> String {
+        RenderOnce.render(
+            view.frame(width: 110, height: 28), width: 110, environment: ["NO_COLOR": "1"], isStdoutTTY: false)
+    }
+    func type(_ text: String) { for character in text { _ = view.handle(KeyPress(.character(character))) } }
+    func enter() { _ = view.handle(KeyPress(.return)) }
+    func toggle() { _ = view.handle(KeyPress(.space)) }
+    #expect(render().contains("[e] Launch settings"))
+    type("e")
+    try #require(render().contains("[ ] Env  MODE=old"))
+    toggle()
+    type("j")
+    enter()
+    _ = view.handle(KeyPress(.character("u"), modifiers: .ctrl))
+    type("MODE=new")
+    enter()
+    toggle()
+    type("a-debug")
+    enter()
+    enter()
+    type("2")
+    enter()
+    type("eINVALID")
+    enter()
+    #expect(render().contains("KEY=VALUE"))
+    type("=123")
+    enter()
+    #expect(render().contains("[x] Env  INVALID=123"))
+    type("x")
+    _ = view.handle(KeyPress(.escape))
+    #expect(render().contains("Overrides"))
+    #expect(try Data(contentsOf: scheme) == data)
+    #expect(try store.launchSettings(for: "Other", client: client).rows.isEmpty)
+    model.sanitizers = Sanitizers(mode: .address)
+    type("r")
+    for task in model.queuedRequests.values { await task.value }
+    let id = try #require(model.selectedRecordID)
+    await manager.wait(id)
+    #expect(manager.records.first?.phase == .succeeded)
+    let build = try #require(await fixture.xcode.calls.first { $0.last == "build" })
+    #expect(build.contains("-enableAddressSanitizer"))
+    #expect(model.sanitizers == Sanitizers())
+    let launch = try #require(await fixture.xcode.calls.first { $0.contains("launch") })
+    #expect(Array(launch.dropFirst(6)) == ["com.example.app", "-debug2"])
+    #expect(await fixture.xcode.environments == [["SIMCTL_CHILD_MODE": "new"]])
+    type("e")
+    let editor = render()
+    #expect(editor.contains("[ ] Arg  -original"))
+    if let directory = ProcessInfo.processInfo.environment["LAZYXCODE_SNAPSHOT_DIR"] {
+        let directory = URL(fileURLWithPath: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try editor.write(to: directory.appendingPathComponent("launch-settings.txt"), atomically: true, encoding: .utf8)
+    }
+    type("x")
+    #expect(!render().contains("-original"))
+    type("R")
+    _ = view.handle(KeyPress(.escape))
+    #expect(!render().contains("Overrides"))
+    #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
+
+    // Reset should also clear edits to rows temporarily absent from the scheme.
+    type("e")
+    toggle()
+    _ = view.handle(KeyPress(.escape))
+    try Data("<Scheme/>".utf8).write(to: scheme)
+    type("eR")
+    _ = view.handle(KeyPress(.escape))
+    try data.write(to: scheme)
+    #expect(try store.launchSettings(for: "App", client: client).options.arguments == ["-original"])
+
+    model.openURLMenu(model.destinations[0])
+    enter()
+    type("example://here")
+    #expect(model.textPrompt?.text == "example://here")
+    #expect(model.launchForm == nil)
+    _ = view.handle(KeyPress(.escape))
+
+    model.cloudMode = true
+    model.cloudPage.items = [CloudResource(.object(["id": .string("run")]))]
+    let artifact = CloudResource(
+        .object(["id": .string("file"), "attributes": .object(["fileName": .string("App.zip")])]))
+    model.cloudDetails["run"] = CloudDetails(text: "", artifacts: [artifact])
+    type("e")
+    #expect(model.launchForm == nil)
+    type("a")
+    #expect(model.menu?.title == "Download artifact")
+    #expect(model.menu?.items.first?.id == "file")
+    _ = view.handle(KeyPress(.escape))
+    model.cloudMode = false
+    type("a")
+    #expect(model.menu?.items.first?.title == "Relaunch without building")
+    #expect(model.launchForm == nil)
+    model.closeMenu()
 }
 
 @MainActor private func finishSanitizerActivity(_ model: WorkspaceModel) async throws {

@@ -202,10 +202,7 @@ public struct XcodeClient: Sendable {
     }
     public func arguments(for record: BuildRecord) -> [String] {
         var arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
-                "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
-            ]
+            Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary"]
         arguments += record.sanitizers?.arguments ?? []
         if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
@@ -228,6 +225,13 @@ public struct XcodeClient: Sendable {
         }
         return arguments
     }
+    /// The project, scheme, configuration, and destination of an activity. Xcode keeps each configuration's products
+    /// and intermediates in their own folders of the shared DerivedData, so switching back to one stays incremental.
+    private static func target(_ record: BuildRecord) -> [String] {
+        record.container.arguments + ["-scheme", record.scheme]
+            + (record.configuration.map { ["-configuration", $0] } ?? [])
+            + ["-destination", "id=\(record.simulator.id)"]
+    }
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
         let lock = try record.container.lockPackages()
         defer { try? lock?.close() }
@@ -235,8 +239,8 @@ public struct XcodeClient: Sendable {
     }
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments = Self.buildSettingsArguments(
-            record.container, scheme: record.scheme, destination: record.simulator.id,
-            derivedData: record.derivedDataKey)
+            record.container, scheme: record.scheme, configuration: record.configuration,
+            destination: record.simulator.id, derivedData: record.derivedDataKey)
         let lock = try record.container.lockPackages()
         defer { try? lock?.close() }
         let data = try await runner.run("xcodebuild", arguments + (record.sanitizers?.arguments ?? []))
@@ -311,12 +315,13 @@ public struct XcodeClient: Sendable {
     /// - Returns: How the app ended, which only an attached Mac app reports.
     @discardableResult
     public func launch(
-        _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil,
+        _ product: Product, on destination: Destination, log: ActivityLog, options: LaunchOptions = LaunchOptions(),
+        console: (@Sendable (Data) -> Void)? = nil,
         debugger: BuildManager.Debugger? = nil, onOpen: (@Sendable () -> Void)? = nil,
         pollInterval: Duration = .milliseconds(200)
     ) async throws -> AppEnding {
         if let debugger {
-            try await launchPaused(product, on: destination, log: log, debugger: debugger)
+            try await launchPaused(product, on: destination, log: log, options: options, debugger: debugger)
             return .unknown
         }
         let output: @Sendable (Data) -> Void = { data in
@@ -327,23 +332,36 @@ public struct XcodeClient: Sendable {
             if console != nil, let executable = Self.macExecutable(product.appPath) {
                 // A copy that an earlier run opened on its own would run beside this one.
                 await Self.quit(product.appPath)
-                do { try await runner.run(executable, [], output: output) } catch let error as CommandSignaled {
+                do {
+                    try await runner.run(
+                        executable, options.arguments, environment: options.environment, output: output)
+                } catch let error as CommandSignaled {
                     return .signaled(error.signal)
                 }
                 return .exited(0)
             }
-            try await open(product.appPath, output: output, onOpen: onOpen, pollInterval: pollInterval)
+            try await open(
+                product.appPath, options: options, output: output, onOpen: onOpen, pollInterval: pollInterval)
             return .unknown
         }
-        let arguments =
-            destination.isSimulator
-            ? ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id, product.bundleID]
-            : [
+        var arguments: [String]
+        var environment: [String: String] = [:]
+        if destination.isSimulator {
+            arguments = ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id]
+            environment = options.simulatorEnvironment
+        } else {
+            arguments = [
                 "devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device",
-                destination.id, product.bundleID,
+                destination.id,
             ]
+            if !options.environment.isEmpty {
+                let json = try JSONEncoder().encode(options.environment)
+                arguments += ["--environment-variables", String(decoding: json, as: UTF8.self)]
+            }
+        }
         // simctl exits 0 whether the app quit or crashed.
-        try await runner.run("xcrun", arguments, output: output)
+        try await runner.run(
+            "xcrun", arguments + [product.bundleID] + options.arguments, environment: environment, output: output)
         return .unknown
     }
     /// Quits an app that a run left on a simulator. A physical device's app quits when its console session ends,
@@ -355,7 +373,8 @@ public struct XcodeClient: Sendable {
     /// Opens a Mac app the way Finder does, with its stdout and stderr in a file that is read into `output` until
     /// the app exits.
     private func open(
-        _ appPath: String, output: @escaping @Sendable (Data) -> Void, onOpen: (@Sendable () -> Void)?,
+        _ appPath: String, options: LaunchOptions, output: @escaping @Sendable (Data) -> Void,
+        onOpen: (@Sendable () -> Void)?,
         pollInterval: Duration
     ) async throws {
         // `open` only brings forward a copy that is already running, such as one a previous run left open. That
@@ -380,8 +399,11 @@ public struct XcodeClient: Sendable {
         defer { drain() }
         // `open` appends both streams to the file, and returns once the app is running. Without NSUnbufferedIO,
         // `print` output written to a file arrives only when the app quits.
-        try await runner.run(
-            "open", ["--env", "NSUnbufferedIO=YES", "--stdout", file.path, "--stderr", file.path, appPath])
+        let environment = ["NSUnbufferedIO": "YES"].merging(options.environment) { _, value in value }
+        var arguments = environment.sorted { $0.key < $1.key }.flatMap { ["--env", $0.key + "=" + $0.value] }
+        arguments += ["--stdout", file.path, "--stderr", file.path, appPath]
+        if !options.arguments.isEmpty { arguments += ["--args"] + options.arguments }
+        try await runner.run("open", arguments)
         onOpen?()
         do {
             try await watch(appPath, pollInterval: pollInterval, drain: drain)

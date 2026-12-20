@@ -488,19 +488,19 @@ enum HistoryCommand {
         var report = report
         report.steps = []
         let header = [
-            report.operation.rawValue.capitalized, record.scheme, record.simulator.label,
+            report.operation.rawValue.capitalized, record.scheme, record.simulator.label, record.configuration,
             "started " + timestamp(report.startedAt), "ID " + report.id,
-        ].joined(separator: " · ")
+        ].compactMap { $0 }.joined(separator: " · ")
         return header + "\n\n" + report.conciseText()
     }
 
     static func table(_ listings: [ActivityListing]) -> String {
         let rows =
-            [["ID", "KIND", "STATUS", "SCHEME", "DESTINATION", "STARTED", "DURATION"]]
+            [["ID", "KIND", "STATUS", "SCHEME", "CONFIGURATION", "DESTINATION", "STARTED", "DURATION"]]
             + listings.map {
                 [
                     String($0.id.prefix(8)), $0.repetition ?? $0.operation.rawValue, ($0.phase ?? $0.status).rawValue,
-                    $0.scheme,
+                    $0.scheme, $0.configuration ?? "-",
                     $0.destination.os.isEmpty ? $0.destination.name : "\($0.destination.name) (\($0.destination.os))",
                     timestamp($0.startedAt), BuildOutput.duration($0.durationSeconds),
                 ]

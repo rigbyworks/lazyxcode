@@ -12,6 +12,7 @@ import Testing
     let client = XcodeClient(runner: runner ?? fixture.xcode)
     let container = try fixture.container
     let model = WorkspaceModel(containers: [container], client: client)
+    model.preferencesRoot = fixture.state
     let manager = try BuildManager(
         store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
     model.manager = manager
@@ -78,6 +79,8 @@ private actor DebugSimulator: CommandRunning {
     let app: URL
     let pid: pid_t
     var attachments: [pid_t] = []
+    var launchArguments: [String] = []
+    var launchEnvironment: [String: String] = [:]
 
     init(_ fixture: CommandFixture, app: URL, pid: pid_t) {
         xcode = fixture.xcode
@@ -89,14 +92,23 @@ private actor DebugSimulator: CommandRunning {
         if arguments == ["simctl", "get_app_container", "SIM-1", "com.example.app", "app"] {
             return Data((app.path + "\n").utf8)
         }
+        return try await xcode.run(executable, arguments, output: output)
+    }
+
+    func run(
+        _ executable: String, _ arguments: [String], environment: [String: String], output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
         if arguments.starts(with: ["simctl", "launch"]) {
             #expect(executable == "xcrun")
             #expect(arguments.contains("--wait-for-debugger"))
             #expect(arguments.contains("--terminate-running-process"))
-            #expect(arguments.suffix(2) == ["SIM-1", "com.example.app"])
+            let target = arguments.drop(while: { $0 != "SIM-1" })
+            #expect(target.prefix(2) == ["SIM-1", "com.example.app"])
+            launchArguments = Array(target.dropFirst(2))
+            launchEnvironment = environment
             return Data("com.example.app: \(pid)\n".utf8)
         }
-        return try await xcode.run(executable, arguments, output: output)
+        return try await xcode.run(executable, arguments, environment: environment, output: output)
     }
 
     func debug(pid: pid_t) async throws {
@@ -131,6 +143,14 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     let runner = DebugSimulator(fixture, app: app, pid: process.processIdentifier)
     let sim = Destination(id: "SIM-1", name: "iPhone", platform: "iOS Simulator")
     let model = try debuggerModel(fixture, destination: sim, runner: runner)
+    model.chooseConfiguration("Release")
+    let store = try #require(model.manager?.store)
+    var settings = try store.launchSettings(for: "App", client: model.client)
+    settings.rows = [
+        .init(value: #"-name "Private Example""#), .init(value: "-disabled", enabled: false),
+        .init(key: "RIG940_MODE", value: "preview=selected"),
+    ]
+    try store.saveLaunchSettings(&settings, for: "App")
     let flags = Sanitizers(mode: .address, undefinedBehavior: true)
     model.sanitizers = flags
     var handoffs = 0
@@ -155,6 +175,14 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     #expect(await fixture.xcode.calls.contains { $0.first == "xcodebuild" && $0.last == "build" })
     #expect(await runner.attachments == [process.processIdentifier])
     #expect(model.selectedRecord?.phase == .running)
+    #expect(model.selectedRecord?.configuration == "Release")
+    let commands = await fixture.xcode.calls.filter { $0.last == "build" || $0.contains("-showBuildSettings") }
+    #expect(commands.count == 2)
+    for command in commands {
+        #expect(command.drop(while: { $0 != "-configuration" }).prefix(2) == ["-configuration", "Release"])
+    }
+    #expect(await runner.launchArguments == ["-name", "Private Example"])
+    #expect(await runner.launchEnvironment == ["SIMCTL_CHILD_RIG940_MODE": "preview=selected"])
     #expect(model.selectedRecord?.sanitizers == flags)
     #expect(try model.manager?.store.load().first?.sanitizers == flags)
     #expect(model.sanitizers == Sanitizers())
@@ -178,6 +206,40 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     #expect(model.detailText?.contains("error: attach failed: permission denied") == true)
     #expect(!model.debugging)
     #expect(process.isRunning)
+    await model.shutdown()
+    let record = try #require(try store.load().first)
+    let log = try String(contentsOfFile: record.logPath, encoding: .utf8)
+    let history = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+    for option in ["Private Example", "RIG940_MODE", "preview=selected"] {
+        #expect(!log.contains(option))
+        #expect(!history.contains(option))
+    }
+}
+
+@Test @MainActor func debuggerFailureKeepsLaunchOptionsOutOfHistoryAndLogs() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let (app, process) = try await runningApp(fixture)
+    defer { if process.isRunning { process.terminate() } }
+    let runner = DebugSimulator(fixture, app: app, pid: process.processIdentifier)
+    let sim = Destination(id: "SIM-1", name: "iPhone", platform: "iOS Simulator")
+    let model = try debuggerModel(fixture, destination: sim, runner: runner)
+    let manager = try #require(model.manager)
+    var options = LaunchOptions()
+    options.arguments = ["--private-argument"]
+    options.environment = ["RIG940_MODE": "private-value"]
+    let id = try await manager.start(
+        container: fixture.container, scheme: "App", destination: sim, operation: .run, launch: options,
+        debugger: { _ in throw AppError("Attach failed: --private-argument RIG940_MODE=private-value") })
+    await manager.wait(id)
+    let record = try #require(try manager.store.load().first)
+    #expect(record.phase == .runFailed)
+    #expect(record.error?.contains("Attach failed") == true)
+    let log = try String(contentsOfFile: record.logPath, encoding: .utf8)
+    for option in ["--private-argument", "RIG940_MODE", "private-value"] {
+        #expect(record.error?.contains(option) == false)
+        #expect(!log.contains(option))
+    }
     await model.shutdown()
 }
 

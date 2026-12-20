@@ -13,6 +13,8 @@ public final class BuildManager {
     @ObservationIgnored private var phaseObservers: [String: @MainActor (BuildRecord) -> Void] = [:]
     /// Activities this process started. Saving the history keeps other processes' activities as they are on disk.
     @ObservationIgnored private var owned: Set<String> = []
+    /// Reports whether the settings read for this run include saved overrides from any window.
+    @ObservationIgnored public var onLaunchSettings: (@MainActor (_ scheme: String, _ hasOverrides: Bool) -> Void)?
     /// Awaited before a run launches its app, such as to start streaming the app's unified log so it misses no
     /// startup messages.
     @ObservationIgnored public var beforeLaunch: (@MainActor (BuildRecord) async -> Void)?
@@ -37,23 +39,37 @@ public final class BuildManager {
     ///     to lazyxcode, so stopping the activity quits it, rather than opening on its own.
     ///   - onTests: Receives the test cases read from the retained result bundle, if available.
     ///   - onPhase: Called after each phase change of this activity, including the last.
+    ///   - configuration: The build configuration. Nil uses the scheme's default.
     ///   - requester: Who started the activity from outside the TUI, such as `cli`.
+    ///   - launch: One-run additions to the selected scheme’s launch settings.
     ///   - reusing: For a run, an app an earlier activity built, to launch without building it again.
     public func start(
-        container: Container, scheme: String, destination: Destination, operation: Operation,
-        targets: [String] = [], scope: String = "All tests", coverage: Bool = true, repetition: TestRepetition? = nil,
-        sanitizers: Sanitizers = Sanitizers(), requester: String? = nil, reusing: (app: BuiltApp, kind: Reuse)? = nil,
+        container: Container, scheme: String, configuration: String? = nil, destination: Destination,
+        operation: Operation, targets: [String] = [], scope: String = "All tests", coverage: Bool = true,
+        repetition: TestRepetition? = nil, sanitizers: Sanitizers = Sanitizers(), requester: String? = nil,
+        launch: LaunchOptions? = nil,
+        reusing: (app: BuiltApp, kind: Reuse)? = nil,
         debugger: Debugger? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
+        var options = LaunchOptions()
+        if operation == .run {
+            let settings = try store.launchSettings(for: scheme, client: client)
+            onLaunchSettings?(scheme, settings.hasOverrides)
+            options = settings.options
+            if let launch {
+                options.arguments += launch.arguments
+                options.environment.merge(launch.environment) { _, value in value }
+            }
+        }
         // Reject unsupported debugger requests before stopping any run we own.
         guard debugger == nil || destination.isSimulator || destination.isMac else {
             throw AppError(XcodeClient.deviceDebuggingUnavailable)
         }
+        // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
         }) {
@@ -66,13 +82,15 @@ public final class BuildManager {
         }
         // Checked again, since the destination may have become unavailable while an earlier activity stopped.
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        let lease = try leaseForActivity(operation, scheme: scheme, destination: destination, reusing: reusing)
+        let lease = try leaseForActivity(
+            operation, scheme: scheme, configuration: configuration, destination: destination, reusing: reusing)
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
             operation: operation, derivedData: reusing?.app.derivedData ?? lease?.url.path ?? "",
             logPath: store.logURL(id: id).path)
         record.requester = requester
+        record.configuration = configuration
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
@@ -108,12 +126,14 @@ public final class BuildManager {
         leases[id] = lease
         phaseObservers[id] = onPhase
         tasks[id] = Task {
-            await self.execute(record, log: log, console: console, debugger: debugger, onTests: onTests)
+            await self.execute(
+                record, log: log, options: options, console: console, debugger: debugger, onTests: onTests)
         }
         return id
     }
     private func leaseForActivity(
-        _ operation: Operation, scheme: String, destination: Destination, reusing: (app: BuiltApp, kind: Reuse)?
+        _ operation: Operation, scheme: String, configuration: String?, destination: Destination,
+        reusing: (app: BuiltApp, kind: Reuse)?
     ) throws -> SlotLease? {
         let packages = operation.packageTitle != nil
         guard
@@ -124,7 +144,10 @@ public final class BuildManager {
             throw AppError("Wait for the active project activity to finish before managing packages or building.")
         }
         let lease =
-            try reusing.map { try leaseReused($0.app, kind: $0.kind, scheme: scheme, destination: destination) }
+            try reusing.map {
+                try leaseReused(
+                    $0.app, kind: $0.kind, scheme: scheme, configuration: configuration, destination: destination)
+            }
             ?? store.leaseDerivedData()
         // Package actions must use the primary build slot's SourcePackages checkout.
         if packages {
@@ -138,7 +161,8 @@ public final class BuildManager {
         return lease
     }
     private func execute(
-        _ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?, debugger: Debugger?,
+        _ record: BuildRecord, log: ActivityLog, options: LaunchOptions, console: (@Sendable (Data) -> Void)?,
+        debugger: Debugger?,
         onTests: (@MainActor ([TestCase]) -> Void)?
     ) async {
         defer {
@@ -200,7 +224,7 @@ public final class BuildManager {
                 setPhase(record.id, .running)
                 let launchedAt = Date()
                 let ending = try await client.launch(
-                    product, on: record.simulator, log: log, console: console, debugger: debugger,
+                    product, on: record.simulator, log: log, options: options, console: console, debugger: debugger,
                     onOpen: { [weak self] in
                         Task { @MainActor in self?.leases.removeValue(forKey: record.id)?.release() }
                     })
@@ -232,7 +256,10 @@ public final class BuildManager {
                     : current == .testing
                         ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
                         : current == .building ? .buildFailed : .runFailed
-            let message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
+            var message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
+            if debugger != nil, current == .running, phase == .runFailed {
+                message = options.redactingOptions(in: message)
+            }
             setPhase(record.id, phase, error: message)
         }
         log.finish()
@@ -269,24 +296,25 @@ public final class BuildManager {
         phaseObservers[id]?(record)
     }
     /// The error for a reused app that is no longer in DerivedData, or never was.
-    public static func buildRequired(scheme: String, destination: Destination) -> AppError {
+    public static func buildRequired(scheme: String, configuration: String? = nil, destination: Destination) -> AppError
+    {
         AppError(
-            "Build required: lazyxcode has no build of \(scheme) for \(destination.label). Press r to build and run it."
-        )
+            "Build required: lazyxcode has no build of \(scheme)\(configuration.map { " in " + $0 } ?? "") for "
+                + "\(destination.label). Press r to build and run it.")
     }
     /// Leases the slot a reused app was built in, and checks that the app is still there, before anything is
     /// uninstalled. Holding the slot keeps builds from rewriting the app and pruning from removing it while it is
     /// installed, or while a Mac app opens from it. A relaunch on a simulator or device reads nothing from the slot, so
     /// it doesn't hold it, and a build that starts meanwhile can still use it.
-    private func leaseReused(_ app: BuiltApp, kind: Reuse, scheme: String, destination: Destination) throws
-        -> SlotLease?
-    {
+    private func leaseReused(
+        _ app: BuiltApp, kind: Reuse, scheme: String, configuration: String?, destination: Destination
+    ) throws -> SlotLease? {
         var lease: SlotLease?
         if kind == .reinstall || destination.isMac {
             lease = store.leaseDerivedData(at: app.derivedData)
             if lease == nil {
                 guard FileManager.default.fileExists(atPath: app.derivedData) else {
-                    throw Self.buildRequired(scheme: scheme, destination: destination)
+                    throw Self.buildRequired(scheme: scheme, configuration: configuration, destination: destination)
                 }
                 throw AppError(
                     "Another activity is using the DerivedData of \(scheme)'s last build. Try again when it finishes."
@@ -295,15 +323,19 @@ public final class BuildManager {
         }
         guard FileManager.default.fileExists(atPath: app.product.appPath) else {
             lease?.release()
-            throw Self.buildRequired(scheme: scheme, destination: destination)
+            throw Self.buildRequired(scheme: scheme, configuration: configuration, destination: destination)
         }
         return lease
     }
-    /// The app the newest activity that built `scheme` for `destination` made, and where. A run records its app. For a
-    /// build, Xcode is asked where it put the app, as a run does, which takes a few seconds. The app may have been
-    /// removed since, with its DerivedData.
-    public func lastBuiltApp(scheme: String, destination: Destination) async -> BuiltApp? {
-        for record in records where record.scheme == scheme && record.simulator.id == destination.id {
+    /// The app the newest activity that built `scheme` for `destination` in `configuration` made, and where. A run
+    /// records its app. For a build, Xcode is asked where it put the app, as a run does, which takes a few seconds. The
+    /// app may have been removed since, with its DerivedData.
+    /// - Parameter configuration: As the activity recorded it. Each configuration builds its own app, which may differ
+    ///   in its bundle identifier too.
+    public func lastBuiltApp(scheme: String, configuration: String?, destination: Destination) async -> BuiltApp? {
+        for record in records
+        where record.scheme == scheme && record.configuration == configuration && record.simulator.id == destination.id
+        {
             // A run records its app only once its build has succeeded.
             if let product = record.product { return BuiltApp(product: product, derivedData: record.derivedDataKey) }
             guard record.operation ?? .build == .build, record.phase == .succeeded,

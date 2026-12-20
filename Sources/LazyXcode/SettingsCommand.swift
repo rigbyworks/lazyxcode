@@ -1,22 +1,22 @@
 import Foundation
 import LazyXcodeCore
 
-/// `lazyxcode settings`: the resolved build settings of the saved scheme and destination, the same values the TUI's
-/// Build settings view shows, filtered down to the ones asked for.
+/// `lazyxcode settings`: the resolved build settings of the saved scheme, destination, and configuration, the same
+/// values the TUI's Build settings view shows, filtered down to the ones asked for.
 enum SettingsCommand {
     static let help = [
         "Usage: lazyxcode settings [--target <name>] [--filter <text>] [--json]",
         "                          [--scheme <name>] [--destination <udid|name>] [--configuration <name>]",
         "",
-        "Print the resolved build settings of each target the saved scheme builds for the saved destination,",
-        "as NAME = value lines grouped by target.",
+        "Print the resolved build settings of each target the saved scheme builds for the saved destination",
+        "and configuration, as NAME = value lines grouped by target.",
         "",
         "  --target <name>          Only this target's settings",
         "  --filter <text>          Only settings whose name or value contains the text, ignoring case",
         "  --scheme <name>          Use this scheme instead of the saved one",
         "  --destination <udid|name>",
         "                           Use this destination instead of the saved one",
-        "  --configuration <name>   Use this build configuration instead of the scheme's",
+        "  --configuration <name>   Use this build configuration instead of the saved one",
         "  --json                   Print one JSON document",
         "",
         "Exit status: 0 success, 1 when Xcode can't resolve them, 2 usage error.",
@@ -114,15 +114,17 @@ enum SettingsCommand {
                 cacheRoot: cacheRoot)
             let container = try resolver.container(in: directory)
             try await client.checkEnvironment()
-            // The scheme and destination a build would use, chosen the same way.
+            // The scheme, destination, and configuration a build would use, chosen and checked the same way.
             let plan = try await resolver.plan(
-                ActivityRequest(operation: .build, scheme: options.scheme, destination: options.destination),
+                ActivityRequest(
+                    operation: .build, scheme: options.scheme, destination: options.destination,
+                    configuration: options.configuration),
                 container: container)
             let store = ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot)
             var targets = try await client.buildSettings(
-                container, scheme: plan.scheme, configuration: options.configuration, destination: plan.destination.id,
+                container, scheme: plan.scheme, configuration: plan.configuration, destination: plan.destination.id,
                 derivedData: store.derivedData(slot: 0).path)
-            let configuration = options.configuration ?? targets.lazy.compactMap(\.configuration).first
+            let configuration = targets.lazy.compactMap(\.configuration).first ?? plan.configuration
             if let target = options.target {
                 let all = targets
                 targets = all.filter { $0.target == target }

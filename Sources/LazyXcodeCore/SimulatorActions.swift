@@ -152,11 +152,13 @@ extension XcodeClient {
         }
     }
 
-    /// The bundle identifier of the scheme's app, from its build settings.
-    public func appBundleID(_ container: Container, scheme: String, destination: Destination) async throws -> String {
+    /// The bundle identifier of the scheme's app, from its build settings. A configuration can change it.
+    public func appBundleID(
+        _ container: Container, scheme: String, configuration: String? = nil, destination: Destination
+    ) async throws -> String {
         let arguments =
-            container.arguments + [
-                "-scheme", scheme, "-destination", "id=\(destination.id)", "-showBuildSettings", "-json",
+            container.arguments + ["-scheme", scheme] + (configuration.map { ["-configuration", $0] } ?? []) + [
+                "-destination", "id=\(destination.id)", "-showBuildSettings", "-json",
             ]
         let lock = try container.lockPackages()
         defer { try? lock?.close() }

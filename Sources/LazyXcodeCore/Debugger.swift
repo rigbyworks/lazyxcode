@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 
 extension CommandRunner {
-    public func launchSuspended(_ executable: String, output: URL) throws -> pid_t {
+    public func launchSuspended(_ executable: String, options: LaunchOptions, output: URL) throws -> pid_t {
+        let environment = Self.childEnvironment().merging(options.environment) { _, value in value }
         let pid = try Self.spawn(
-            [executable], name: executable, environment: Self.childEnvironment(), terminal: false,
+            [executable] + options.arguments, name: executable, environment: environment, terminal: false,
             suspendedOutput: output)
         // Reap the app even if the user stops recording its output.
         Task { _ = await Self.wait(pid) }
@@ -88,8 +89,9 @@ extension XcodeClient {
     }
 
     /// Complete the short launch command even if cancelled. Losing its PID would strand a paused app.
-    private func launchPausedSimulator(_ product: Product, on destination: Destination, file: URL) async throws -> pid_t
-    {
+    private func launchPausedSimulator(
+        _ product: Product, on destination: Destination, options: LaunchOptions, file: URL
+    ) async throws -> pid_t {
         try Task.checkCancellation()
         return try await Task {
             let data = try await runner.run(
@@ -97,7 +99,7 @@ extension XcodeClient {
                 [
                     "simctl", "launch", "--wait-for-debugger", "--terminate-running-process",
                     "--stdout=\(file.path)", "--stderr=\(file.path)", destination.id, product.bundleID,
-                ])
+                ] + options.arguments, environment: options.simulatorEnvironment, output: nil)
             let prefix = product.bundleID + ": "
             for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
                 if line.hasPrefix(prefix), let pid = pid_t(line.dropFirst(prefix.count)), pid > 0 { return pid }
@@ -109,7 +111,7 @@ extension XcodeClient {
     /// While the debugger owns the terminal the app can still write to the console. Redirect to a file so
     /// simctl returns its launch PID immediately and the activity can follow output after detach.
     func launchPaused(
-        _ product: Product, on destination: Destination, log: ActivityLog,
+        _ product: Product, on destination: Destination, log: ActivityLog, options: LaunchOptions,
         debugger: @MainActor @Sendable (pid_t) async throws -> Void
     ) async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -125,12 +127,12 @@ extension XcodeClient {
 
         let pid: pid_t
         if destination.isSimulator {
-            pid = try await launchPausedSimulator(product, on: destination, file: file)
+            pid = try await launchPausedSimulator(product, on: destination, options: options, file: file)
         } else if destination.isMac {
             let executable = try Self.debugExecutable(product.appPath)
             await Self.quit(product.appPath)
             try Task.checkCancellation()
-            pid = try runner.launchSuspended(executable, output: file)
+            pid = try runner.launchSuspended(executable, options: options, output: file)
         } else {
             throw AppError(Self.deviceDebuggingUnavailable)
         }

@@ -270,3 +270,48 @@ private actor OpenedMacApp: CommandRunning {
     #expect(report.conciseText().contains("Stopped recording the app after "))
     #expect(!report.conciseText().contains("App stopped"))
 }
+
+@Test func launchOptionsReachDeviceAndBothMacLaunchPaths() async throws {
+    actor Runner: CommandRunning {
+        var calls: [[String]] = []
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            calls.append([executable] + arguments)
+            return Data()
+        }
+    }
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let log = try ActivityLog(url: fixture.store.logURL(id: "launch"))
+    let product = Product(appPath: fixture.root.appendingPathComponent("Demo.app").path, bundleID: "example.demo")
+    let runner = Runner()
+    let client = XcodeClient(runner: runner)
+    var options = LaunchOptions()
+    options.arguments = ["-mode", "two words"]
+    options.environment = ["MODE": "a=\"b\""]
+    let device = Destination(id: "phone", name: "Phone", physical: true)
+    try await client.launch(product, on: device, log: log, options: options)
+    let deviceCall = try #require(await runner.calls.first)
+    let flag = try #require(deviceCall.firstIndex(of: "--environment-variables"))
+    #expect(
+        try JSONDecoder().decode([String: String].self, from: Data(deviceCall[flag + 1].utf8)) == options.environment)
+    #expect(Array(deviceCall.suffix(3)) == ["example.demo", "-mode", "two words"])
+
+    let mac = Destination(id: "mac", name: "My Mac", platform: "macOS")
+    try await client.launch(product, on: mac, log: log, options: options)
+    let open = try #require(await runner.calls.last)
+    #expect(open.starts(with: ["open", "--env", "MODE=a=\"b\"", "--env", "NSUnbufferedIO=YES"]))
+    #expect(Array(open.suffix(4)) == [product.appPath, "--args", "-mode", "two words"])
+
+    // A stand-in executable prints only its own arguments and the requested variable.
+    let contents = URL(fileURLWithPath: product.appPath).appendingPathComponent("Contents")
+    let executable = contents.appendingPathComponent("MacOS/Demo")
+    try FileManager.default.createDirectory(
+        at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Demo"], format: .xml, options: 0)
+        .write(to: contents.appendingPathComponent("Info.plist"))
+    try Data("#!/bin/sh\nprintf '%s|%s|%s' \"$1\" \"$2\" \"$MODE\"\n".utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    try await XcodeClient().launch(product, on: mac, log: log, options: options, console: { _ in })
+    #expect(log.snapshot().text == "-mode|two words|a=\"b\"")
+}
