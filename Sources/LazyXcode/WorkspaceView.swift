@@ -188,6 +188,7 @@ struct WorkspaceView: View {
         case .escape: model.back()
         case .character("n"): model.highlightLocation(1)
         case .character("N"): model.highlightLocation(-1)
+        case .character("p"): if !model.cloudMode { model.showPackages() }
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
@@ -237,6 +238,7 @@ struct WorkspaceView: View {
           q / Ctrl-C      Quit and cancel active commands
 
         Local
+          p               Packages and dependency actions
           b               Build
           r               Build and run
           t               All / unit / UI / individual tests and coverage
@@ -467,7 +469,8 @@ private struct ActivityPane: View {
         return model.records.map {
             Row(
                 id: $0.id, status: $0.statusLabel,
-                title: ($0.requester.map { "[\($0)] " } ?? "") + $0.operationLabel + " · " + $0.scheme,
+                title: ($0.requester.map { "[\($0)] " } ?? "") + $0.operationLabel
+                    + ($0.scheme.isEmpty ? "" : " · " + $0.scheme),
                 detail: $0.simulator.name, duration: $0.duration)
         }
     }
@@ -744,6 +747,7 @@ extension WorkspaceModel {
             ]
         } else {
             items += [
+                MenuItem("Packages") { self.showPackages() },
                 MenuItem("Create simulator") {
                     self.closeMenu()
                     self.newSimulator()

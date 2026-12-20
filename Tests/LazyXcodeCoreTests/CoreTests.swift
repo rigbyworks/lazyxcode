@@ -183,7 +183,7 @@ private actor PackageRunner: CommandRunning {
     }
     let message = try #require(error?.message)
     #expect(message.hasPrefix("Xcode could not resolve this project's Swift packages"))
-    #expect(message.contains("File > Packages > Reset Package Caches, then press R."))
+    #expect(message.contains("Reset package cache, then press R."))
     #expect(
         message.hasSuffix(
             """

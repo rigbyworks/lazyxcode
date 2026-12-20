@@ -38,6 +38,14 @@ public final class BuildManager {
         console: (@Sendable (Data) -> Void)? = nil, onPhase: (@MainActor (BuildRecord) -> Void)? = nil
     ) async throws -> String {
         try Task.checkCancellation()
+        let packages = operation.packageTitle != nil
+        guard
+            !records.contains(where: {
+                $0.phase.active && (packages || $0.operation?.packageTitle != nil) && owned.contains($0.id)
+            })
+        else {
+            throw AppError("Wait for the active project activity to finish before managing packages or building.")
+        }
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
         while let existing = records.first(where: {
             $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
@@ -50,6 +58,13 @@ public final class BuildManager {
             try Task.checkCancellation()
         }
         let lease = try store.leaseDerivedData()
+        // Only the primary build slot contains the project's usual SourcePackages checkout.
+        if packages
+            && (lease.url.path != store.derivedData(slot: 0).path || !Store.contains(lease.url, in: store.cache))
+        {
+            lease.release()
+            throw AppError("The project's package checkout is in use.")
+        }
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
@@ -84,6 +99,8 @@ public final class BuildManager {
     }
     private func execute(_ record: BuildRecord, log: ActivityLog, console: (@Sendable (Data) -> Void)?) async {
         defer {
+            log.finish()
+            if let error = log.snapshot().error { lastError = "Could not persist complete log: \(error)" }
             tasks[record.id] = nil
             logs[record.id] = nil
             phaseObservers[record.id] = nil
@@ -93,6 +110,16 @@ public final class BuildManager {
         var crash: CrashSummary?
         do {
             try Task.checkCancellation()
+            if record.operation?.packageTitle != nil {
+                setPhase(record.id, .resolving)
+                let summary = try await client.resolvePackages(record, log: log)
+                log.append(Data("\n\(summary)\n".utf8))
+                if let index = records.firstIndex(where: { $0.id == record.id }) {
+                    records[index].packageSummary = summary
+                }
+                setPhase(record.id, .succeeded)
+                return
+            }
             if (record.operation == .test || record.operation == .discoverTests) && record.simulator.isSimulator {
                 setPhase(record.id, .booting)
                 try await client.boot(record.simulator)
@@ -141,14 +168,14 @@ public final class BuildManager {
             let phase: Phase =
                 Task.isCancelled || error is CancellationError
                 ? .cancelled
-                : current == .testing
-                    ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
-                    : current == .building ? .buildFailed : .runFailed
+                : current == .resolving
+                    ? .packageFailed
+                    : current == .testing
+                        ? (log.summary().buildFailedBeforeTests ? .buildFailed : .testFailed)
+                        : current == .building ? .buildFailed : .runFailed
             let message = phase == .cancelled && !(error is MacAppLeftOpen) ? "Cancelled" : error.localizedDescription
             setPhase(record.id, phase, error: message)
         }
-        log.finish()
-        if let error = log.snapshot().error { lastError = "Could not persist complete log: \(error)" }
     }
     private func setPhase(_ id: String, _ phase: Phase, error: String? = nil, crash: CrashSummary? = nil) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
