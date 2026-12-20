@@ -14,6 +14,7 @@ enum CLI {
                lazyxcode logs [--lines <n>] [--follow [--unified]]
                lazyxcode schemes [--json]
                lazyxcode destinations [--scheme <name>] [--json]
+               lazyxcode settings [--target <name>] [--filter <text>] [--json]
                lazyxcode mcp [--directory <path>]
                lazyxcode lsp setup [--force]
                lazyxcode cache [status | prune | clear [--all]]
@@ -36,6 +37,8 @@ enum CLI {
           schemes     List the project's schemes.
           destinations
                       List the destinations Xcode offers for a scheme, with their UDIDs.
+          settings    Print the resolved build settings of the scheme and destination. See
+                      lazyxcode settings --help.
           mcp         Serve build, run, test, and results to coding agents over MCP. See lazyxcode mcp --help.
           lsp setup   Give sourcekit-lsp in your editor the selected scheme's compiler arguments. See lazyxcode lsp --help.
           cache       Show or clean up lazyxcode's DerivedData. See lazyxcode cache --help.
@@ -43,7 +46,8 @@ enum CLI {
         When lazyxcode is open in this directory, build, run, test, and analyze run in it and show live in its
         Activity pane. Add --standalone to run them on their own.
 
-        Keys: b build, r run, t tests, z analyze, u unified log, m cloud, : actions, ? help, q quit.
+        Keys: b build, r run, t tests, z analyze, s build settings, u unified log, m cloud, : actions, ? help,
+        q quit.
         """
 }
 
@@ -81,6 +85,12 @@ enum EntryPoint {
             exit(
                 await DiscoveryCommand.run(
                     name, Array(arguments.dropFirst()),
+                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
+        }
+        if arguments.first == "settings" {
+            exit(
+                await SettingsCommand.run(
+                    Array(arguments.dropFirst()),
                     directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)))
         }
         if arguments.first == "mcp" {

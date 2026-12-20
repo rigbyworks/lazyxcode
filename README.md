@@ -44,6 +44,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 ## Features
 
 - **Build and run** on simulators, physical devices, and the Mac. App console output streams into the Output pane.
+- **Reset the app without rebuilding**: relaunch, reinstall, or uninstall the last built app, show its data folder, or erase a simulator. Press `a`.
 - **Unified log** of the running app: its `Logger` and `os_log` messages on a simulator or the Mac, filtered by level, subsystem, and category. Press `u`.
 - **Concise build output** with one row per build phase, timings, and deduplicated diagnostics. Press `v` for the raw log.
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
@@ -51,6 +52,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Static analysis** with Xcode's analyzer. Its issues are listed apart from compiler warnings and marked new, unchanged, or resolved since the scheme's previous analysis. Press `z`.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
+- **Build settings** search: the resolved settings of the scheme, configuration, and destination, filtered by name or value, with a comparison of two configurations or two destinations. Press `s`, or run `lazyxcode settings`.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
 - **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators is an incremental build. A second copy is made only while two builds run at once.
 - **Xcode Cloud** (optional, read-only): browse runs, logs, test results, and artifacts.
@@ -65,7 +67,8 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 3. Press `t` to choose which tests to run. Coverage is on by default. To repeat tests, set **Mode** before choosing the tests. Choose **Retry failures up to N times**, **Run N times**, or **Run until failure**. You can also turn on **Relaunch app between repetitions** for that run.
 4. Activity shows the mode and how many iterations ran (the most attempts for any test). Select a finished test activity and press Enter to see failures, coverage, and attachments, or rerun failed tests. In **Browse test results**, tests that both passed and failed are marked **Flaky**. Choose a repeated test to see each iteration, with the first failure selected. Press Enter for its details, then Enter again for **Export attachments**.
 5. Press `n` to highlight the next diagnostic or test failure in Output, and Enter to open it in your editor. See [Open diagnostics in your editor](#open-diagnostics-in-your-editor).
-6. Press `:` to search every available action.
+6. Press `a` to relaunch or reinstall the app without building it. See [Reset the app without rebuilding](#reset-the-app-without-rebuilding).
+7. Press `:` to search every available action.
 
 ### Open diagnostics in your editor
 
@@ -89,6 +92,22 @@ A terminal editor such as `nvim` takes over the terminal until you quit it, and 
 Swift Testing names a failing file without its directory. lazyxcode looks for that file in the project directory, and leaves the location unlinked when no file or more than one file has that name.
 
 In terminals that support OSC 8 hyperlinks, each location is also a link to the file, so you can Cmd-click it. lazyxcode writes links when `TERM` names a terminal with hyperlink support, such as `xterm-256color`, `xterm-ghostty`, `xterm-kitty`, `wezterm`, or `tmux-256color`, and plain text everywhere else.
+
+### Reset the app without rebuilding
+
+To test onboarding or a first launch again, press `a` in Local mode. These actions work on the selected scheme and destination, and reuse the app lazyxcode last built for them:
+
+| Action | What it does | Destinations |
+| --- | --- | --- |
+| Relaunch | Quits the installed app and launches it again | Simulator, device, Mac |
+| Reinstall | Uninstalls the app, which deletes its data, then installs and launches the last build | Simulator, device |
+| Uninstall | Removes the app and its data | Simulator, device |
+| Show and copy app data folder | Shows the folder with the app's Documents, Library, and tmp, and copies its path | Simulator |
+| Erase simulator | After you confirm, shuts the simulator down and erases all its content and settings | Simulator |
+
+- Relaunch and Reinstall run in Activity like a run, with the app's console in Output, and say that a build is required when there is no build of the scheme for that destination, or its DerivedData has been cleared.
+- Uninstall stops this scheme's run on that destination first. Uninstalling and finding the data folder need a booted simulator, so lazyxcode opens the simulator first.
+- You can't erase a simulator while a build, run, or test is using it. Until erasing ends, builds, runs, tests, simulator actions, and command-line or MCP requests can't start on it. Erasing is also in the Devices window: press `d`, then Enter on a simulator.
 
 ### When the app crashes
 
@@ -204,6 +223,24 @@ lazyxcode logs --follow --unified  # stream the running app's Logger and os_log 
 
 `lazyxcode schemes` lists the project's shared schemes, and `lazyxcode destinations` lists the simulators, devices, and Macs Xcode can build a scheme for now, with the UDIDs and names that `--destination` accepts. The saved choice is marked with `*`. Add `--scheme <name>` to `destinations` for a scheme other than the saved one, and `--json` to either for one JSON document.
 
+### Build settings
+
+Press `s` to open the Build settings view. It lists the settings Xcode resolves for the selected scheme and destination, grouped by target, with the configuration the scheme builds with. lazyxcode asks Xcode in the background, so you can close the view and keep working while it loads, and it keeps the answer for the session.
+
+- Type to filter by setting name or value, ignoring case. `Ctrl-U` clears the filter.
+- Enter copies the highlighted setting as `NAME = value`.
+- `Tab` shows another configuration, or compares the shown settings with another configuration or destination. A comparison lists only the settings that differ in each target, with both values.
+- `Ctrl-R` asks Xcode again, as after you edit the project.
+
+From a shell, `lazyxcode settings` prints the same settings for the saved scheme and destination as `NAME = value` lines under each target's name:
+
+```sh
+lazyxcode settings --filter deployment_target
+lazyxcode settings --target App --filter sign --json
+```
+
+`--target` keeps one target, and `--filter` the settings whose name or value contains the text. `--scheme`, `--destination`, and `--configuration` choose other than the saved scheme, the saved destination, and the scheme's configuration. With `--json`, it prints one JSON document with each target's settings as an object.
+
 ### Use lazyxcode from an MCP agent
 
 `lazyxcode mcp` starts a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio for the project in the current directory, so an agent can build, run, and test through typed tools instead of a shell. Its tools are `build`, `run`, `test`, `last`, `activities`, `schemes`, and `destinations`. Each returns the JSON document that the matching `lazyxcode <command> --json` prints, and shares the saved choices, DerivedData, and Activity history with lazyxcode.
@@ -255,7 +292,7 @@ This writes `buildServer.json` in that directory, and sourcekit-lsp then starts 
 Press `d` to open the Devices window. It lists every simulator and physical device Xcode knows about.
 
 - `/` filters by name, OS, kind, or state.
-- Enter opens actions for the highlighted device, like opening a simulator or making it the build target.
+- Enter opens actions for the highlighted device, like opening a simulator, erasing it, or making it the build target.
 - `p` pins the highlighted device to the top of the list, marked with `★`, or unpins it. Pins apply to every project and are remembered by device UDID. A pinned device that is unplugged or deleted drops out of the list, and comes back to the top if it reappears.
 - `n` creates a simulator from an installed runtime. If no runtimes are listed, install one in Xcode > Settings > Components.
 
@@ -309,6 +346,7 @@ Press `?` in the app for the full list.
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |
 | `d` | Simulators and devices |
+| `s` | Search and compare build settings |
 | `v` | Toggle concise / raw output |
 | `u` | Unified log of the selected run |
 | `f` | Unified log filters |
@@ -319,7 +357,7 @@ Press `?` in the app for the full list.
 | `i` | Show log, result, and project paths |
 | `m` | Switch Local / Cloud |
 | `L` | Load older Cloud runs |
-| `a` | Download a Cloud artifact |
+| `a` | Relaunch, reinstall, or uninstall the app, show its data folder, or erase the simulator (download a Cloud artifact in Cloud mode) |
 | `:` | Search actions |
 | `?` | Help |
 | `q` / `Ctrl-C` | Quit |

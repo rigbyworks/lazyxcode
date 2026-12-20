@@ -17,6 +17,8 @@ cd "$work_dir"
 "$executable" logs --help | grep -q -- '--unified'
 "$executable" --help | grep -q 'lazyxcode mcp'
 "$executable" destinations --help | grep -q -- '--scheme <name>'
+"$executable" --help | grep -q 'lazyxcode settings'
+"$executable" settings --help | grep -q -- '--filter <text>'
 "$executable" mcp --help | grep -q 'claude mcp add lazyxcode'
 "$executable" build --help | grep -q -- '--standalone'
 "$executable" --help | grep -q 'lazyxcode lsp setup'
