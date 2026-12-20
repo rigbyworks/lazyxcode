@@ -171,6 +171,19 @@ private actor SettingsXcode: CommandRunning {
     await model.shutdown()
 }
 
+@Test @MainActor func buildSettingsShowTheConfigurationChosenForBuilds() async throws {
+    let runner = SettingsXcode()
+    let (model, view, _) = settingsModel(runner)
+    model.preferences.configurations[model.container.path + "\0App"] = "Release"
+    _ = view.handle(KeyPress(.character("s")))
+    #expect(model.settingsBrowser?.configuration == "Release")
+    await settled(model)
+    #expect(render(view).contains("Build settings · App · Release · iPhone 16 (18.4)"))
+    let arguments = try #require(await runner.settingsCalls.first)
+    #expect(Array(arguments.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
+    await model.shutdown()
+}
+
 @Test @MainActor func compareShowsOnlyTheSettingsThatDifferBetweenConfigurations() async throws {
     let runner = SettingsXcode()
     let (model, view, copied) = settingsModel(runner)
@@ -178,7 +191,7 @@ private actor SettingsXcode: CommandRunning {
     await settled(model)
     await model.configurationsLoad?.value
     // The project file is a stand-in.
-    model.buildConfigurations = ["Debug", "Release"]
+    model.configurations = ["Debug", "Release"]
 
     _ = view.handle(KeyPress(.tab))
     #expect(model.menu?.title == "Build settings")
@@ -338,6 +351,19 @@ private actor SettingsXcode: CommandRunning {
 
     result = await run(["--json"])
     #expect(try JSONValue.decode(Data(result.output.utf8))["configuration"] == "Debug")
+
+    // The configuration saved for builds is the default, and a name the project lacks is refused with its list.
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Release")
+    result = await run(["--json"])
+    #expect(try JSONValue.decode(Data(result.output.utf8))["configuration"] == "Release")
+    #expect(
+        Array((await runner.settingsCalls.last ?? []).drop { $0 != "-configuration" }.prefix(2)) == [
+            "-configuration", "Release",
+        ])
+    result = await run(["--configuration", "Profile"])
+    #expect(result.status == 2)
+    #expect(result.errors.contains("App.xcodeproj has no build configuration named “Profile”."))
+    #expect(result.errors.contains("Configurations:\n  Debug\n  Release"))
 
     result = await run(["--filter", "nothing-matches"])
     #expect(result.status == 0)

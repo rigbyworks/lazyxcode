@@ -309,3 +309,27 @@ private func plist(_ data: Data) throws -> [String: String] {
     }
     #expect(found == ["/ci/AdHoc.plist", "/ExportOptions.plist"])
 }
+
+@Test @MainActor func archivesAndExportsStayInTheCommandLineHistoryWithoutPackageActions() async throws {
+    let fixture = try TemporaryProject()
+    defer { fixture.remove() }
+    let manager = try BuildManager(store: fixture.store, client: XcodeClient(runner: Distributor()))
+    _ = try await manager.start(
+        container: fixture.container, scheme: "App", destination: iPhone, operation: .archive)
+    try await finish(manager)
+    let archive = try #require(fixture.store.archives().first)
+    _ = try await manager.start(
+        container: fixture.container, scheme: "App", destination: iPhone, operation: .export,
+        archive: archive.path, exportOptions: .method(.adHoc))
+    try await finish(manager)
+    await manager.shutdown()
+
+    var package = BuildRecord(
+        container: fixture.container, scheme: "App", destination: Destination(id: "", name: "App"),
+        operation: .resolvePackages, derivedData: "", logPath: fixture.store.logURL(id: "package").path)
+    package.phase = .succeeded
+    _ = try fixture.store.save([package] + fixture.store.records(), owned: [])
+    let listed = try ActivityHistory(store: fixture.store).activities()
+    #expect(listed.compactMap(\.operation) == [.export, .archive])
+    #expect(try ActivityHistory(store: fixture.store).find(kind: .archive).archivePath == archive.path)
+}

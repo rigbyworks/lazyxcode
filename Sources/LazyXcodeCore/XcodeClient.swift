@@ -43,11 +43,15 @@ public struct XcodeClient: Sendable {
         }
     }
     public func schemes(_ container: Container) async throws -> [String] {
+        let lock = try container.lockPackages()
+        defer { try? lock?.close() }
         let data = try await metadata(container.arguments + ["-list", "-json"])
         let document = try JSONValue.decode(data)
         return document[container.kind.rawValue]["schemes"].array.map(\.string).sorted()
     }
     public func destinations(_ container: Container, scheme: String) async throws -> [Destination] {
+        let lock = try container.lockPackages()
+        defer { try? lock?.close() }
         let arguments = container.arguments + ["-scheme", scheme, "-showdestinations"]
         async let inventory = simulatorStates()
         var listing = try DestinationListing(String(decoding: await metadata(arguments), as: UTF8.self))
@@ -121,6 +125,8 @@ public struct XcodeClient: Sendable {
     /// Xcode ends its summary with SwiftPM's reason, such as "Couldn't check out revision '…':", but prints the git
     /// error that explains it earlier in the output.
     static func packageResolutionError(_ output: String) -> AppError {
+        if let auth = packageAuthenticationError(output) { return auth }
+        let output = redactPackageURLs(output)
         let lines = output.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
         var reasons: [String] = []
         if let start = lines.lastIndex(where: { $0.hasSuffix(packageResolutionFailure) }) {
@@ -130,7 +136,8 @@ public struct XcodeClient: Sendable {
         return AppError(
             """
             Xcode could not resolve this project's Swift packages, so it cannot list schemes or destinations. \
-            Open the project in Xcode and choose File > Packages > Reset Package Caches, then press R. If that fails, \
+            Press p, then Enter, choose Reset package cache, then press R. If that fails, try \
+            File > Packages > Reset Package Caches in Xcode. Also \
             check that this Mac can sign in to each package repository and that the pinned revisions still exist.
             """ + reasons.prefix(8).map { "\n" + $0 }.joined())
     }
@@ -195,10 +202,7 @@ public struct XcodeClient: Sendable {
     }
     public func arguments(for record: BuildRecord) -> [String] {
         var arguments =
-            record.container.arguments + [
-                "-scheme", record.scheme, "-destination", Self.destination(for: record),
-                "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
-            ]
+            Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary"]
         arguments += record.sanitizers?.arguments ?? []
         if record.operation == .archive {
             if let path = record.archivePath { arguments += ["-archivePath", path] }
@@ -224,6 +228,13 @@ public struct XcodeClient: Sendable {
         }
         return arguments
     }
+    /// The project, scheme, configuration, and destination of an activity. Xcode keeps each configuration's products
+    /// and intermediates in their own folders of the shared DerivedData, so switching back to one stays incremental.
+    private static func target(_ record: BuildRecord) -> [String] {
+        record.container.arguments + ["-scheme", record.scheme]
+            + (record.configuration.map { ["-configuration", $0] } ?? [])
+            + ["-destination", destination(for: record)]
+    }
     /// An archive of a device's scheme is for every device of its platform, and needs none of them connected. A Mac
     /// keeps its own ID, because the generic macOS destination drops a variant such as Mac Catalyst.
     static func destination(for record: BuildRecord) -> String {
@@ -233,6 +244,8 @@ public struct XcodeClient: Sendable {
         return "generic/platform=\(record.simulator.platform)"
     }
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
+        let lock = try record.container.lockPackages()
+        defer { try? lock?.close() }
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
     }
     /// The arguments of an export. They leave out `-allowProvisioningUpdates`, so Xcode signs only with the
@@ -267,8 +280,10 @@ public struct XcodeClient: Sendable {
     }
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments = Self.buildSettingsArguments(
-            record.container, scheme: record.scheme, destination: record.simulator.id,
-            derivedData: record.derivedDataKey)
+            record.container, scheme: record.scheme, configuration: record.configuration,
+            destination: record.simulator.id, derivedData: record.derivedDataKey)
+        let lock = try record.container.lockPackages()
+        defer { try? lock?.close() }
         let data = try await runner.run("xcodebuild", arguments + (record.sanitizers?.arguments ?? []))
         return try Self.runnableProduct(data)
     }
@@ -341,9 +356,15 @@ public struct XcodeClient: Sendable {
     /// - Returns: How the app ended, which only an attached Mac app reports.
     @discardableResult
     public func launch(
-        _ product: Product, on destination: Destination, log: ActivityLog, console: (@Sendable (Data) -> Void)? = nil,
-        onOpen: (@Sendable () -> Void)? = nil, pollInterval: Duration = .milliseconds(200)
+        _ product: Product, on destination: Destination, log: ActivityLog, options: LaunchOptions = LaunchOptions(),
+        console: (@Sendable (Data) -> Void)? = nil,
+        debugger: BuildManager.Debugger? = nil, onOpen: (@Sendable () -> Void)? = nil,
+        pollInterval: Duration = .milliseconds(200)
     ) async throws -> AppEnding {
+        if let debugger {
+            try await launchPaused(product, on: destination, log: log, options: options, debugger: debugger)
+            return .unknown
+        }
         let output: @Sendable (Data) -> Void = { data in
             log.append(data)
             console?(data)
@@ -352,23 +373,36 @@ public struct XcodeClient: Sendable {
             if console != nil, let executable = Self.macExecutable(product.appPath) {
                 // A copy that an earlier run opened on its own would run beside this one.
                 await Self.quit(product.appPath)
-                do { try await runner.run(executable, [], output: output) } catch let error as CommandSignaled {
+                do {
+                    try await runner.run(
+                        executable, options.arguments, environment: options.environment, output: output)
+                } catch let error as CommandSignaled {
                     return .signaled(error.signal)
                 }
                 return .exited(0)
             }
-            try await open(product.appPath, output: output, onOpen: onOpen, pollInterval: pollInterval)
+            try await open(
+                product.appPath, options: options, output: output, onOpen: onOpen, pollInterval: pollInterval)
             return .unknown
         }
-        let arguments =
-            destination.isSimulator
-            ? ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id, product.bundleID]
-            : [
+        var arguments: [String]
+        var environment: [String: String] = [:]
+        if destination.isSimulator {
+            arguments = ["simctl", "launch", "--console-pty", "--terminate-running-process", destination.id]
+            environment = options.simulatorEnvironment
+        } else {
+            arguments = [
                 "devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device",
-                destination.id, product.bundleID,
+                destination.id,
             ]
+            if !options.environment.isEmpty {
+                let json = try JSONEncoder().encode(options.environment)
+                arguments += ["--environment-variables", String(decoding: json, as: UTF8.self)]
+            }
+        }
         // simctl exits 0 whether the app quit or crashed.
-        try await runner.run("xcrun", arguments, output: output)
+        try await runner.run(
+            "xcrun", arguments + [product.bundleID] + options.arguments, environment: environment, output: output)
         return .unknown
     }
     /// Quits an app that a run left on a simulator. A physical device's app quits when its console session ends,
@@ -380,7 +414,8 @@ public struct XcodeClient: Sendable {
     /// Opens a Mac app the way Finder does, with its stdout and stderr in a file that is read into `output` until
     /// the app exits.
     private func open(
-        _ appPath: String, output: @escaping @Sendable (Data) -> Void, onOpen: (@Sendable () -> Void)?,
+        _ appPath: String, options: LaunchOptions, output: @escaping @Sendable (Data) -> Void,
+        onOpen: (@Sendable () -> Void)?,
         pollInterval: Duration
     ) async throws {
         // `open` only brings forward a copy that is already running, such as one a previous run left open. That
@@ -405,8 +440,11 @@ public struct XcodeClient: Sendable {
         defer { drain() }
         // `open` appends both streams to the file, and returns once the app is running. Without NSUnbufferedIO,
         // `print` output written to a file arrives only when the app quits.
-        try await runner.run(
-            "open", ["--env", "NSUnbufferedIO=YES", "--stdout", file.path, "--stderr", file.path, appPath])
+        let environment = ["NSUnbufferedIO": "YES"].merging(options.environment) { _, value in value }
+        var arguments = environment.sorted { $0.key < $1.key }.flatMap { ["--env", $0.key + "=" + $0.value] }
+        arguments += ["--stdout", file.path, "--stderr", file.path, appPath]
+        if !options.arguments.isEmpty { arguments += ["--args"] + options.arguments }
+        try await runner.run("open", arguments)
         onOpen?()
         do {
             try await watch(appPath, pollInterval: pollInterval, drain: drain)
@@ -459,12 +497,15 @@ public struct XcodeClient: Sendable {
 
     /// The executable inside a macOS app bundle. iOS apps running on a Mac have no Contents folder and open instead.
     static func macExecutable(_ appPath: String) -> String? {
-        let contents = URL(fileURLWithPath: appPath).appendingPathComponent("Contents")
+        bundleExecutable(URL(fileURLWithPath: appPath).appendingPathComponent("Contents"), directory: "MacOS")
+    }
+
+    static func bundleExecutable(_ contents: URL, directory: String = "") -> String? {
         guard let data = try? Data(contentsOf: contents.appendingPathComponent("Info.plist")),
             let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-            let name = info["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/")
+            let name = info["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/"), !name.contains("\0")
         else { return nil }
-        let executable = contents.appendingPathComponent("MacOS/\(name)").path
+        let executable = contents.appendingPathComponent(directory).appendingPathComponent(name).path
         return FileManager.default.isExecutableFile(atPath: executable) ? executable : nil
     }
 }

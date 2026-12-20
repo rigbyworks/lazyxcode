@@ -10,12 +10,19 @@ import Testing
 private actor AppActionsRunner: CommandRunning {
     static let dataFolder = "/Users/me/Library/Developer/CoreSimulator/Devices/PHONE/data/Containers/Data/Application/1"
     var commands: [[String]] = []
+    var launchEnvironment: [String: String] = [:]
     let appPath: String
     /// Whether `simctl shutdown` reports that the simulator is already shut down.
     let shutDown: Bool
     init(appPath: String, shutDown: Bool = false) {
         self.appPath = appPath
         self.shutDown = shutDown
+    }
+    func run(
+        _ executable: String, _ arguments: [String], environment: [String: String], output: (@Sendable (Data) -> Void)?
+    ) async throws -> Data {
+        if arguments.starts(with: ["simctl", "launch"]) { launchEnvironment = environment }
+        return try await run(executable, arguments, output: output)
     }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         commands.append([executable] + arguments)
@@ -144,6 +151,48 @@ private let mac = Destination(id: "MAC", name: "My Mac", platform: "macOS")
     #expect(computer.model.menu?.items.map(\.title) == ["Relaunch without building"])
 }
 
+@Test(arguments: ["Relaunch", "Reinstall"]) @MainActor
+func appActionsUseCurrentLaunchSettings(action: String) async throws {
+    let app = try AppProject()
+    let directory = app.root.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let xml = """
+        <Scheme><LaunchAction>
+          <CommandLineArguments><CommandLineArgument argument="-scheme" isEnabled="YES"/></CommandLineArguments>
+          <EnvironmentVariables><EnvironmentVariable key="MODE" value="preview" isEnabled="YES"/></EnvironmentVariables>
+        </LaunchAction></Scheme>
+        """
+    try Data(xml.utf8).write(to: directory.appendingPathComponent("App.xcscheme"))
+    let view = WorkspaceView(model: app.model, live: false)
+    func type(_ text: String) { for character in text { _ = view.handle(KeyPress(.character(character))) } }
+
+    type("ea-extra")
+    _ = view.handle(KeyPress(.return))
+    type("eLOG=1")
+    _ = view.handle(KeyPress(.return))
+    _ = view.handle(KeyPress(.escape))
+    try await app.choose(action, view: view)
+
+    #expect(app.model.selectedRecord?.phase == .succeeded)
+    let commands = await app.runner.actions
+    #expect(!commands.contains { $0.first == "xcodebuild" })
+    #expect(commands.last?.suffix(3) == ["com.example.App", "-scheme", "-extra"])
+    #expect(await app.runner.launchEnvironment == ["SIMCTL_CHILD_MODE": "preview", "SIMCTL_CHILD_LOG": "1"])
+}
+
+@Test @MainActor func relaunchReflectsLaunchSettingsChangedInAnotherWindow() async throws {
+    let app = try AppProject()
+    var settings = try app.store.launchSettings(for: "App", client: app.model.client)
+    settings.rows.append(.init(value: "-preview"))
+    try app.store.saveLaunchSettings(&settings, for: "App")
+    try await app.choose("Relaunch")
+    #expect(app.render().contains("Overrides"))
+    settings.reset()
+    try app.store.saveLaunchSettings(&settings, for: "App")
+    try await app.choose("Relaunch")
+    #expect(!app.render().contains("Overrides"))
+}
+
 @Test @MainActor func relaunchStartsTheLastBuiltAppWithoutBuildingOrInstalling() async throws {
     let app = try AppProject()
     try await app.choose("Relaunch")
@@ -219,6 +268,40 @@ func relaunchAndReinstallSayABuildIsRequiredWithoutOne(history: LazyXcodeCore.Op
     let commands = await unbuilt.runner.actions
     #expect(commands.first?.contains("-showBuildSettings") == true)
     #expect(commands.last == ["xcrun", "simctl", "uninstall", "PHONE", "com.example.App"])
+}
+
+@Test @MainActor func appActionsUseTheAppOfTheChosenConfiguration() async throws {
+    // The history has a Debug run. Release is chosen, and nothing was built in it yet.
+    let app = try AppProject()
+    let container = app.model.container
+    app.model.preferences.configurations[container.path + "\0App"] = "Release"
+    try await app.choose("Relaunch")
+    #expect(
+        app.model.status
+            == "Build required: lazyxcode has no build of App in Release for iPhone 17 (27.0). Press r to build and run it."
+    )
+    #expect(await app.runner.commands.isEmpty)
+    // Uninstall asks Xcode for Release's bundle ID, which may differ from Debug's.
+    try await app.choose("Uninstall")
+    let lookup = try #require(await app.runner.actions.first)
+    #expect(lookup.contains("-showBuildSettings"))
+    #expect(Array(lookup.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
+
+    // Once Release has run there, Relaunch reuses that app and records the configuration.
+    var release = BuildRecord(
+        id: "release-001", container: container, scheme: "App", destination: phone, operation: .run,
+        derivedData: app.store.derivedData(slot: 0).path, logPath: app.store.logURL(id: "release-001").path)
+    release.configuration = "Release"
+    release.phase = .succeeded
+    release.product = Product(appPath: app.appPath, bundleID: "com.example.App.release")
+    try app.store.save([release] + app.model.records)
+    app.model.manager = try BuildManager(store: app.store, client: app.model.client)
+    try await app.choose("Relaunch")
+    let record = try #require(app.model.selectedRecord)
+    #expect(record.reuse == .relaunch)
+    #expect(record.configuration == "Release")
+    #expect(record.product?.bundleID == "com.example.App.release")
+    #expect(await app.runner.actions.last?.last == "com.example.App.release")
 }
 
 @Test @MainActor func appDataFolderIsShownAndCopied() async throws {

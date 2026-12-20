@@ -274,3 +274,61 @@ private actor Xcodebuild: CommandRunning {
     #expect(!model.footer(width: 200).contains("[Y] Copy path"))
     await model.shutdown()
 }
+
+@Test @MainActor func archiveUsesTheSchemesArchiveDefaultsAndNoRunTestOrSanitizerOptions() async throws {
+    let project = try ArchiveProject(target: ArchiveProject.iPhone)
+    let model = project.model
+    let store = try #require(model.manager?.store)
+    // Choices for builds, runs, and tests that an archive or export must not pick up.
+    model.schemeConfigurations = SchemeConfigurations(run: "Debug", test: "Debug", archive: "Release")
+    model.preferences.configurations[model.configurationKey] = "Staging"
+    var launch = try store.launchSettings(for: "App", client: model.client)
+    launch.rows = [.init(value: "-SkipOnboarding YES"), .init(key: "API_HOST", value: "staging.example")]
+    try store.saveLaunchSettings(&launch, for: "App")
+    model.sanitizers = Sanitizers(mode: .address, undefinedBehavior: true)
+    model.pinSanitizers = true
+    #expect(model.buildConfiguration(for: .build) == "Staging")
+
+    project.press(.character("A"))
+    #expect(model.menu?.filtered.first?.title == "Archive App for iOS devices · Release")
+    project.press(.return)
+    let archive = try await project.finished(.archive)
+    #expect(archive.phase == .succeeded)
+    #expect(archive.configuration == "Release")
+    #expect(archive.sanitizers == nil)
+    #expect(archive.testTargets == nil && archive.repetition == nil && archive.resultBundlePath == nil)
+
+    model.startExport(try #require(store.archives().first), .method(.development))
+    let export = try await project.finished(.export)
+    #expect(export.phase == .succeeded)
+    #expect(export.configuration == nil)
+    #expect(export.sanitizers == nil)
+
+    let calls = await project.xcode.calls
+    let archiveCall = try #require(calls.first { $0.last == "archive" })
+    let exportCall = try #require(calls.first { $0.contains("-exportArchive") })
+    // Only the scheme, its Archive configuration, the device platform, and where to put the archive.
+    #expect(
+        Set(archiveCall.filter { $0.hasPrefix("-") }) == [
+            "-project", "-scheme", "-configuration", "-destination", "-derivedDataPath", "-showBuildTimingSummary",
+            "-archivePath",
+        ])
+    #expect(archiveCall.contains("Release") && archiveCall.contains("generic/platform=iOS"))
+    #expect(
+        Set(exportCall.filter { $0.hasPrefix("-") }) == [
+            "-exportArchive", "-archivePath", "-exportOptionsPlist", "-exportPath",
+        ])
+    // Nothing installs, launches, or debugs the app.
+    #expect(calls.allSatisfy { $0.first == "xcodebuild" })
+    #expect(!calls.joined().contains { $0.contains("SkipOnboarding") || $0.contains("API_HOST") })
+    // Pinned sanitizers stay for the next build.
+    #expect(model.sanitizers == Sanitizers(mode: .address, undefinedBehavior: true) && model.pinSanitizers)
+
+    // Without an Archive configuration in the scheme, xcodebuild uses the scheme's default, not the chosen one.
+    model.schemeConfigurations = SchemeConfigurations(run: "Debug", test: "Debug")
+    #expect(model.buildConfiguration(for: .archive) == nil)
+    #expect(model.buildConfiguration(for: .export) == nil)
+    project.press(.character("A"))
+    #expect(model.menu?.filtered.first?.title == "Archive App for iOS devices")
+    await model.shutdown()
+}

@@ -66,15 +66,16 @@ public struct Destination: Codable, Hashable, Identifiable, Sendable {
 }
 
 public enum Phase: String, Codable, Sendable {
-    case queued, building, testing, booting, installing, launching, running, succeeded, cancelled
+    case resolving, queued, building, testing, booting, installing, launching, running, succeeded, cancelled
     /// A run whose app crashed: a crash report was found for it, or a signal stopped it.
     case crashed
+    case packageFailed = "package_failed"
     case buildFailed = "build_failed"
     case testFailed = "test_failed"
     case runFailed = "run_failed"
     public var active: Bool {
         switch self {
-        case .queued, .building, .testing, .booting, .installing, .launching, .running: true
+        case .resolving, .queued, .building, .testing, .booting, .installing, .launching, .running: true
         default: false
         }
     }
@@ -89,6 +90,33 @@ public enum Operation: String, Codable, Sendable {
     case export
     /// Xcode's static analyzer, through the scheme's analyze action.
     case analyze
+    case resolvePackages = "resolve_packages"
+    case resolveStrictly = "resolve_strictly"
+    case updatePackages = "update_packages"
+    case resetPackageCache = "reset_package_cache"
+
+    public var packageTitle: String? {
+        switch self {
+        case .resolvePackages: "Resolve packages"
+        case .resolveStrictly: "Resolve strictly"
+        case .updatePackages: "Update packages"
+        case .resetPackageCache: "Reset package cache"
+        default: nil
+        }
+    }
+
+    public var isBuildRequest: Bool { self == .build || self == .test || self == .run || self == .analyze }
+    /// Whether `lazyxcode last` and `activities` list it: builds, runs, tests, analyses, archives, and exports. Package
+    /// actions and the test discovery behind the TUI's test picker are left out.
+    public var isListedActivity: Bool { isBuildRequest || self == .archive || self == .export }
+    /// Whether the configuration chosen for the scheme applies. Analyze and archive use the scheme's configuration for
+    /// them, package actions build nothing, and an export signs an archive that is already built.
+    public var usesChosenConfiguration: Bool {
+        switch self {
+        case .build, .run, .test, .discoverTests: true
+        default: false
+        }
+    }
 }
 
 public struct Sanitizers: Codable, Equatable, Sendable {
@@ -122,10 +150,14 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var id: String
     public var container: Container
     public var scheme: String
+    /// The build configuration passed to xcodebuild, such as `Release`. Nil when the scheme's default was used
+    /// without knowing its name, and for activities from before a configuration could be chosen.
+    public var configuration: String? = nil
     // Retain the existing history key for all destination types.
     public var simulator: Destination
     public var phase: Phase = .queued
     public var operation: Operation? = .build
+    public var packageSummary: String? = nil
     public var repetition: TestRepetition?
     public var testIterations: Int?
     public var testScope: String? = nil

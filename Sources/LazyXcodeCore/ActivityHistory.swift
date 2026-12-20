@@ -10,9 +10,10 @@ public struct ActivityHistory: Sendable {
         self.client = client
     }
 
-    /// Builds, runs, tests, and analyses, newest first. The test discovery behind the TUI's test picker is left out.
+    /// Builds, runs, tests, analyses, archives, and exports, newest first. Package actions and the test discovery
+    /// behind the TUI's test picker are left out.
     public func activities() throws -> [BuildRecord] {
-        try store.records().filter { $0.operation != .discoverTests }
+        try store.records().filter { ($0.operation ?? .build).isListedActivity }
     }
 
     /// The newest activity of `kind`, or the one whose ID is or starts with `id`.
@@ -57,7 +58,10 @@ public struct ActivityHistory: Sendable {
         // A later activity in the same DerivedData may have replaced the app since.
         if findProduct, record.operation ?? .build == .build, record.phase == .succeeded, record.product == nil,
             let records = try? store.records(),
-            !records.contains(where: { $0.derivedDataKey == record.derivedDataKey && $0.startedAt > record.startedAt }),
+            !records.contains(where: {
+                $0.operation?.packageTitle == nil && $0.derivedDataKey == record.derivedDataKey
+                    && $0.startedAt > record.startedAt
+            }),
             let product = try? await client.product(record),
             FileManager.default.fileExists(atPath: product.appPath)
         {
@@ -195,6 +199,7 @@ public struct ActivityListing: Codable, Sendable {
     /// The current phase while the activity is in progress.
     public var phase: Phase?
     public var scheme: String
+    public var configuration: String?
     public var destination: ActivityReport.Target
     public var startedAt: Date
     public var durationSeconds: Double
@@ -210,6 +215,7 @@ public struct ActivityListing: Codable, Sendable {
         status = record.phase.active ? .running : record.phase
         phase = record.phase.active ? record.phase : nil
         scheme = record.scheme
+        configuration = record.configuration
         destination = ActivityReport.Target(record.simulator)
         startedAt = record.startedAt
         durationSeconds = ((record.finishedAt ?? Date()).timeIntervalSince(record.startedAt) * 10).rounded() / 10

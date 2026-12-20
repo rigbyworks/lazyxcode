@@ -19,9 +19,11 @@ extension WorkspaceModel {
             return
         }
         let platform = destination.map { $0.isMac ? "the Mac" : "\($0.platform) devices" } ?? ""
+        // The scheme's Archive configuration, never the one chosen for builds, runs, and tests.
+        let configuration = buildConfiguration(for: .archive).map { " · \($0)" } ?? ""
         showMenu(
             "Archives",
-            [MenuItem("Archive \(scheme) for \(platform)", id: "archive") { self.startArchive() }]
+            [MenuItem("Archive \(scheme) for \(platform)\(configuration)", id: "archive") { self.startArchive() }]
                 + archiveItems(manager.store.archives()))
     }
 

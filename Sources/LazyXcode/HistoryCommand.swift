@@ -14,13 +14,14 @@ enum HistoryCommand {
             switch name {
             case .last:
                 [
-                    "Usage: lazyxcode last [--kind build|run|test|analyze] [--id <id>] [--json]",
+                    "Usage: lazyxcode last [--kind build|run|test|analyze|archive|export] [--id <id>] [--json]",
                     "",
                     "Show the most recent build, run, test, or analysis of the project in this directory: its",
                     "scheme, destination, status, duration, diagnostics, failed tests with their failure",
                     "messages, and analyzer issues.",
                     "",
-                    "  --kind build|run|test|analyze  Show the most recent activity of this kind",
+                    "  --kind <kind>                  Show the most recent activity of this kind: build, run, test,",
+                    "                                 analyze, archive, or export",
                     "  --id <id>                      Show this activity. A unique start of the ID is enough.",
                     "  --json                         Print one JSON document, in the format of lazyxcode build",
                     "                                 --json",
@@ -129,8 +130,8 @@ enum HistoryCommand {
             switch (name, flag) {
             case (.last, "--kind"):
                 let text = try value()
-                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind != .discoverTests else {
-                    throw UsageError("--kind must be build, run, test, or analyze, not \(text)")
+                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind.isListedActivity else {
+                    throw UsageError("--kind must be build, run, test, analyze, archive, or export, not \(text)")
                 }
                 options.kind = kind
             case (.last, "--id"): options.id = try value()
@@ -488,19 +489,19 @@ enum HistoryCommand {
         var report = report
         report.steps = []
         let header = [
-            report.operation.rawValue.capitalized, record.scheme, record.simulator.label,
+            report.operation.rawValue.capitalized, record.scheme, record.simulator.label, record.configuration,
             "started " + timestamp(report.startedAt), "ID " + report.id,
-        ].joined(separator: " · ")
+        ].compactMap { $0 }.joined(separator: " · ")
         return header + "\n\n" + report.conciseText()
     }
 
     static func table(_ listings: [ActivityListing]) -> String {
         let rows =
-            [["ID", "KIND", "STATUS", "SCHEME", "DESTINATION", "STARTED", "DURATION"]]
+            [["ID", "KIND", "STATUS", "SCHEME", "CONFIGURATION", "DESTINATION", "STARTED", "DURATION"]]
             + listings.map {
                 [
                     String($0.id.prefix(8)), $0.repetition ?? $0.operation.rawValue, ($0.phase ?? $0.status).rawValue,
-                    $0.scheme,
+                    $0.scheme, $0.configuration ?? "-",
                     $0.destination.os.isEmpty ? $0.destination.name : "\($0.destination.name) (\($0.destination.os))",
                     timestamp($0.startedAt), BuildOutput.duration($0.durationSeconds),
                 ]

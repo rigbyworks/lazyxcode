@@ -342,12 +342,17 @@ extension WorkspaceModel {
             case .build: message = "Built \(record.scheme) (\(duration))"
             case .test: message = "Tests passed · \(record.scheme) (\(duration))"
             case .run: message = "Ran \(record.scheme) (\(duration))"
+            case .resolvePackages, .resolveStrictly, .updatePackages, .resetPackageCache:
+                message = "Resolved packages · \(record.container.name) (\(duration))"
             case .discoverTests: message = "Found tests · \(record.scheme)"
             case .archive: message = "Archived \(record.scheme) (\(duration))"
             case .export: message = "Exported \(record.scheme) (\(duration))"
             case .analyze: message = "Analyzed \(record.scheme) (\(duration))"
             }
             unseenTerminalOutcome = ProgramStatus.Report(state: .done, msg: message)
+        case .packageFailed:
+            unseenTerminalOutcome = ProgramStatus.Report(
+                state: .error, msg: "Package resolution failed · \(record.container.name)")
         case .buildFailed:
             let noun = record.operation == .archive || record.operation == .export ? record.operationLabel : "Build"
             unseenTerminalOutcome = ProgramStatus.Report(
@@ -383,6 +388,7 @@ extension WorkspaceModel {
         switch record.phase {
         case .queued:
             return "Queued \(record.operationLabel.lowercased()) · \(record.scheme)"
+        case .resolving: return "Resolving packages · \(record.container.name)"
         case .building:
             let verb =
                 switch record.operation {

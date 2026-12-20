@@ -25,15 +25,19 @@ struct BuildPaneState: Equatable {
         var busy = false
     }
     let cloudMode: Bool
+    let hasLaunchOverrides: Bool
     let focused: Bool
     let selectedRow: Int
     let settings: [Setting]
     let destinationDetail: String
     let cacheDetail: String
     var cacheWarning = false
+    /// What watch mode starts after a change, such as "Test", or nil while it's off.
+    var watch: String?
 
     @MainActor init(model: WorkspaceModel) {
         cloudMode = model.cloudMode
+        hasLaunchOverrides = model.hasLaunchOverrides
         focused = model.pane == 0
         selectedRow = model.buildRow
         if cloudMode {
@@ -60,7 +64,9 @@ struct BuildPaneState: Equatable {
                     value: model.destination?.name
                         ?? (model.destinationRefresh != nil ? "Loading…" : "Choose a destination…"),
                     busy: model.destinationRefresh != nil),
+                Setting(label: "Configuration", value: model.configurationLabel),
             ]
+            watch = model.watchMode == .off ? nil : model.watchLabel(model.watchMode)
             destinationDetail =
                 model.destination.map { [$0.platform, $0.os].filter { !$0.isEmpty }.joined(separator: " · ") }
                 ?? "[R] Refresh destinations"
@@ -185,6 +191,11 @@ extension WorkspaceModel {
     }
     func footer(width: Int) -> String {
         if menu != nil { return " [Enter] Select   [Esc] Back" }
+        if let launchForm {
+            return launchForm.draft == nil
+                ? " [R] Reset to scheme   [Esc] Close"
+                : " [Enter] Save  [Esc] Cancel  [Ctrl-U] Clear"
+        }
         if textPrompt != nil { return " [Enter] Send  [Esc] Cancel  [Ctrl-U] Clear" }
         if simulatorDraft != nil {
             return simulatorCreation == nil
@@ -249,6 +260,7 @@ extension BuildRecord {
         if operation == .discoverTests && phase == .testing { return "LIST" }
         switch phase {
         case .queued: return "QUEUE"
+        case .resolving: return "PKGS"
         case .building: return operation == .archive ? "ARCHIVE" : operation == .export ? "EXPORT" : "BUILD"
         case .testing: return "TEST"
         case .booting: return "BOOT"
@@ -262,7 +274,8 @@ extension BuildRecord {
         }
     }
     var operationLabel: String {
-        switch operation {
+        if let title = operation?.packageTitle { return title }
+        return switch operation {
         case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"

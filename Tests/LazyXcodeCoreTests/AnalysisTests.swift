@@ -233,7 +233,7 @@ private actor RecordingRunner: CommandRunning {
     let manager = try BuildManager(store: store, client: XcodeClient(runner: runner))
     #expect(manager.records.first?.operation == .analyze)
     // Reset and relaunch find the run's app past the newer analysis, without asking Xcode where an analysis put one.
-    let app = await manager.lastBuiltApp(scheme: "App", destination: phone)
+    let app = await manager.lastBuiltApp(scheme: "App", configuration: nil, destination: phone)
     #expect(app?.product == run.product)
     #expect(await runner.commands.isEmpty)
     // Editor build settings come from compile steps: the analyzer's Analyze steps add no compile commands.

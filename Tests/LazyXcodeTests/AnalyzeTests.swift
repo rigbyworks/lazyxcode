@@ -105,7 +105,11 @@ private func analysis(
 @Test @MainActor func analyzeHelpDescribesTheComparison() throws {
     #expect(ActivityCommand.operations["analyze"] == .analyze)
     let help = ActivityCommand.help(.analyze)
-    #expect(help.hasPrefix("Usage: lazyxcode analyze [--scheme <name>] [--destination <udid|name>] [--json]"))
+    #expect(
+        help.hasPrefix(
+            "Usage: lazyxcode analyze [--scheme <name>] [--destination <udid|name>] [--configuration <name>]\n"
+                + "                         [--json] [--standalone]\n"))
+    #expect(help.contains("instead of the scheme's"))
     #expect(help.contains("new, unchanged, or resolved"))
     #expect(!help.contains("--only"))
     #expect(CLI.help.contains("lazyxcode build | run | test | analyze"))

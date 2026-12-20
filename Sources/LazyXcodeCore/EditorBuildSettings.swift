@@ -37,7 +37,7 @@ public struct EditorBuildSettings: Equatable, Sendable {
         let store = ProjectStore(container: container, stateRoot: stateRoot, cacheRoot: cacheRoot)
         settings.derivedData = store.derivedData(slot: 0).path
         settings.indexDatabasePath = store.cache.appendingPathComponent("lsp/index-database").path
-        let records = (try? store.records()) ?? []
+        let records = (try? store.records().filter { $0.operation?.packageTitle == nil }) ?? []
         cache.removeEntries(except: Set(records.map(\.id)), store: store)
         let discovery = DiscoveryCache(store: store)
         // The TUI's selection. Without one, the newest build's, such as one from `lazyxcode build --scheme`.
