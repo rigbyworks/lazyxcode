@@ -550,6 +550,16 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     try await finishSanitizerActivity(model)
     #expect(model.sanitizerLabel.isEmpty)
     #expect(!sampleModel().pinSanitizers)
+
+    type("t")
+    choose("mode")
+    choose("until")
+    choose("relaunch")
+    choose("address sanitizer")
+    choose("all tests")
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.repetition == TestRepetition(.untilFailure, relaunch: true))
+    #expect(model.selectedRecord?.sanitizers == Sanitizers(mode: .address))
 }
 
 @Test @MainActor func sanitizerSelectionSurvivesARejectedBuildAndStaleTestPicker() async throws {

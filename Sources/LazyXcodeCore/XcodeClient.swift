@@ -208,6 +208,7 @@ public struct XcodeClient: Sendable {
                     "-test-enumeration-output-path", path,
                 ]
             } else {
+                if let repetition = record.repetition { arguments += repetition.arguments }
                 if let path = record.resultBundlePath { arguments += ["-resultBundlePath", path] }
                 arguments += ["-enableCodeCoverage", record.coverage == true ? "YES" : "NO"]
             }
