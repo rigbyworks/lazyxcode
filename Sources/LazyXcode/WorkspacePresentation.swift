@@ -264,6 +264,7 @@ extension BuildRecord {
         case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
+        case .analyze: "Analyze"
         default: "Build"
         }
     }

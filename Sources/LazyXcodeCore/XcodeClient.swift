@@ -213,6 +213,9 @@ public struct XcodeClient: Sendable {
                 arguments += ["-enableCodeCoverage", record.coverage == true ? "YES" : "NO"]
             }
             arguments += ["test"]
+        } else if record.operation == .analyze {
+            if let path = record.resultBundlePath { arguments += ["-resultBundlePath", path] }
+            arguments += ["analyze"]
         } else {
             arguments += ["build"]
         }

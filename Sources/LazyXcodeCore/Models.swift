@@ -83,6 +83,8 @@ public enum Phase: String, Codable, Sendable {
 public enum Operation: String, Codable, Sendable {
     case build, run, test
     case discoverTests = "discover_tests"
+    /// Xcode's static analyzer, through the scheme's analyze action.
+    case analyze
 }
 
 public struct Sanitizers: Codable, Equatable, Sendable {

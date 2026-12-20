@@ -253,6 +253,7 @@ struct WorkspaceView: View {
         case .character("b"): model.queue(.build)
         case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
         case .character("t"): model.testMenu()
+        case .character("z"): if !model.cloudMode { model.queue(.analyze) }
         case .character("x"): model.cancelSelected()
         case .character("c"): if !model.cloudMode { model.requestClearCache() }
         case .character("R"): if !model.cloudMode { model.reload() }
@@ -307,6 +308,7 @@ struct WorkspaceView: View {
           a               Relaunch, reinstall, or uninstall the app, show
                           its data folder, or erase the simulator
           t               Tests, repetition, coverage, and sanitizers
+          z               Analyze with Xcode's static analyzer
           x               Cancel the selected activity
           c               Clear managed DerivedData
           R               Reload schemes and destinations
@@ -666,9 +668,13 @@ func outputStyle(_ line: String) -> SemanticShapeStyle {
     }
     // The crashed app's own stack frames.
     if line.hasPrefix("▸ ") || line.hasPrefix("  ▸ ") { return .warning }
+    // Analyzer issues that the previous analysis of the scheme didn't find, and ones it found that are gone.
+    if line.hasPrefix("  new ") { return .warning }
+    if line.hasPrefix("  resolved ") { return .muted }
     if line.contains("warning:") { return .warning }
     if line.contains("✓") || line.contains("SUCCEEDED") { return .success }
     if line.hasPrefix("BUILD ") || line.hasPrefix("DIAGNOSTICS") || line.hasPrefix("TEST SUITES")
+        || line.hasPrefix("ANALYZER ISSUES")
         || line == "APP CONSOLE" || line == "DEPLOYMENT" || line.contains("●")
     {
         return .info
@@ -849,6 +855,10 @@ extension WorkspaceModel {
                 },
                 MenuItem("Relaunch, reinstall, or uninstall the app without building") { self.openAppActions() },
                 MenuItem("Run tests...") { self.testMenu() },
+                MenuItem("Analyze") {
+                    self.closeMenu()
+                    self.queue(.analyze)
+                },
                 MenuItem("Inspect test activity") {
                     if let record = self.selectedRecord { self.openTestActivity(record) }
                 },
