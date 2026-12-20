@@ -48,6 +48,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Unified log** of the running app: its `Logger` and `os_log` messages on a simulator or the Mac, filtered by level, subsystem, and category. Press `u`.
 - **Concise build output** with one row per build phase, timings, and deduplicated diagnostics. Press `v` for the raw log.
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
+- **Archive and export** the selected scheme for a device or the Mac, then export an `.ipa` or app for App Store Connect, ad hoc, development, or Developer ID without opening Organizer. Press `A`.
 - **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
 - **Watch mode** builds, runs, or tests again each time you save a file in the project. Press `w`.
@@ -64,7 +65,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 
 The workspace has three panes: **Build** (scheme, destination, and configuration), **Activity** (history of builds and tests), and **Output**. Press `1`, `2`, or `3` to focus one, or `?` for help at any time.
 
-1. In Build, pick a **Scheme**, **Target**, and **Configuration** with the arrow keys and Enter. Type to filter any picker. Configuration starts at the scheme's default, which its picker lists first. A choice is saved for the project and scheme, and build, run, and test use it. Analyze keeps the scheme's Analyze configuration. Each activity shows its configuration.
+1. In Build, pick a **Scheme**, **Target**, and **Configuration** with the arrow keys and Enter. Type to filter any picker. Configuration starts at the scheme's default, which its picker lists first. A choice is saved for the project and scheme, and build, run, and test use it. Analyze keeps the scheme's Analyze configuration, and Archive its Archive configuration. Each activity shows its configuration.
 2. Press `b` to build or `r` to build and run.
 3. Press `t` to choose which tests to run. Coverage is on by default. To repeat tests, set **Mode** before choosing the tests. Choose **Retry failures up to N times**, **Run N times**, or **Run until failure**. You can also turn on **Relaunch app between repetitions** for that run.
 4. Activity shows the mode and how many iterations ran (the most attempts for any test). Select a finished test activity and press Enter to see failures, coverage, and attachments, or rerun failed tests. In **Browse test results**, tests that both passed and failed are marked **Flaky**. Choose a repeated test to see each iteration, with the first failure selected. Press Enter for its details, then Enter again for **Export attachments**.
@@ -171,6 +172,23 @@ CRASH
 - An uncaught Objective-C exception shows its name and reason and the backtrace where it was thrown.
 - Stopping a run with `x` or Ctrl-C isn't a crash. Physical devices keep their crash reports until they sync with a Mac, so lazyxcode doesn't look for them.
 
+### Archive and export
+
+Press `A` to archive the selected scheme, or to export an archive that lazyxcode made. Exporting never uploads. Upload the file with Transporter or Organizer when you're ready.
+
+1. Choose a device or My Mac as the **Target**. Archive and export aren't available while a Simulator is the Target, because a Simulator build can't be signed for distribution.
+2. Press `A` and choose **Archive**. The archive runs as an activity with the same concise output as a build, and code signing errors, such as a missing team, profile, or certificate, appear under DIAGNOSTICS.
+3. Press `A` again. Archives are listed newest first with their scheme, version, build number, and date. Choose one to export.
+4. Choose a method, **App Store Connect**, **Ad hoc**, **Development**, or **Developer ID**, or an export options plist from the project.
+5. When the export finishes, the Output pane shows the exported file's path. Press `Y` to copy it, or Enter on the export in Activity to copy it or show it in Finder.
+
+- An archive of a device's scheme builds for every device of its platform, such as `generic/platform=iOS`, with the scheme's Archive configuration, usually Release, which the archive menu names. The configuration chosen in Build, the scheme's launch arguments and environment variables, test options, the debugger, and sanitizers never apply to an archive or export. lazyxcode saves it in Xcode's default Archives folder, `~/Library/Developer/Xcode/Archives`, where Organizer lists it too. lazyxcode lists the archives it made for the project that still exist. Sanitizers chosen for the next build stay chosen.
+- A method exports with automatic signing, using only the certificates and profiles already on this Mac. Unlike Organizer, lazyxcode doesn't pass `-allowProvisioningUpdates`, so Xcode never creates a certificate or changes your team's profiles. If an export can't be signed, the Output pane says how to fix it: install the distribution certificate and the profiles for the method you chose, such as with **Download Manual Profiles** in Xcode > Settings > Accounts, or export with an options plist that names them and sets `signingStyle` to `manual`.
+- Export options plists are the plists in the project's directory, up to four folders down, that set `method`, such as `ExportOptions.plist`. Hidden folders, `Pods`, `Carthage`, `build`, and `DerivedData` are skipped.
+- When a project's plist sets `destination` to `upload`, lazyxcode exports with `export` instead and says so in the raw log.
+- The exported `.ipa`, `.app`, or `.pkg` is kept with the activity's results, next to Xcode's export logs, until the activity leaves the history. Copy it somewhere else to keep it.
+- `lazyxcode last --json` reports an archive's `archivePath`, and an export's `archivePath` and the `exportedPath` of the file it wrote.
+
 ### Analyze with the static analyzer
 
 Press `z`, or choose **Analyze** from the `:` menu, to run the selected scheme's analyze action for the selected destination. It shows in Activity as `Analyze`, and the Output pane lists the compiler's diagnostics under **DIAGNOSTICS** and the analyzer's issues under **ANALYZER ISSUES**, each with its file, line, column, checker, and message:
@@ -258,7 +276,7 @@ lazyxcode logs --follow            # stream the running app's output until it ex
 lazyxcode logs --follow --unified  # stream the running app's Logger and os_log messages instead
 ```
 
-- `last` shows the activity's kind, scheme, destination, configuration, status, and duration, then its diagnostics, failed tests with their failure messages, analyzer issues, and the paths to its log and result bundle. `--kind build|run|test|analyze` picks the latest of one kind.
+- `last` shows the activity's kind, scheme, destination, configuration, status, and duration, then its diagnostics, failed tests with their failure messages, analyzer issues, and the paths to its log and result bundle. `--kind build|run|test|analyze|archive|export` picks the latest of one kind.
 - `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is `running`, `phase` is its current phase, such as `building`, and `exitCode` is `null`.
 - For a run whose app crashed, `status` is `crashed` and `crash` holds `exceptionType`, `exceptionSubtype`, `terminationReason`, `messages`, `crashedThread`, `threadName`, `frames` (each with `index`, `image`, `symbol`, and, when known, `file` and `line`; `inApp` marks your app's own), `reportPath`, and `exitStatus` when lazyxcode saw the signal. `reportPath` is missing when no report appeared.
 - `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, configuration, destination, times, and paths.
@@ -407,6 +425,7 @@ Press `?` in the app for the full list.
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |
+| `A` | Archive, or export an archive |
 | `e` | Edit launch arguments and environment variables in Local mode |
 | `w` | Watch files: build, run, or test after each save |
 | `z` | Analyze with the static analyzer |
@@ -420,7 +439,7 @@ Press `?` in the app for the full list.
 | `u` | Unified log of the selected run |
 | `f` | Unified log filters |
 | `y` | Copy output |
-| `Y` | Copy the crash report path of a crashed run |
+| `Y` | Copy the crash report path of a crashed run, or the path of an archive or exported file |
 | `[` / `]` | Older / newer raw log page |
 | `o` | Open the project in Xcode |
 | `i` | Show log, result, and project paths |
@@ -449,9 +468,10 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 
 | What | Location |
 | --- | --- |
-| Preferences, history, logs, test results | `$XDG_STATE_HOME/lazyxcode` (default `~/.local/state/lazyxcode`) |
+| Preferences, history, logs, test results, exported apps | `$XDG_STATE_HOME/lazyxcode` (default `~/.local/state/lazyxcode`) |
 | Screenshots and recordings | `$LAZYXCODE_CAPTURE_DIR` (default `$XDG_STATE_HOME/lazyxcode/captures`) |
 | DerivedData and Cloud artifacts | `$XDG_CACHE_HOME/lazyxcode` (default `~/.cache/lazyxcode`) |
+| Archives | `~/Library/Developer/Xcode/Archives`, where Xcode keeps its own |
 
 lazyxcode keeps the newest 100 activities. `c` clears only this project's managed DerivedData. Xcode's global DerivedData is never touched.
 

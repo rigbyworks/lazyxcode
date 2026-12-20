@@ -8,10 +8,13 @@ public struct SchemeConfigurations: Equatable, Sendable {
     public var test: String?
     /// The Analyze action's, which `xcodebuild analyze` uses.
     public var analyze: String?
-    public init(run: String? = nil, test: String? = nil, analyze: String? = nil) {
+    /// The Archive action's, which `xcodebuild archive` uses.
+    public var archive: String?
+    public init(run: String? = nil, test: String? = nil, analyze: String? = nil, archive: String? = nil) {
         self.run = run
         self.test = test
         self.analyze = analyze
+        self.archive = archive
     }
     /// The configuration that xcodebuild uses for `operation` without `-configuration`, when the scheme names it.
     public func configuration(for operation: Operation) -> String? {
@@ -19,6 +22,9 @@ public struct SchemeConfigurations: Equatable, Sendable {
         case .test, .discoverTests: test
         case .analyze: analyze
         case .build, .run: run
+        case .archive: archive
+        // An export signs an archive that is already built.
+        case .export: nil
         // Package actions resolve dependencies and build nothing.
         case .resolvePackages, .resolveStrictly, .updatePackages, .resetPackageCache: nil
         }
@@ -112,7 +118,7 @@ extension XcodeClient {
         }
         return SchemeConfigurations(
             run: configuration("LaunchAction"), test: configuration("TestAction"),
-            analyze: configuration("AnalyzeAction"))
+            analyze: configuration("AnalyzeAction"), archive: configuration("ArchiveAction"))
     }
 
     /// The project or workspace and, for a workspace, the projects and workspaces it refers to.

@@ -345,6 +345,8 @@ extension WorkspaceModel {
             case .resolvePackages, .resolveStrictly, .updatePackages, .resetPackageCache:
                 message = "Resolved packages · \(record.container.name) (\(duration))"
             case .discoverTests: message = "Found tests · \(record.scheme)"
+            case .archive: message = "Archived \(record.scheme) (\(duration))"
+            case .export: message = "Exported \(record.scheme) (\(duration))"
             case .analyze: message = "Analyzed \(record.scheme) (\(duration))"
             }
             unseenTerminalOutcome = ProgramStatus.Report(state: .done, msg: message)
@@ -352,9 +354,9 @@ extension WorkspaceModel {
             unseenTerminalOutcome = ProgramStatus.Report(
                 state: .error, msg: "Package resolution failed · \(record.container.name)")
         case .buildFailed:
+            let noun = record.operation == .archive || record.operation == .export ? record.operationLabel : "Build"
             unseenTerminalOutcome = ProgramStatus.Report(
-                state: .error,
-                msg: "\(record.operation == .analyze ? "Analysis" : "Build") failed · \(record.scheme) (\(duration))")
+                state: .error, msg: "\(noun) failed · \(record.scheme) (\(duration))")
         case .testFailed:
             unseenTerminalOutcome = ProgramStatus.Report(
                 state: .error, msg: "Tests failed · \(record.scheme) (\(duration))")
@@ -388,7 +390,13 @@ extension WorkspaceModel {
             return "Queued \(record.operationLabel.lowercased()) · \(record.scheme)"
         case .resolving: return "Resolving packages · \(record.container.name)"
         case .building:
-            let verb = record.operation == .analyze ? "Analyzing" : "Building"
+            let verb =
+                switch record.operation {
+                case .archive: "Archiving"
+                case .export: "Exporting"
+                case .analyze: "Analyzing"
+                default: "Building"
+                }
             return "\(verb) \(record.scheme) · \(record.simulator.name)"
         case .testing:
             return record.operation == .discoverTests

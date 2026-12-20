@@ -10,9 +10,10 @@ public struct ActivityHistory: Sendable {
         self.client = client
     }
 
-    /// Builds, runs, tests, and analyses, newest first. The test discovery behind the TUI's test picker is left out.
+    /// Builds, runs, tests, analyses, archives, and exports, newest first. Package actions and the test discovery
+    /// behind the TUI's test picker are left out.
     public func activities() throws -> [BuildRecord] {
-        try store.records().filter { ($0.operation ?? .build).isBuildRequest }
+        try store.records().filter { ($0.operation ?? .build).isListedActivity }
     }
 
     /// The newest activity of `kind`, or the one whose ID is or starts with `id`.

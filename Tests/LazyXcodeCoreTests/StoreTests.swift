@@ -14,7 +14,7 @@ struct TemporaryProject {
             kind: .project, name: "App.xcodeproj", path: root.appendingPathComponent("App.xcodeproj").path)
         store = ProjectStore(
             container: container, stateRoot: root.appendingPathComponent("state"),
-            cacheRoot: root.appendingPathComponent("cache"))
+            cacheRoot: root.appendingPathComponent("cache"), archiveRoot: root.appendingPathComponent("Archives"))
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
     func record(id: String = UUID().uuidString) -> BuildRecord {

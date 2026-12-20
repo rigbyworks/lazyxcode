@@ -204,7 +204,10 @@ public struct XcodeClient: Sendable {
         var arguments =
             Self.target(record) + ["-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary"]
         arguments += record.sanitizers?.arguments ?? []
-        if record.operation == .test || record.operation == .discoverTests {
+        if record.operation == .archive {
+            if let path = record.archivePath { arguments += ["-archivePath", path] }
+            arguments += ["archive"]
+        } else if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
             if record.operation == .discoverTests, let path = record.enumerationPath {
                 arguments += [
@@ -230,12 +233,50 @@ public struct XcodeClient: Sendable {
     private static func target(_ record: BuildRecord) -> [String] {
         record.container.arguments + ["-scheme", record.scheme]
             + (record.configuration.map { ["-configuration", $0] } ?? [])
-            + ["-destination", "id=\(record.simulator.id)"]
+            + ["-destination", destination(for: record)]
+    }
+    /// An archive of a device's scheme is for every device of its platform, and needs none of them connected. A Mac
+    /// keeps its own ID, because the generic macOS destination drops a variant such as Mac Catalyst.
+    static func destination(for record: BuildRecord) -> String {
+        guard record.operation == .archive, !record.simulator.isMac, !record.simulator.isSimulator else {
+            return "id=\(record.simulator.id)"
+        }
+        return "generic/platform=\(record.simulator.platform)"
     }
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
         let lock = try record.container.lockPackages()
         defer { try? lock?.close() }
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
+    }
+    /// The arguments of an export. They leave out `-allowProvisioningUpdates`, so Xcode signs only with the
+    /// certificates and profiles already on this Mac, and never creates a certificate or changes the team's profiles.
+    public static func exportArguments(archive: String, export: ExportDetails) -> [String] {
+        [
+            "-exportArchive", "-archivePath", archive, "-exportOptionsPlist", export.optionsPath, "-exportPath",
+            export.directory,
+        ]
+    }
+    /// Exports the record's archive and returns the file Xcode wrote, such as `App.ipa`, or the export folder when
+    /// it holds no app or package. The options' destination is always export, so nothing is uploaded.
+    public func export(_ record: BuildRecord, log: ActivityLog) async throws -> String {
+        guard let archive = record.archivePath, let export = record.export else {
+            throw AppError("Choose an archive and how to export it")
+        }
+        guard FileManager.default.fileExists(atPath: archive) else {
+            throw AppError("The archive is gone: \(archive)")
+        }
+        try await runner.run(
+            "xcodebuild", Self.exportArguments(archive: archive, export: export), output: { log.append($0) })
+        return Self.exportedFile(in: URL(fileURLWithPath: export.directory))?.path ?? export.directory
+    }
+    /// The app or package in an export folder, which also holds Xcode's logs and plists.
+    static func exportedFile(in directory: URL) -> URL? {
+        let kinds = ["ipa", "pkg", "app", "dmg", "zip"]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { kinds.contains($0.pathExtension) }.min {
+            (kinds.firstIndex(of: $0.pathExtension)!, $0.lastPathComponent)
+                < (kinds.firstIndex(of: $1.pathExtension)!, $1.lastPathComponent)
+        }
     }
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments = Self.buildSettingsArguments(

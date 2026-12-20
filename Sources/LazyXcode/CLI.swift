@@ -10,7 +10,7 @@ enum CLI {
                lazyxcode build | run | test | analyze [--scheme <name>] [--destination <udid|name>]
                     [--configuration <name>] [--json] [--standalone]
                lazyxcode build | test --watch
-               lazyxcode last [--kind build|run|test|analyze] [--id <id>] [--json]
+               lazyxcode last [--kind build|run|test|analyze|archive|export] [--id <id>] [--json]
                lazyxcode activities [--limit <n>] [--json]
                lazyxcode logs [--lines <n>] [--follow [--unified]]
                lazyxcode screenshot [--clean]

@@ -465,12 +465,25 @@ public struct BuildOutput: Sendable {
                 range.lowerBound == lower.startIndex
                     || [" ", ":"].contains(lower[lower.index(before: range.lowerBound)])
             {
-                return Diagnostic(
-                    severity: severity, message: line[range.upperBound...].trimmingCharacters(in: .whitespaces),
-                    source: "Build")
+                var message = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+                var source = "Build"
+                // `error: exportArchive: No signing certificate "iOS Distribution" found`.
+                if message.hasPrefix("exportArchive") {
+                    message = String(message.dropFirst("exportArchive".count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: ": "))
+                    source = "Export"
+                }
+                if isSigning(message) { source = "Signing" }
+                return Diagnostic(severity: severity, message: message, source: source)
             }
         }
         return nil
+    }
+    /// Code signing problems, such as a missing team, profile, or certificate, which name no file.
+    static func isSigning(_ message: String) -> Bool {
+        let lower = " " + message.lowercased()
+        return [" signing", "codesign", "code sign", "provisioning", "certificate", "development team", "profiles for"]
+            .contains { lower.contains($0) }
     }
 
     /// The diagnostics that aren't the static analyzer's, which an analysis lists apart.

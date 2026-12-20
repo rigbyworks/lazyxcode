@@ -84,6 +84,10 @@ public enum Phase: String, Codable, Sendable {
 public enum Operation: String, Codable, Sendable {
     case build, run, test
     case discoverTests = "discover_tests"
+    /// `xcodebuild archive` of the scheme, for a device platform or the Mac.
+    case archive
+    /// `xcodebuild -exportArchive` of an archive that lazyxcode made. It never uploads.
+    case export
     /// Xcode's static analyzer, through the scheme's analyze action.
     case analyze
     case resolvePackages = "resolve_packages"
@@ -102,6 +106,17 @@ public enum Operation: String, Codable, Sendable {
     }
 
     public var isBuildRequest: Bool { self == .build || self == .test || self == .run || self == .analyze }
+    /// Whether `lazyxcode last` and `activities` list it: builds, runs, tests, analyses, archives, and exports. Package
+    /// actions and the test discovery behind the TUI's test picker are left out.
+    public var isListedActivity: Bool { isBuildRequest || self == .archive || self == .export }
+    /// Whether the configuration chosen for the scheme applies. Analyze and archive use the scheme's configuration for
+    /// them, package actions build nothing, and an export signs an archive that is already built.
+    public var usesChosenConfiguration: Bool {
+        switch self {
+        case .build, .run, .test, .discoverTests: true
+        default: false
+        }
+    }
 }
 
 public struct Sanitizers: Codable, Equatable, Sendable {
@@ -166,6 +181,10 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var crash: CrashSummary? = nil
     /// Set on a run that launched an app an earlier activity built, without building it again.
     public var reuse: Reuse? = nil
+    /// The archive that an archive activity makes, or that an export activity exports.
+    public var archivePath: String? = nil
+    /// What an export activity exports with, and where.
+    public var export: ExportDetails? = nil
     public init(
         id: String = UUID().uuidString, container: Container, scheme: String,
         destination: Destination, operation: Operation, derivedData: String, logPath: String

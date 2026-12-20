@@ -43,12 +43,15 @@ public final class BuildManager {
     ///   - requester: Who started the activity from outside the TUI, such as `cli`.
     ///   - launch: One-run additions to the selected scheme’s launch settings.
     ///   - reusing: For a run, an app an earlier activity built, to launch without building it again.
+    ///   - archive: For an export, the archive to export.
+    ///   - exportOptions: For an export, how to export it.
     public func start(
         container: Container, scheme: String, configuration: String? = nil, destination: Destination,
         operation: Operation, targets: [String] = [], scope: String = "All tests", coverage: Bool = true,
         repetition: TestRepetition? = nil, sanitizers: Sanitizers = Sanitizers(), requester: String? = nil,
         launch: LaunchOptions? = nil,
         reusing: (app: BuiltApp, kind: Reuse)? = nil,
+        archive: String? = nil, exportOptions: ExportOptions? = nil,
         debugger: Debugger? = nil,
         console: (@Sendable (Data) -> Void)? = nil, onTests: (@MainActor ([TestCase]) -> Void)? = nil,
         onPhase: (@MainActor (BuildRecord) -> Void)? = nil
@@ -69,10 +72,15 @@ public final class BuildManager {
         guard debugger == nil || destination.isSimulator || destination.isMac else {
             throw AppError(XcodeClient.deviceDebuggingUnavailable)
         }
+        // An export builds nothing, so it neither waits for nor holds up builds of its scheme and destination.
+        let exporting = operation == .export
         // Activities of other lazyxcode processes use their own DerivedData slots and are never waited for.
-        while let existing = records.first(where: {
-            $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
-        }) {
+        while !exporting,
+            let existing = records.first(where: {
+                $0.scheme == scheme && $0.simulator.id == destination.id && $0.phase.active && owned.contains($0.id)
+                    && $0.operation != .export
+            })
+        {
             guard existing.phase == .running, let task = tasks[existing.id] else {
                 throw AppError("An activity is already using this scheme and destination")
             }
@@ -82,8 +90,12 @@ public final class BuildManager {
         }
         // Checked again, since the destination may have become unavailable while an earlier activity stopped.
         if let reason = unavailable[destination.id] { throw AppError(reason) }
-        let lease = try leaseForActivity(
-            operation, scheme: scheme, configuration: configuration, destination: destination, reusing: reusing)
+        // Nor does an export use DerivedData, so a build at the same time needn't copy it to another slot.
+        let lease =
+            exporting
+            ? nil
+            : try leaseForActivity(
+                operation, scheme: scheme, configuration: configuration, destination: destination, reusing: reusing)
         let id = UUID().uuidString
         var record = BuildRecord(
             id: id, container: container, scheme: scheme, destination: destination,
@@ -94,11 +106,28 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
-        } else if sanitizers != Sanitizers(), operation != .analyze, operation.packageTitle == nil {
+        } else if sanitizers != Sanitizers(), operation != .analyze, operation.packageTitle == nil,
+            operation != .archive, operation != .export
+        {
+            // An archive is for distribution, so it is never sanitized.
             record.sanitizers = sanitizers
         }
         let log: ActivityLog
+        var notes: [String] = []
         do {
+            if operation == .archive {
+                record.archivePath = store.archiveURL(scheme: scheme, date: record.startedAt, id: id).path
+            }
+            if exporting {
+                guard let archive, let exportOptions else { throw AppError("Choose an archive and how to export it") }
+                let directory = try store.resultDirectory(id: id)
+                let plist = directory.appendingPathComponent("ExportOptions.plist")
+                notes = try exportOptions.write(to: plist)
+                record.archivePath = archive
+                record.export = ExportDetails(
+                    options: exportOptions.title, optionsPath: plist.path,
+                    directory: directory.appendingPathComponent("Export").path)
+            }
             if operation == .test || operation == .discoverTests {
                 let directory = try store.resultDirectory(id: id)
                 record.testScope = scope
@@ -122,6 +151,7 @@ public final class BuildManager {
             lease?.release()
             throw error
         }
+        for note in notes { log.append(Data("[lazyxcode] \(note)\n".utf8)) }
         logs[id] = log
         leases[id] = lease
         phaseObservers[id] = onPhase
@@ -196,7 +226,20 @@ public final class BuildManager {
                     let derivedData = record.derivedDataKey
                     await Task.detached { XcodeClient.removeAnalyzerResults(in: derivedData) }.value
                 }
-                try await client.build(record, log: log)
+                if record.operation == .export {
+                    let file = try await client.export(record, log: log)
+                    if let index = records.firstIndex(where: { $0.id == record.id }) {
+                        records[index].export?.file = file
+                    }
+                } else {
+                    try await client.build(record, log: log)
+                }
+            }
+            if record.operation == .archive, let path = record.archivePath {
+                do {
+                    try store.recordArchive(
+                        path: path, scheme: record.scheme, destination: record.simulator, createdAt: record.startedAt)
+                } catch { lastError = "Could not add the archive to the list: \(error.localizedDescription)" }
             }
             if record.operation == .run {
                 let product: Product

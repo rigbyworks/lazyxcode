@@ -232,6 +232,7 @@ extension WorkspaceModel {
                     : ["[v] \((cloudMode ? cloudRaw : raw) ? "Summary" : "Raw")"] + (cloudMode ? [] : ["[u] Log"])
                         + ["[n] Next location"]
                         + (!cloudMode && selectedRecord?.crash?.reportPath != nil ? ["[Y] Copy report path"] : [])
+                        + (!cloudMode && selectedRecord?.outputPath != nil ? ["[Y] Copy path"] : [])
                         + ["[G] Follow", "[y] Copy", "[j/k] Scroll"]
         } else if pane == 1 {
             hints =
@@ -242,7 +243,8 @@ extension WorkspaceModel {
         } else {
             hints =
                 cloudMode
-                ? ["[Enter] Choose", "[r] Refresh"] : ["[Enter] Choose", "[b] Build", "[r] Run", "[t] Test"]
+                ? ["[Enter] Choose", "[r] Refresh"]
+                : ["[Enter] Choose", "[b] Build", "[r] Run", "[t] Test", "[A] Archive"]
         }
         var visible: [String] = []
         for hint in hints where (" " + (visible + [hint] + anchors).joined(separator: "   ")).count <= width {
@@ -259,7 +261,7 @@ extension BuildRecord {
         switch phase {
         case .queued: return "QUEUE"
         case .resolving: return "PKGS"
-        case .building: return "BUILD"
+        case .building: return operation == .archive ? "ARCHIVE" : operation == .export ? "EXPORT" : "BUILD"
         case .testing: return "TEST"
         case .booting: return "BOOT"
         case .installing: return "INSTALL"
@@ -277,6 +279,8 @@ extension BuildRecord {
         case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
+        case .archive: "Archive"
+        case .export: "Export"
         case .analyze: "Analyze"
         default: "Build"
         }

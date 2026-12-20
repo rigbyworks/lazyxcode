@@ -290,9 +290,12 @@ private struct ResultBundles: CommandRunning {
     let model = project.model
     let view = WorkspaceView(model: model, live: false)
     #expect(WorkspaceView.help.contains("z               Analyze with Xcode's static analyzer"))
-    // A is left for other actions, such as Archive.
+    // A is left for other actions, such as Archive, which only opens a menu.
     _ = view.handle(KeyPress(.character("A")))
     #expect(model.queuedRequests.isEmpty)
+    #expect(model.menu?.title == "Archives")
+    _ = view.handle(KeyPress(.escape))
+    #expect(model.menu == nil)
     _ = view.handle(KeyPress(.character("z")))
     for request in Array(model.queuedRequests.values) { await request.value }
     let record = try #require(model.manager?.records.first)

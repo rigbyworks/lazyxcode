@@ -364,6 +364,10 @@ public struct ActivityReport: Codable, Sendable {
     public var logPath: String
     public var resultBundlePath: String?
     public var appPath: String?
+    /// For an archive, the archive it made, and for an export, the archive it exported, while it exists.
+    public var archivePath: String?
+    /// For an export that succeeded, the file it wrote, such as `App.ipa`.
+    public var exportedPath: String?
     /// For a run, whether the app started. Stopping a running app is how a run normally ends.
     public var appLaunched: Bool?
     /// For a run whose app crashed (`status` is `crashed`), why and where it crashed.
@@ -415,6 +419,8 @@ public struct ActivityReport: Codable, Sendable {
             FileManager.default.fileExists(atPath: $0) ? $0 : nil
         }
         appPath = record.product?.appPath
+        archivePath = record.archivePath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+        exportedPath = record.export?.file
         if operation == .run { self.appLaunched = appLaunched }
         crash = record.crash
         error = Self.shorten(
@@ -492,6 +498,8 @@ public struct ActivityReport: Codable, Sendable {
         outcome.append("Log: \(logPath)")
         if let resultBundlePath { outcome.append("Result: \(resultBundlePath)") }
         if let appPath { outcome.append("App: \(appPath)") }
+        if let archivePath { outcome.append("Archive: \(archivePath)") }
+        if let exportedPath { outcome.append("Exported: \(exportedPath)") }
         sections.append(outcome.joined(separator: "\n"))
         return sections.joined(separator: "\n\n")
     }
@@ -501,6 +509,8 @@ public struct ActivityReport: Codable, Sendable {
             switch operation {
             case .test: "Tests"
             case .run: "Run"
+            case .archive: "Archive"
+            case .export: "Export"
             case .analyze: "Analysis"
             default: "Build"
             }
@@ -517,7 +527,9 @@ public struct ActivityReport: Codable, Sendable {
             let issues = analysis.counts
             return "\(noun) succeeded in \(time): \(issues.total) issue\(issues.total == 1 ? "" : "s")"
                 + (analysis.baseline != nil ? ", \(issues.new) new" : "")
-        case .buildFailed: return "\(operation == .analyze ? noun : "Build") failed in \(time)"
+        case .buildFailed:
+            return operation == .archive || operation == .export || operation == .analyze
+                ? "\(noun) failed in \(time)" : "Build failed in \(time)"
         case .testFailed: return "Tests failed in \(time)\(counts)"
         case .runFailed: return "Run failed in \(time)"
         case .crashed:

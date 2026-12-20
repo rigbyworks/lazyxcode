@@ -187,6 +187,11 @@ final class WorkspaceModel {
         return NSPasteboard.general.setString(text, forType: .string)
     }
     @ObservationIgnored var editing = false
+    /// Puts a path on the pasteboard and returns whether it worked. Tests replace it.
+    @ObservationIgnored var copyPath: @MainActor (String) -> Bool = { path in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(path, forType: .string)
+    }
     @ObservationIgnored var debugging = false
     @ObservationIgnored var debuggerHandoff = TerminalHandoffAction { try await TerminalHandoffAction.perform($0) }
     /// Starts the watch mode's action after files in the project change.
@@ -267,8 +272,9 @@ final class WorkspaceModel {
     /// actions build nothing.
     func buildConfiguration(for operation: LazyXcodeCore.Operation) -> String? {
         guard operation.packageTitle == nil else { return nil }
-        return operation == .analyze
-            ? schemeConfigurations.analyze : configuration ?? schemeConfigurations.configuration(for: operation)
+        return operation.usesChosenConfiguration
+            ? configuration ?? schemeConfigurations.configuration(for: operation)
+            : schemeConfigurations.configuration(for: operation)
     }
     var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
@@ -607,13 +613,16 @@ final class WorkspaceModel {
         preferences.simulators[container.path + "\0" + scheme] = id
         savePreferences()
     }
-    /// - Parameter onStart: Called with the activity's ID once it has started.
+    /// - Parameters:
+    ///   - export: For an export, the archive to export and how. Its scheme and destination are the archive's.
+    ///   - onStart: Called with the activity's ID once it has started.
     /// - Returns: The request, which ends once the activity has started or failed to, or nil when nothing starts
     ///   now, such as while the low disk space warning asks first.
     @discardableResult
     func queue(
         _ operation: LazyXcodeCore.Operation, targets: [String] = [], scope: String = "All tests",
         original: BuildRecord? = nil, repetition: TestRepetition? = nil,
+        export: (archive: ArchiveSummary, options: ExportOptions)? = nil,
         onStart: (@MainActor (String) -> Void)? = nil, debugger: BuildManager.Debugger? = nil
     ) -> Task<Void, Never>? {
         guard !shuttingDown, !cloudMode, let manager else { return nil }
@@ -626,22 +635,25 @@ final class WorkspaceModel {
             return self.start(
                 manager, operation, container: container, scheme: scheme, configuration: nil,
                 checkingConfiguration: false, destination: Destination(id: "", name: container.name), targets: [],
-                scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil,
+                scope: "", coverage: false, repetition: nil, sanitizers: Sanitizers(), reservation: nil, export: nil,
                 debugger: nil, onStart: onStart)
         }
         guard !waitingForBuildChoices else {
             status = "Wait for project discovery to finish"
             return nil
         }
-        guard let destination = original?.simulator ?? destination, !(original?.scheme ?? scheme).isEmpty else {
+        guard let destination = export?.archive.destination ?? original?.simulator ?? destination,
+            !(export?.archive.scheme ?? original?.scheme ?? scheme).isEmpty
+        else {
             status = "Choose a scheme and destination first"
             return nil
         }
         guard !isErasing(destination) else { return nil }
         let container = original?.container ?? container
-        let scheme = original?.scheme ?? scheme
-        // A rerun keeps the configuration it ran in.
-        let chosen = original == nil && operation != .analyze ? self.configuration : nil
+        let scheme = export?.archive.scheme ?? original?.scheme ?? scheme
+        // A rerun keeps the configuration it ran in. Analyze and archive keep the scheme's own configuration for
+        // them, and an export builds nothing.
+        let chosen = original == nil && operation.usesChosenConfiguration ? self.configuration : nil
         let configuration =
             original.map(\.configuration) ?? buildConfiguration(for: operation)
         let coverage = original?.coverage ?? coverage
@@ -649,9 +661,12 @@ final class WorkspaceModel {
         // A retry repeats the original test configuration, including a run with no flags.
         // Picking a test from discovery is a fresh run and uses the workspace selection.
         let isRerun = original?.operation == .test
-        // Sanitizers apply to the app that is built, run, or tested. An analysis leaves the selection for that.
+        // Sanitizers apply to the app that is built, run, or tested. An analysis leaves the selection for that, and so
+        // does an archive or export, which is for distribution and never sanitized.
         let flags =
-            isRerun ? (original?.sanitizers ?? Sanitizers()) : operation == .analyze ? Sanitizers() : sanitizers
+            isRerun
+            ? (original?.sanitizers ?? Sanitizers())
+            : operation == .analyze || operation == .archive || operation == .export ? Sanitizers() : sanitizers
         var reservation: Int?
         func reserveSanitizers() {
             // Reserve one-shot flags before asynchronous cleanup. Discovery still needs
@@ -667,7 +682,7 @@ final class WorkspaceModel {
                 manager, operation, container: container, scheme: scheme, configuration: configuration,
                 checkingConfiguration: chosen != nil, destination: destination, targets: targets, scope: scope,
                 coverage: coverage, repetition: repetition, sanitizers: flags, reservation: reservation,
-                debugger: debugger, onStart: onStart)
+                export: export, debugger: debugger, onStart: onStart)
         }
         if let buildCache, !lowSpaceAcknowledged, let free = BuildCache.availableCapacity(at: buildCache.root),
             free < lowSpaceThreshold
@@ -684,7 +699,8 @@ final class WorkspaceModel {
         _ manager: BuildManager, _ operation: LazyXcodeCore.Operation, container: Container, scheme: String,
         configuration: String?, checkingConfiguration: Bool, destination: Destination, targets: [String],
         scope: String, coverage: Bool, repetition: TestRepetition?, sanitizers: Sanitizers, reservation: Int?,
-        debugger: BuildManager.Debugger?, onStart: (@MainActor (String) -> Void)?
+        export: (archive: ArchiveSummary, options: ExportOptions)?, debugger: BuildManager.Debugger?,
+        onStart: (@MainActor (String) -> Void)?
     ) -> Task<Void, Never> {
         let token = generation
         let requestID = UUID()
@@ -714,7 +730,8 @@ final class WorkspaceModel {
                 let id = try await manager.start(
                     container: container, scheme: scheme, configuration: configuration, destination: destination,
                     operation: operation, targets: targets, scope: scope, coverage: coverage, repetition: repetition,
-                    sanitizers: sanitizers, debugger: debugger)
+                    sanitizers: sanitizers, archive: export?.archive.path, exportOptions: export?.options,
+                    debugger: debugger)
                 guard token == generation else { return }
                 selectedRecordID = id
                 resetOutput()
@@ -1000,6 +1017,7 @@ final class WorkspaceModel {
             header
             + (outputSummary?.text(now: clock, phase: record.phase, analyzer: displayedAnalysis)
                 ?? "Loading build summary...")
+        if let section = record.archiveSection { text += "\n\n" + section }
         if let error = record.error, !error.isEmpty { text += "\n\n[\(record.statusLabel)] \(error)" }
         if !record.phase.active && record.resultBundlePath != nil && record.operation != .analyze {
             text += "\n\n[Enter] Results, rerun failures, coverage"
@@ -1134,7 +1152,13 @@ final class WorkspaceModel {
         } else if cloudMode {
             openArtifacts(resultsOnly: true)
         } else if let record = selectedRecord {
-            if record.operation?.packageTitle != nil { showPackages() } else { openTestActivity(record) }
+            if record.operation == .archive || record.operation == .export {
+                openArchiveActivity(record)
+            } else if record.operation?.packageTitle != nil {
+                showPackages()
+            } else {
+                openTestActivity(record)
+            }
         }
     }
     func openBuildSetting(_ row: Int) {
@@ -1262,6 +1286,8 @@ final class WorkspaceModel {
         showDetail(
             "\(container.path)\n\n\(cloudMode ? cloudStatus : status)\n\nScheme: \(scheme)\nDestination: \(destination?.label ?? "None")\nConfiguration: \(configurationLabel)\n\nLog: \(selectedRecord?.logPath ?? "None")\nResults: \(selectedRecord?.resultBundlePath ?? "None")"
                 + (selectedRecord?.crash.map { "\nCrash report: \($0.reportPath ?? "None found")" } ?? "")
+                + (selectedRecord?.archivePath.map { "\nArchive: \($0)" } ?? "")
+                + (selectedRecord?.export.map { "\nExported: \($0.file ?? "Not yet")" } ?? "")
         )
     }
     func shutdown() async {

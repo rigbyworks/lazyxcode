@@ -85,11 +85,14 @@ private func writeScheme(
     let client = XcodeClient(runner: ConfigurationRunner())
     let container = Container(kind: .workspace, name: "App.xcworkspace", path: workspace.path)
     let app = client.schemeConfigurations(container, scheme: "App")
-    #expect(app == SchemeConfigurations(run: "Debug", test: "Testing", analyze: "Debug"))
+    #expect(app == SchemeConfigurations(run: "Debug", test: "Testing", analyze: "Debug", archive: "Release"))
     #expect(app.configuration(for: .build) == "Debug")
     #expect(app.configuration(for: .run) == "Debug")
     #expect(app.configuration(for: .test) == "Testing")
     #expect(app.configuration(for: .analyze) == "Debug")
+    #expect(app.configuration(for: .archive) == "Release")
+    // An export signs an archive that is already built.
+    #expect(app.configuration(for: .export) == nil)
     #expect(client.schemeConfigurations(container, scheme: "Mine").run == "Beta")
     // Xcode generates a scheme without a file, so its default isn't known.
     #expect(client.schemeConfigurations(container, scheme: "Generated") == SchemeConfigurations())

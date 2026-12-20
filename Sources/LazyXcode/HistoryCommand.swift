@@ -14,13 +14,14 @@ enum HistoryCommand {
             switch name {
             case .last:
                 [
-                    "Usage: lazyxcode last [--kind build|run|test|analyze] [--id <id>] [--json]",
+                    "Usage: lazyxcode last [--kind build|run|test|analyze|archive|export] [--id <id>] [--json]",
                     "",
                     "Show the most recent build, run, test, or analysis of the project in this directory: its",
                     "scheme, destination, status, duration, diagnostics, failed tests with their failure",
                     "messages, and analyzer issues.",
                     "",
-                    "  --kind build|run|test|analyze  Show the most recent activity of this kind",
+                    "  --kind <kind>                  Show the most recent activity of this kind: build, run, test,",
+                    "                                 analyze, archive, or export",
                     "  --id <id>                      Show this activity. A unique start of the ID is enough.",
                     "  --json                         Print one JSON document, in the format of lazyxcode build",
                     "                                 --json",
@@ -129,8 +130,8 @@ enum HistoryCommand {
             switch (name, flag) {
             case (.last, "--kind"):
                 let text = try value()
-                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind.isBuildRequest else {
-                    throw UsageError("--kind must be build, run, test, or analyze, not \(text)")
+                guard let kind = LazyXcodeCore.Operation(rawValue: text.lowercased()), kind.isListedActivity else {
+                    throw UsageError("--kind must be build, run, test, analyze, archive, or export, not \(text)")
                 }
                 options.kind = kind
             case (.last, "--id"): options.id = try value()

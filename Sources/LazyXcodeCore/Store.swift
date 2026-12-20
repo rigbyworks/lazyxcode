@@ -172,16 +172,22 @@ public struct ProjectStore: Sendable {
     public let state: URL
     public let cache: URL
     public let buildCache: BuildCache
+    /// Where archives go, in a folder for each day.
+    public let archiveRoot: URL
     struct History: Codable {
         var version = 1
         var builds: [BuildRecord]
     }
-    public init(container: Container, stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot) {
+    public init(
+        container: Container, stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
+        archiveRoot: URL = Store.archiveRoot
+    ) {
         let key = Store.shortHash(container.kind.rawValue + "\0" + container.path)
         self.container = container
         state = stateRoot.appendingPathComponent("projects/\(key)")
         cache = cacheRoot.appendingPathComponent("projects/\(key)")
         buildCache = BuildCache(root: cacheRoot, stateRoot: stateRoot)
+        self.archiveRoot = archiveRoot
     }
     public func derivedData(slot: Int) -> URL {
         cache.appendingPathComponent("derived-data/slot-\(slot)")
