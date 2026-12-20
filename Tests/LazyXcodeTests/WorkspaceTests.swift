@@ -479,6 +479,54 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     #expect(model.selectedRecord?.phase == .succeeded)
 }
 
+@Test @MainActor func analyzingNeitherUsesNorConsumesTheSanitizerSelection() async throws {
+    actor Runner: CommandRunning {
+        var builds: [[String]] = []
+        func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data
+        {
+            if executable == "xcodebuild" { builds.append(arguments) }
+            return Data()
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runner = Runner()
+    let model = sampleModel()
+    let store = ProjectStore(container: model.container, stateRoot: root, cacheRoot: root)
+    let manager = try BuildManager(store: store, client: XcodeClient(runner: runner))
+    model.manager = manager
+    model.destinations = [Destination(id: "mac", name: "Mac", platform: "macOS")]
+    model.destinationID = "mac"
+    let view = WorkspaceView(model: model, live: false)
+    model.sanitizers = Sanitizers(mode: .address)
+    _ = view.handle(KeyPress(.character("z")))
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.operation == .analyze)
+    #expect(model.selectedRecord?.sanitizers == nil)
+    #expect(model.sanitizers == Sanitizers(mode: .address))
+    #expect(await runner.builds.last?.last == "analyze")
+    #expect(await runner.builds.last?.contains("-enableAddressSanitizer") == false)
+    // The one-shot selection still applies to the next build.
+    _ = view.handle(KeyPress(.character("b")))
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.sanitizers == Sanitizers(mode: .address))
+    #expect(await runner.builds.last?.contains("-enableAddressSanitizer") == true)
+    #expect(model.sanitizers == Sanitizers())
+    // Pinned sanitizers stay pinned, and an analysis started from elsewhere doesn't record them either.
+    model.sanitizers = Sanitizers(mode: .thread, undefinedBehavior: true)
+    model.pinSanitizers = true
+    _ = view.handle(KeyPress(.character("z")))
+    try await finishSanitizerActivity(model)
+    #expect(model.selectedRecord?.sanitizers == nil)
+    #expect(model.sanitizerLabel == "Pinned TSan+UBSan")
+    let id = try await manager.start(
+        container: model.container, scheme: model.scheme, destination: try #require(model.destination),
+        operation: .analyze, sanitizers: Sanitizers(mode: .address))
+    await manager.wait(id)
+    #expect(manager.records.first { $0.id == id }?.sanitizers == nil)
+    #expect(await runner.builds.last?.contains("-enableAddressSanitizer") == false)
+}
+
 @Test @MainActor func sanitizerMenusShareOneShotAndPinnedSelections() async throws {
     struct Runner: CommandRunning {
         func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data

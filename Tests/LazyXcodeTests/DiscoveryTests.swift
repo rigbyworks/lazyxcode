@@ -324,11 +324,14 @@ func switchingBackToSchemeReusesItsRecentDestinationsUntilExpiredOrReloaded(expi
         WorkspaceModel(
             containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
             client: XcodeClient(runner: runner)))
+    // A fixed time, so the destinations stay fresh however long a busy machine takes to run the test.
+    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    model.destinationClock = { now }
     model.chooseScheme("App")
     await model.destinationRefresh?.value
     model.chooseScheme("New")
     await model.destinationRefresh?.value
-    if expired { model.recentDestinations["App"]?.refreshedAt = Date().addingTimeInterval(-16) }
+    if expired { model.recentDestinations["App"]?.refreshedAt = now.addingTimeInterval(-16) }
     model.chooseScheme("App")
     #expect(model.destination?.id == "live")
     #expect((model.destinationRefresh != nil) == expired)

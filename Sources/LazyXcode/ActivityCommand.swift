@@ -2,10 +2,13 @@ import Dispatch
 import Foundation
 import LazyXcodeCore
 
-/// `lazyxcode build | run | test`: the TUI's build, run, and test from a plain shell, for scripts and coding agents.
+/// `lazyxcode build | run | test | analyze`: the TUI's build, run, test, and analyze from a plain shell, for scripts
+/// and coding agents.
 /// The work happens in LazyXcodeCore's `ActivityResolver` and `ActivityRunner`, which the TUI shares.
 enum ActivityCommand {
-    static let operations: [String: LazyXcodeCore.Operation] = ["build": .build, "run": .run, "test": .test]
+    static let operations: [String: LazyXcodeCore.Operation] = [
+        "build": .build, "run": .run, "test": .test, "analyze": .analyze,
+    ]
 
     static func help(_ operation: LazyXcodeCore.Operation) -> String {
         let test = operation == .test
@@ -13,8 +16,12 @@ enum ActivityCommand {
             switch operation {
             case .run: "Build and run the app. App output streams until the app exits or you press Ctrl-C."
             case .test: "Build and run tests."
+            case .analyze:
+                "Run the scheme's analyze action. Lists the static analyzer's issues apart from compiler warnings,\n"
+                    + "each marked new, unchanged, or resolved since the scheme's previous analysis."
             default: "Build the scheme."
             }
+        let analyze = operation == .analyze
         var lines = [
             "Usage: lazyxcode \(operation.rawValue) [--scheme <name>] [--destination <udid|name>] [--configuration <name>]",
             String(repeating: " ", count: 18 + operation.rawValue.count)
@@ -22,15 +29,20 @@ enum ActivityCommand {
                 + "[--json] [--standalone]",
             "",
             summary,
-            "Uses the scheme, destination, and configuration saved for the project in this directory, and shares its",
-            "DerivedData and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
+            analyze
+                ? "Uses the scheme and destination saved for the project in this directory, and the scheme's Analyze"
+                    + "\nconfiguration. Shares DerivedData and Activity history with lazyxcode."
+                : "Uses the scheme, destination, and configuration saved for the project in this directory, and shares its"
+                    + "\nDerivedData and Activity history with lazyxcode, so a build after one in lazyxcode is incremental.",
             "When lazyxcode is open in this directory, the \(operation.rawValue) runs there instead and shows live in its",
             "Activity pane, where x cancels it. Output and exit status are the same.",
             "",
             "  --scheme <name>             Use this scheme instead of the saved one",
             "  --destination <udid|name>   Use this destination instead of the saved one, by UDID or by name,",
             "                              such as \"iPhone 16\" or \"iPhone 16 (18.4)\"",
-            "  --configuration <name>      Use this build configuration, such as Release, instead of the saved one",
+            analyze
+                ? "  --configuration <name>      Use this build configuration, such as Release, instead of the scheme's"
+                : "  --configuration <name>      Use this build configuration, such as Release, instead of the saved one",
         ]
         if test {
             lines += [
@@ -50,6 +62,13 @@ enum ActivityCommand {
             "Flags apply to this command only. They don't change the saved choices.",
             "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted or cancelled.",
         ]
+        if operation == .analyze {
+            lines += [
+                "An issue is unchanged when the previous analysis found the same message in the same file, even",
+                "on another line. JSON has the issues under analysis, with file, line, column, checker, message,",
+                "and change.",
+            ]
+        }
         if operation == .run {
             lines += [
                 "Stopping a running app with Ctrl-C or SIGTERM counts as success.",
@@ -169,7 +188,13 @@ enum ActivityCommand {
         func started(scheme: String, configuration: String?, destination: Destination) {
             output.progress(.started(scheme: scheme, destination: destination))
             guard !json else { return }
-            let verb = operation == .test ? "Testing" : operation == .run ? "Running" : "Building"
+            let verb =
+                switch operation {
+                case .test: "Testing"
+                case .run: "Running"
+                case .analyze: "Analyzing"
+                default: "Building"
+                }
             output.standard("\(verb) \(scheme) on \(destination.label)\(configuration.map { " in " + $0 } ?? "")...")
         }
         func console(_ data: Data) { output.console(data, json) }

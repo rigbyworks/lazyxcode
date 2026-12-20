@@ -50,6 +50,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Jump to the code** from any diagnostic or test failure. Press `n` to highlight one and Enter to open it in your editor at that line.
 - **Crash reports** for apps that crash on a simulator or the Mac: the exception, the crashed thread's symbolicated stack with your own frames highlighted and openable, and the report's path.
 - **Tests** for the whole scheme, unit or UI only, or a single test. Rerun only the failures.
+- **Static analysis** with Xcode's analyzer. Its issues are listed apart from compiler warnings and marked new, unchanged, or resolved since the scheme's previous analysis. Press `z`.
 - **Results and coverage** browsing, drilling from target to file to function, with comparisons against earlier runs.
 - **Build settings** search: the resolved settings of the scheme, configuration, and destination, filtered by name or value, with a comparison of two configurations or two destinations. Press `s`, or run `lazyxcode settings`.
 - **Simulator and device management** to list, filter, create, and open simulators without leaving the terminal.
@@ -62,7 +63,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 
 The workspace has three panes: **Build** (scheme, destination, and configuration), **Activity** (history of builds and tests), and **Output**. Press `1`, `2`, or `3` to focus one, or `?` for help at any time.
 
-1. In Build, pick a **Scheme**, **Target**, and **Configuration** with the arrow keys and Enter. Type to filter any picker. Configuration starts at the scheme's default, which its picker lists first. A choice is saved for the project and scheme, and build, run, and test use it. Each activity shows its configuration.
+1. In Build, pick a **Scheme**, **Target**, and **Configuration** with the arrow keys and Enter. Type to filter any picker. Configuration starts at the scheme's default, which its picker lists first. A choice is saved for the project and scheme, and build, run, and test use it. Analyze keeps the scheme's Analyze configuration. Each activity shows its configuration.
 2. Press `b` to build or `r` to build and run.
 3. Press `t` to choose which tests to run. Coverage is on by default. To repeat tests, set **Mode** before choosing the tests. Choose **Retry failures up to N times**, **Run N times**, or **Run until failure**. You can also turn on **Relaunch app between repetitions** for that run.
 4. Activity shows the mode and how many iterations ran (the most attempts for any test). Select a finished test activity and press Enter to see failures, coverage, and attachments, or rerun failed tests. In **Browse test results**, tests that both passed and failed are marked **Flaky**. Choose a repeated test to see each iteration, with the first failure selected. Press Enter for its details, then Enter again for **Export attachments**.
@@ -74,7 +75,7 @@ The workspace has three panes: **Build** (scheme, destination, and configuration
 
 Press `:` and type `sanitizer`, or press `t` to open the test picker. Press Enter to toggle **Address Sanitizer** (ASan), **Thread Sanitizer** (TSan), or **Undefined Behavior Sanitizer** (UBSan). ASan and TSan can't run together, so selecting one turns the other off. You can combine UBSan with either.
 
-Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
+Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Analyze doesn't use them and leaves the selection for the next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
 
 Rerunning failed tests or an individual test from a result bundle uses the original run's sanitizer settings. Your current selection stays available for the next fresh run.
 
@@ -140,6 +141,22 @@ CRASH
 - An uncaught Objective-C exception shows its name and reason and the backtrace where it was thrown.
 - Stopping a run with `x` or Ctrl-C isn't a crash. Physical devices keep their crash reports until they sync with a Mac, so lazyxcode doesn't look for them.
 
+### Analyze with the static analyzer
+
+Press `z`, or choose **Analyze** from the `:` menu, to run the selected scheme's analyze action for the selected destination. It shows in Activity as `Analyze`, and the Output pane lists the compiler's diagnostics under **DIAGNOSTICS** and the analyzer's issues under **ANALYZER ISSUES**, each with its file, line, column, checker, and message:
+
+```
+ANALYZER ISSUES (3) · 1 new, 2 unchanged, 1 resolved
+  new       main.c:12:14 · core.DivideZero — Division by zero
+  unchanged main.c:6:10 · deadcode.DeadStores — Value stored to 'p' during its initialization is never read
+  unchanged main.c:17:14 · core.UndefinedBinaryOperatorResult — The left operand of '+' is a garbage value
+  resolved  main.c:10:5 · deadcode.DeadStores — Value stored to 'unused' is never read
+```
+
+- When the scheme has an earlier analysis that succeeded, each issue is marked `new` or `unchanged` against it, new ones first, and the issues it no longer finds are listed as `resolved`. An issue is unchanged when the earlier analysis found the same message in the same file, even on another line, so editing above an issue doesn't make it new. The first analysis of a scheme lists its issues without marks.
+- Press `n` to highlight an issue and Enter to open it in your editor, as with a diagnostic. Resolved issues aren't linked, because their lines may have changed.
+- lazyxcode reads the issues from the `.xcresult` bundle it keeps for each analysis, and each checker's name from the log. Each analysis analyzes every file again, without recompiling, because Xcode leaves the files it skips out of the result bundle.
+
 ### Unified log
 
 Apps that log with `Logger` or `os_log` print nothing to the console, so those messages don't appear in the app's output. Select a run in Activity and press `u` to see them in the Output pane instead. Press `u` or `v` to go back to the output.
@@ -153,7 +170,7 @@ Apps that log with `Logger` or `os_log` print nothing to the console, so those m
 
 ### Build, run, and test from a shell
 
-`lazyxcode build`, `lazyxcode run`, and `lazyxcode test` work without the TUI, so scripts and coding agents can check their changes the way you do. They use the scheme, destination, and configuration saved for the project in the current directory, the same DerivedData, so a build after one in lazyxcode is incremental, and the same concise output. Each one is added to the project's Activity history, which lazyxcode shows the next time it opens the project.
+`lazyxcode build`, `lazyxcode run`, `lazyxcode test`, and `lazyxcode analyze` work without the TUI, so scripts and coding agents can check their changes the way you do. They use the scheme, destination, and configuration saved for the project in the current directory, the same DerivedData, so a build after one in lazyxcode is incremental, and the same concise output. Each one is added to the project's Activity history, which lazyxcode shows the next time it opens the project.
 
 ```sh
 lazyxcode build                                   # saved scheme and destination
@@ -165,13 +182,15 @@ lazyxcode test --repeat 10 --relaunch             # run each test 10 times, rest
 lazyxcode test --until-failure --only AppTests    # stop each test at its first failure (up to 100 runs)
 lazyxcode test --retry 2                          # retry failures twice after the initial attempt
 lazyxcode test --json                             # one JSON document for tools
+lazyxcode analyze                                 # analyzer issues, marked new, unchanged, or resolved
 ```
 
 - `--scheme <name>` and `--destination <udid|name>` override the saved choices for one command without changing them. A name such as `iPhone 16` picks the newest OS; add it, as in `"iPhone 16 (18.4)"`, to choose another.
-- `--configuration <name>` does the same for the build configuration. It must be one of the project's configurations; otherwise the command lists them and exits with status 2. A saved configuration that the project no longer has, as after switching branches, is reported the same way, and lazyxcode won't build with it until you choose again. Without a saved configuration, `build` and `run` use the scheme's Run configuration and `test` its Test configuration, as Xcode does.
+- `--configuration <name>` does the same for the build configuration. It must be one of the project's configurations; otherwise the command lists them and exits with status 2. A saved configuration that the project no longer has, as after switching branches, is reported the same way, and lazyxcode won't build with it until you choose again. Without a saved configuration, `build` and `run` use the scheme's Run configuration and `test` its Test configuration, as Xcode does. `analyze` always uses the scheme's Analyze configuration, unless you pass `--configuration`.
 - The output lists one row per build phase with its time, then each diagnostic once as `path:line:col: severity: message`, then failed tests and the paths to the log and, when there is one, the result bundle or the app that `run` launched.
 - Choose one of `--repeat N`, `--until-failure`, or `--retry N`. Add `--relaunch` to restart the app between iterations. Repeated tests share one result bundle. A test that passes on retry is still listed as flaky.
 - `--json` prints the status, configuration, duration, build phases, diagnostics, test counts, failed tests with their failure messages, and the paths to the log, `.xcresult`, and built app. During `run`, app output goes to stderr so stdout stays valid JSON.
+- `analyze` lists the analyzer's issues after the compiler's diagnostics, each as `path:line:col: warning: message [checker]`, marked `new`, `unchanged`, or `resolved` when the scheme has an earlier analysis. See [Analyze with the static analyzer](#analyze-with-the-static-analyzer). In JSON, `diagnostics` has only the compiler's, and `analysis` has `baseline` (the earlier analysis's `id` and `startedAt`, when there is one), `counts` (`total`, `new`, `unchanged`, `resolved`), `issues`, and `resolved`. Each issue has `file`, `line`, `column`, `checker`, `category`, `message`, and `change`. Issues don't change the exit status.
 - When `test` can't build the app or its tests, it reports a build failure (`build_failed` in JSON) with the compiler errors and no test counts.
 - When `run` ends, lazyxcode quits the app. Stopping a running app with Ctrl-C or SIGTERM counts as success.
 - When the app crashes, `run` prints the exception, the crashed thread's stack with your frames marked `▸` and their `path:line`, and the crash report's path, and exits with status 1. In JSON, `status` is `crashed` and `crash` has the details. See [When the app crashes](#when-the-app-crashes).
@@ -180,7 +199,7 @@ lazyxcode test --json                             # one JSON document for tools
 
 #### When lazyxcode is open
 
-If lazyxcode is open in the same directory, `build`, `run`, and `test` run inside it instead of on their own. You can watch an agent's build, read its output, and stop it from your own window, and the two of you never build the same scheme and destination at once.
+If lazyxcode is open in the same directory, `build`, `run`, `test`, and `analyze` run inside it instead of on their own. You can watch an agent's build, read its output, and stop it from your own window, and the two of you never build the same scheme and destination at once.
 
 - The activity appears live in Activity, marked `[cli]`, or `[mcp]` for the `build`, `run`, and `test` tools of `lazyxcode mcp`. The command still prints the same output, or `--json` document, and exits with the same status.
 - Press `x` on the activity to cancel it. The command then exits with status 130, or 0 for a `run` whose app had started. Ctrl-C in the command cancels the activity in the window, too.
@@ -197,6 +216,7 @@ These commands read the project's Activity history, so they see what lazyxcode a
 ```sh
 lazyxcode last                     # the latest build, run, or test: diagnostics, failed tests, paths
 lazyxcode last --kind test --json  # the latest test run as JSON
+lazyxcode last --kind analyze      # the latest analysis, compared with the one before it
 lazyxcode activities               # recent activities with their IDs, newest first
 lazyxcode last --id 1875FC7F       # one activity, by ID or the start of one
 lazyxcode logs --lines 50          # the end of the latest run's app console output
@@ -204,7 +224,7 @@ lazyxcode logs --follow            # stream the running app's output until it ex
 lazyxcode logs --follow --unified  # stream the running app's Logger and os_log messages instead
 ```
 
-- `last` shows the activity's kind, scheme, destination, configuration, status, and duration, then its diagnostics, failed tests with their failure messages, and the paths to its log and result bundle. `--kind build|run|test` picks the latest of one kind.
+- `last` shows the activity's kind, scheme, destination, configuration, status, and duration, then its diagnostics, failed tests with their failure messages, analyzer issues, and the paths to its log and result bundle. `--kind build|run|test|analyze` picks the latest of one kind.
 - `last --json` prints the same document as `lazyxcode build --json`, including the paths to the log, `.xcresult`, and built app. For a build that lazyxcode ran, it asks Xcode for the app's path. While an activity is still in progress, `status` is `running`, `phase` is its current phase, such as `building`, and `exitCode` is `null`.
 - For a run whose app crashed, `status` is `crashed` and `crash` holds `exceptionType`, `exceptionSubtype`, `terminationReason`, `messages`, `crashedThread`, `threadName`, `frames` (each with `index`, `image`, `symbol`, and, when known, `file` and `line`; `inApp` marks your app's own), `reportPath`, and `exitStatus` when lazyxcode saw the signal. `reportPath` is missing when no report appeared.
 - `activities --json` lists `--limit` activities (20 by default) with their IDs, status, scheme, configuration, destination, times, and paths.
@@ -342,6 +362,7 @@ Press `?` in the app for the full list.
 | `b` | Build |
 | `r` | Build and run (refresh runs in Cloud mode) |
 | `t` | Run tests |
+| `z` | Analyze with the static analyzer |
 | `x` | Cancel the selected activity |
 | `c` | Clear this project's or other projects' DerivedData |
 | `R` | Reload schemes and destinations |

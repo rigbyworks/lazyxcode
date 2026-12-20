@@ -231,11 +231,12 @@ public struct ActivityResolver: Sendable {
             schemes: schemes)
     }
 
-    /// The requested configuration, else the one saved for the scheme, else the scheme's default for `operation`.
+    /// The requested configuration, else the one saved for the scheme, else the scheme's default for `operation`. The
+    /// saved one is for builds, runs, and tests, so an analysis uses the scheme's Analyze configuration unless asked.
     private func configuration(
         _ requested: String?, scheme: String, operation: Operation, container: Container
     ) throws -> String? {
-        let saved = savedConfiguration(for: container, scheme: scheme)
+        let saved = operation == .analyze ? nil : savedConfiguration(for: container, scheme: scheme)
         guard let wanted = requested?.trimmingCharacters(in: .whitespaces) ?? saved else {
             return client.schemeConfigurations(container, scheme: scheme).configuration(for: operation)
         }
@@ -364,8 +365,14 @@ public struct ActivityReport: Codable, Sendable {
     public var appLaunched: Bool?
     /// For a run whose app crashed (`status` is `crashed`), why and where it crashed.
     public var crash: CrashSummary?
+    /// For an analysis that succeeded, the static analyzer's issues, marked against the scheme's previous analysis.
+    /// `diagnostics` then has only the compiler's. A failed analysis keeps the analyzer's warnings in `diagnostics`.
+    public var analysis: AnalyzerResults?
 
-    public init(record: BuildRecord, summary: BuildOutput, tests: [TestCase]? = nil, appLaunched: Bool = false) {
+    public init(
+        record: BuildRecord, summary: BuildOutput, tests: [TestCase]? = nil, analysis: AnalyzerResults? = nil,
+        appLaunched: Bool = false
+    ) {
         id = record.id
         operation = record.operation ?? .build
         status = record.phase.active ? .running : record.phase
@@ -379,7 +386,8 @@ public struct ActivityReport: Codable, Sendable {
         startedAt = record.startedAt
         durationSeconds = ((record.finishedAt ?? Date()).timeIntervalSince(record.startedAt) * 10).rounded() / 10
         steps = summary.stepTimings().map { StepTiming(name: $0.name, seconds: ($0.seconds * 1000).rounded() / 1000) }
-        diagnostics = summary.diagnostics
+        diagnostics = analysis == nil ? summary.diagnostics : summary.compilerDiagnostics
+        self.analysis = analysis
         repetition = record.repetitionLabel
         if let tests {
             let flaky = tests.filter(\.flaky).map(\.name)
@@ -461,6 +469,7 @@ public struct ActivityReport: Codable, Sendable {
             let build = Self.buildText(steps: steps, diagnostics: diagnostics)
             if !build.isEmpty { sections.append(build) }
         }
+        if let analysis { sections.append(analysis.text) }
         if !failedTests.isEmpty {
             sections.append(
                 (["Failed tests (\(failedTests.count)):"]
@@ -485,7 +494,13 @@ public struct ActivityReport: Codable, Sendable {
     }
 
     private var headline: String {
-        let noun = operation == .test ? "Tests" : operation == .run ? "Run" : "Build"
+        let noun =
+            switch operation {
+            case .test: "Tests"
+            case .run: "Run"
+            case .analyze: "Analysis"
+            default: "Build"
+            }
         let time = BuildOutput.duration(durationSeconds)
         let counts =
             tests.map { counts in
@@ -494,8 +509,12 @@ public struct ActivityReport: Codable, Sendable {
             } ?? ""
         if let phase { return "\(noun) still in progress (\(phase.rawValue)) after \(time)" }
         switch status {
-        case .succeeded: return "\(noun) succeeded in \(time)\(counts)"
-        case .buildFailed: return "Build failed in \(time)"
+        case .succeeded:
+            guard let analysis else { return "\(noun) succeeded in \(time)\(counts)" }
+            let issues = analysis.counts
+            return "\(noun) succeeded in \(time): \(issues.total) issue\(issues.total == 1 ? "" : "s")"
+                + (analysis.baseline != nil ? ", \(issues.new) new" : "")
+        case .buildFailed: return "\(operation == .analyze ? noun : "Build") failed in \(time)"
         case .testFailed: return "Tests failed in \(time)\(counts)"
         case .runFailed: return "Run failed in \(time)"
         case .crashed:
@@ -587,7 +606,14 @@ public struct ActivityRunner {
             manager.recordProduct(product, for: id)
             record.product = product
         }
+        let summary = log?.summary() ?? BuildOutput()
+        var analysis: AnalyzerResults?
+        if plan.operation == .analyze, record.phase == .succeeded {
+            let history = ActivityHistory(store: manager.store, client: client)
+            let finished = record
+            analysis = await Task { await history.analysis(of: finished, summary: summary) }.value
+        }
         return ActivityReport(
-            record: record, summary: log?.summary() ?? BuildOutput(), tests: tests, appLaunched: launched)
+            record: record, summary: summary, tests: tests, analysis: analysis, appLaunched: launched)
     }
 }

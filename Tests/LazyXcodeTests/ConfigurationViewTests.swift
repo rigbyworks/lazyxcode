@@ -197,6 +197,35 @@ private func buildValue(_ label: String, in screen: String) -> String? {
     await model.shutdown()
 }
 
+@Test @MainActor func analyzeKeepsTheSchemesAnalyzeConfiguration() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.shareScheme(run: "Debug", analyze: "Debug")
+    let container = try fixture.container
+    let client = XcodeClient(runner: fixture.xcode)
+    var preferences = Preferences()
+    preferences.configurations[container.path + "\0App"] = "Release"
+    let model = WorkspaceModel(containers: [container], preferences: preferences, client: client)
+    model.preferencesRoot = fixture.state
+    let manager = try BuildManager(
+        store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache), client: client)
+    model.manager = manager
+    model.chooseScheme("App")
+    await model.destinationRefresh?.value
+    model.chooseDestination("MAC-1")
+    // Release is chosen for builds, runs, and tests, but z analyzes in the scheme's Analyze configuration.
+    _ = WorkspaceView(model: model, live: false).handle(KeyPress(.character("z")))
+    for request in model.queuedRequests.values { await request.value }
+    let id = try #require(model.selectedRecord?.id)
+    await manager.wait(id)
+    #expect(model.selectedRecord?.operation == .analyze)
+    #expect(model.selectedRecord?.configuration == "Debug")
+    let analyze = try #require(await fixture.xcode.calls.last { $0.last == "analyze" })
+    #expect(Array(analyze.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Debug"])
+    #expect(model.configuration == "Release")
+    await model.shutdown()
+}
+
 @Test(arguments: [(80, 24), (120, 30), (60, 15), (44, 10)]) @MainActor
 func buildPaneFitsTheConfigurationRow(width: Int, height: Int) {
     let model = WorkspaceModel(containers: [

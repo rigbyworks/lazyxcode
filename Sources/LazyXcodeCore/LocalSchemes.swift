@@ -6,13 +6,20 @@ public struct SchemeConfigurations: Equatable, Sendable {
     public var run: String?
     /// The Test action's.
     public var test: String?
-    public init(run: String? = nil, test: String? = nil) {
+    /// The Analyze action's, which `xcodebuild analyze` uses.
+    public var analyze: String?
+    public init(run: String? = nil, test: String? = nil, analyze: String? = nil) {
         self.run = run
         self.test = test
+        self.analyze = analyze
     }
     /// The configuration that xcodebuild uses for `operation` without `-configuration`, when the scheme names it.
     public func configuration(for operation: Operation) -> String? {
-        operation == .test || operation == .discoverTests ? test : run
+        switch operation {
+        case .test, .discoverTests: test
+        case .analyze: analyze
+        case .build, .run: run
+        }
     }
 }
 
@@ -68,7 +75,9 @@ extension XcodeClient {
                     else { return nil }
                     return name
                 }
-                return SchemeConfigurations(run: configuration("LaunchAction"), test: configuration("TestAction"))
+                return SchemeConfigurations(
+                    run: configuration("LaunchAction"), test: configuration("TestAction"),
+                    analyze: configuration("AnalyzeAction"))
             }
         }
         return SchemeConfigurations()

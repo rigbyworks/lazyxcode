@@ -12,6 +12,9 @@ actor FakeXcode: CommandRunning {
     var calls: [[String]] = []
     var buildOutput = "SwiftCompile normal arm64 /src/App.swift\nLd App\n** BUILD SUCCEEDED **\n"
     var buildFails = false
+    /// What `xcresulttool get build-results` reports for the next analysis, and for each result bundle so far.
+    var buildResults = #"{"analyzerWarnings":[],"warnings":[],"errors":[]}"#
+    var bundleResults: [String: String] = [:]
     /// Keeps builds going until they are cancelled.
     var buildBlocks = false
     /// How long a build takes.
@@ -45,6 +48,11 @@ actor FakeXcode: CommandRunning {
     func delayLaunch(_ delay: Duration) { launchDelay = delay }
     func blockBuilds() { buildBlocks = true }
     func delayBuilds(_ delay: Duration) { buildDelay = delay }
+    /// Makes the next analysis print `log` and report `results` from `xcresulttool get build-results`.
+    func analyzerFinds(log: String, results: String) {
+        buildOutput = log
+        buildResults = results
+    }
     func failBuild(_ output: String) {
         buildOutput = output
         buildFails = true
@@ -72,6 +80,9 @@ actor FakeXcode: CommandRunning {
             output?(Data(Self.unifiedLog.utf8))
             try await Task.sleep(for: .seconds(60))
             return Data()
+        case "xcrun" where arguments.starts(with: ["xcresulttool", "get", "build-results"]):
+            let path = arguments.firstIndex(of: "--path").map { arguments[$0 + 1] } ?? ""
+            return Data((bundleResults[path] ?? buildResults).utf8)
         case "xcrun" where arguments.starts(with: ["xcresulttool"]):
             return Data(
                 #"{"testNodes":[{"nodeType":"Unit test bundle","name":"AppTests","children":[{"nodeType":"Test Case","nodeIdentifier":"Suite/testA()","nodeIdentifierURL":"test://a","result":"Failed","children":[{"nodeType":"Failure Message","name":"XCTAssertTrue failed","sourceLocation":{"filePath":"/src/AppTests.swift","lineNumber":7}}]},{"nodeType":"Test Case","nodeIdentifier":"Suite/testB()","nodeIdentifierURL":"test://b","result":"Passed"}]}]}"#
@@ -93,6 +104,7 @@ actor FakeXcode: CommandRunning {
             if let index = arguments.firstIndex(of: "-resultBundlePath") {
                 try FileManager.default.createDirectory(
                     atPath: arguments[index + 1], withIntermediateDirectories: true)
+                bundleResults[arguments[index + 1]] = buildResults
             }
             try await Task.sleep(for: buildDelay)
             output?(Data(buildOutput.utf8))
@@ -151,12 +163,13 @@ struct CommandFixture {
         try preferences.save(root: state)
     }
     /// Gives the project a shared App scheme that builds and runs in `run` and tests in `test` by default.
-    func shareScheme(run: String = "Debug", test: String = "Debug") throws {
+    func shareScheme(run: String = "Debug", test: String = "Debug", analyze: String = "Debug") throws {
         let directory = project.appendingPathComponent("App.xcodeproj/xcshareddata/xcschemes")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try """
         <?xml version="1.0" encoding="UTF-8"?>
-        <Scheme><TestAction buildConfiguration="\(test)"/><LaunchAction buildConfiguration="\(run)"/></Scheme>
+        <Scheme><TestAction buildConfiguration="\(test)"/><LaunchAction buildConfiguration="\(run)"/>\
+        <AnalyzeAction buildConfiguration="\(analyze)"/></Scheme>
         """.write(to: directory.appendingPathComponent("App.xcscheme"), atomically: true, encoding: .utf8)
     }
     @MainActor
@@ -285,6 +298,12 @@ struct CommandFixture {
     #expect(unknown.status == 2)
     #expect(unknown.errors.contains("has no build configuration named “Profile”"))
     #expect(unknown.errors.contains("Configurations:\n  Debug\n  Release"))
+    // The saved choice is for builds, runs, and tests. analyze keeps the scheme's Analyze configuration.
+    try fixture.savePreferences(destination: "SIM-1", configuration: "Release")
+    let analysis = await fixture.run(.analyze)
+    #expect(analysis.output.hasPrefix("Analyzing App on iPhone 16 (18.4) in Debug...\n"))
+    let analyze = try #require(await fixture.xcode.calls.last { $0.last == "analyze" })
+    #expect(Array(analyze.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Debug"])
 }
 
 @Test @MainActor func testReportsFailedTestsInJSON() async throws {

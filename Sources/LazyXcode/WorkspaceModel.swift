@@ -103,6 +103,10 @@ final class WorkspaceModel {
     var cloudRaw = false
     var outputText = ""
     var outputSummary: BuildOutput?
+    /// An analysis's issues compared with the scheme's previous analysis, once loaded. Nil results when neither its
+    /// result bundle nor its log is left.
+    var analysis: (id: String, results: AnalyzerResults?)?
+    @ObservationIgnored var analysisLoad: Task<Void, Never>?
     var detailText: String?
     var detailActions: [MenuItem] = []
     var outputOffset = 0
@@ -190,6 +194,9 @@ final class WorkspaceModel {
     @ObservationIgnored var pageEnd: UInt64?
     @ObservationIgnored var newerPages: [UInt64?] = []
     @ObservationIgnored var lastDestinationRefresh = Date.distantPast
+    /// The time that decides whether destinations are fresh enough to reuse. Tests fix it, so the 15 seconds don't run
+    /// out while a slow machine runs them.
+    @ObservationIgnored var destinationClock: @MainActor () -> Date = { Date() }
     @ObservationIgnored var recentDestinations: [String: (destinations: [Destination], refreshedAt: Date)] = [:]
     @ObservationIgnored var discoveryRecordID: String?
     @ObservationIgnored var terminalSession: TerminalSession?
@@ -227,8 +234,10 @@ final class WorkspaceModel {
     /// The configuration that builds and runs use, as the Build pane shows it.
     var configurationLabel: String { configuration ?? schemeConfigurations.run ?? "Scheme default" }
     /// The configuration `operation` uses: the chosen one, else the scheme's default for it, if the scheme names one.
+    /// The choice is for builds, runs, and tests. An analysis keeps the scheme's Analyze configuration.
     func buildConfiguration(for operation: LazyXcodeCore.Operation) -> String? {
-        configuration ?? schemeConfigurations.configuration(for: operation)
+        operation == .analyze
+            ? schemeConfigurations.analyze : configuration ?? schemeConfigurations.configuration(for: operation)
     }
     var waitingForBuildChoices: Bool { discovery != nil && (!schemes.contains(scheme) || destination == nil) }
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
@@ -461,7 +470,7 @@ final class WorkspaceModel {
     }
     func refreshDestinations(force: Bool = false) {
         guard destinationRefresh == nil, !scheme.isEmpty else { return }
-        guard force || Date().timeIntervalSince(lastDestinationRefresh) >= 15 else { return }
+        guard force || destinationClock().timeIntervalSince(lastDestinationRefresh) >= 15 else { return }
         destinationRefreshID = UUID()
         let requestID = destinationRefreshID
         let token = generation
@@ -469,12 +478,12 @@ final class WorkspaceModel {
         let container = container
         let cache = discoveryCache
         let firstLookup = lastDestinationRefresh == .distantPast
-        lastDestinationRefresh = Date()
+        lastDestinationRefresh = destinationClock()
         retryInitialDestinations = false
         destinationRefresh = Task {
             defer {
                 if requestID == destinationRefreshID {
-                    lastDestinationRefresh = Date()
+                    lastDestinationRefresh = destinationClock()
                     destinationRefresh = nil
                     awaitingFirstDestinations = false
                     updateDestinationStatus(recovering: false)
@@ -488,7 +497,7 @@ final class WorkspaceModel {
                     retryInitialDestinations = true
                     return
                 }
-                recentDestinations[scheme] = found.isEmpty ? nil : (found, Date())
+                recentDestinations[scheme] = found.isEmpty ? nil : (found, destinationClock())
                 cache?.saveDestinations(found, scheme: scheme)
                 destinations = found
                 if let first = found.first, !found.contains(where: { $0.id == destinationID }) {
@@ -579,7 +588,7 @@ final class WorkspaceModel {
         let container = original?.container ?? container
         let scheme = original?.scheme ?? scheme
         // A rerun keeps the configuration it ran in.
-        let chosen = original == nil ? self.configuration : nil
+        let chosen = original == nil && operation != .analyze ? self.configuration : nil
         let configuration =
             original.map(\.configuration) ?? buildConfiguration(for: operation)
         let coverage = original?.coverage ?? coverage
@@ -587,7 +596,9 @@ final class WorkspaceModel {
         // A retry repeats the original test configuration, including a run with no flags.
         // Picking a test from discovery is a fresh run and uses the workspace selection.
         let isRerun = original?.operation == .test
-        let flags = isRerun ? (original?.sanitizers ?? Sanitizers()) : sanitizers
+        // Sanitizers apply to the app that is built, run, or tested. An analysis leaves the selection for that.
+        let flags =
+            isRerun ? (original?.sanitizers ?? Sanitizers()) : operation == .analyze ? Sanitizers() : sanitizers
         var reservation: Int?
         func reserveSanitizers() {
             // Reserve one-shot flags before asynchronous cleanup. Discovery still needs
@@ -695,6 +706,9 @@ final class WorkspaceModel {
             if record.phase == .succeeded && selectedRecord?.id == id { openDiscoveredTests(record, prompting: true) }
         }
         guard detailText == nil, pageEnd == nil, let record = selectedRecord else { return }
+        if record.operation == .analyze, record.phase == .succeeded, analysis?.id != record.id, analysisLoad == nil {
+            loadAnalysis(record)
+        }
         if outputRecordID != record.id {
             outputRecordID = record.id
             outputVersion = -1
@@ -722,6 +736,8 @@ final class WorkspaceModel {
         if sourceFiles.values.contains(where: { $0 == nil }) { sourceFiles = sourceFiles.filter { $0.value != nil } }
         historyLoad?.cancel()
         historyLoad = nil
+        analysisLoad?.cancel()
+        analysisLoad = nil
         outputSummary = nil
         detailText = nil
         detailActions = []
@@ -761,6 +777,29 @@ final class WorkspaceModel {
                 findSourceFiles()
             } catch { if !Task.isCancelled { status = "Could not read complete log: \(error.localizedDescription)" } }
         }
+    }
+    /// Reads an analysis's issues off the main actor and compares them with the scheme's previous analysis.
+    func loadAnalysis(_ record: BuildRecord) {
+        guard let store = manager?.store else { return }
+        let history = ActivityHistory(store: store, client: client)
+        let reader = Task.detached { await history.analysis(of: record) }
+        analysisLoad = Task {
+            let results = await withTaskCancellationHandler {
+                await reader.value
+            } onCancel: {
+                reader.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            analysisLoad = nil
+            analysis = (record.id, results)
+        }
+    }
+    /// The selected analysis's issues: compared with the previous analysis once loaded, and until then as its log
+    /// lists them.
+    var displayedAnalysis: AnalyzerResults? {
+        guard let record = selectedRecord, record.operation == .analyze else { return nil }
+        if let analysis, analysis.id == record.id, let results = analysis.results { return results }
+        return AnalyzerResults(issues: outputSummary?.analyzerIssues ?? [])
     }
     func selectRecord(_ id: String) {
         cancelPending()
@@ -885,9 +924,12 @@ final class WorkspaceModel {
             ([record.scheme, record.simulator.label] + [record.configuration].compactMap { $0 }).joined(
                 separator: " · ")
             + "\n\(record.statusLabel) · \(record.duration)\(flags)\n\n"
-        var text = header + (outputSummary?.text(now: clock, phase: record.phase) ?? "Loading build summary...")
+        var text =
+            header
+            + (outputSummary?.text(now: clock, phase: record.phase, analyzer: displayedAnalysis)
+                ?? "Loading build summary...")
         if let error = record.error, !error.isEmpty { text += "\n\n[\(record.statusLabel)] \(error)" }
-        if !record.phase.active && record.resultBundlePath != nil {
+        if !record.phase.active && record.resultBundlePath != nil && record.operation != .analyze {
             text += "\n\n[Enter] Results, rerun failures, coverage"
         }
         if record.operation == .discoverTests && record.phase == .succeeded {
@@ -1156,7 +1198,7 @@ final class WorkspaceModel {
         let background =
             [
                 historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch, configurationsLoad,
+                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad,
             ].compactMap { $0 }
             + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }

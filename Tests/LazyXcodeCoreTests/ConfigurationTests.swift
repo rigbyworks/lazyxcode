@@ -30,7 +30,9 @@ private func writeConfigurations(_ names: [String], in bundle: URL) throws {
     ).write(to: bundle.appendingPathComponent("project.pbxproj"))
 }
 
-private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run: String, test: String) throws {
+private func writeScheme(
+    _ name: String, in bundle: URL, user: Bool = false, run: String, test: String, analyze: String = "Debug"
+) throws {
     let directory = bundle.appendingPathComponent(
         user ? "xcuserdata/\(NSUserName()).xcuserdatad/xcschemes" : "xcshareddata/xcschemes")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -40,6 +42,7 @@ private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run
        <BuildAction/>
        <TestAction buildConfiguration="\(test)"/>
        <LaunchAction buildConfiguration="\(run)"/>
+       <AnalyzeAction buildConfiguration="\(analyze)"/>
        <ArchiveAction buildConfiguration="Release"/>
     </Scheme>
     """.write(to: directory.appendingPathComponent(name + ".xcscheme"), atomically: true, encoding: .utf8)
@@ -82,10 +85,11 @@ private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run
     let client = XcodeClient(runner: ConfigurationRunner())
     let container = Container(kind: .workspace, name: "App.xcworkspace", path: workspace.path)
     let app = client.schemeConfigurations(container, scheme: "App")
-    #expect(app == SchemeConfigurations(run: "Debug", test: "Testing"))
+    #expect(app == SchemeConfigurations(run: "Debug", test: "Testing", analyze: "Debug"))
     #expect(app.configuration(for: .build) == "Debug")
     #expect(app.configuration(for: .run) == "Debug")
     #expect(app.configuration(for: .test) == "Testing")
+    #expect(app.configuration(for: .analyze) == "Debug")
     #expect(client.schemeConfigurations(container, scheme: "Mine").run == "Beta")
     // Xcode generates a scheme without a file, so its default isn't known.
     #expect(client.schemeConfigurations(container, scheme: "Generated") == SchemeConfigurations())
@@ -95,7 +99,7 @@ private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run
     let fixture = try TemporaryProject()
     defer { fixture.remove() }
     let bundle = URL(fileURLWithPath: fixture.container.path)
-    try writeScheme("App", in: bundle, run: "Debug", test: "Testing")
+    try writeScheme("App", in: bundle, run: "Debug", test: "Testing", analyze: "Testing")
     try writeConfigurations(["Debug", "Testing", "Release"], in: bundle)
     let runner = ConfigurationRunner()
     var preferences = Preferences()
@@ -113,8 +117,12 @@ private func writeScheme(_ name: String, in bundle: URL, user: Bool = false, run
     // Each action's own default, as xcodebuild picks without -configuration.
     #expect(try await plan(ActivityRequest(operation: .build)).configuration == "Debug")
     #expect(try await plan(ActivityRequest(operation: .test)).configuration == "Testing")
+    #expect(try await plan(ActivityRequest(operation: .analyze)).configuration == "Testing")
     preferences.configurations[fixture.container.path + "\0App"] = "Release"
     #expect(try await plan(ActivityRequest(operation: .test)).configuration == "Release")
+    // The saved choice is for builds, runs, and tests. Analyze keeps the scheme's, unless the flag asks.
+    #expect(try await plan(ActivityRequest(operation: .analyze)).configuration == "Testing")
+    #expect(try await plan(ActivityRequest(operation: .analyze, configuration: "Release")).configuration == "Release")
     // A flag is checked against the project, since xcodebuild quietly builds the default for an unknown name.
     #expect(try await plan(ActivityRequest(operation: .build, configuration: "testing")).configuration == "Testing")
     do {

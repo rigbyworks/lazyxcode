@@ -76,7 +76,7 @@ public final class BuildManager {
         if let reusing, operation == .run {
             record.product = reusing.app.product
             record.reuse = reusing.kind
-        } else if sanitizers != Sanitizers() {
+        } else if sanitizers != Sanitizers(), operation != .analyze {
             record.sanitizers = sanitizers
         }
         let log: ActivityLog
@@ -92,6 +92,9 @@ public final class BuildManager {
                 } else {
                     record.enumerationPath = directory.appendingPathComponent("tests.json").path
                 }
+            } else if operation == .analyze {
+                let directory = try store.resultDirectory(id: id)
+                record.resultBundlePath = directory.appendingPathComponent("Analysis.xcresult").path
             }
             log = try ActivityLog(url: store.logURL(id: id))
             owned.insert(id)
@@ -128,6 +131,10 @@ public final class BuildManager {
             if record.reuse == nil {
                 setPhase(
                     record.id, record.operation == .test || record.operation == .discoverTests ? .testing : .building)
+                if record.operation == .analyze {
+                    let derivedData = record.derivedDataKey
+                    await Task.detached { XcodeClient.removeAnalyzerResults(in: derivedData) }.value
+                }
                 try await client.build(record, log: log)
             }
             if record.operation == .run {
