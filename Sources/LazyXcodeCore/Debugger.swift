@@ -19,9 +19,18 @@ extension CommandRunner {
         let errorFile = directory.appendingPathComponent("error")
         var environment = Self.childEnvironment()
         environment["LAZYXCODE_LLDB_ERROR"] = errorFile.path
+        try Task.checkCancellation()
+        // Interrupted LLDB can leave its line editor's control keys disabled. Restore the cooked
+        // settings before SwiftTUI saves them again for the next handoff or exit.
+        var settings = termios()
+        let saved = tcgetattr(STDIN_FILENO, &settings) == 0
+        defer {
+            if saved { tcsetattr(STDIN_FILENO, TCSANOW, &settings) }
+        }
         let child = try Self.spawn(
             Self.debuggerCommand(pid: pid), name: "LLDB", environment: environment, terminal: true)
-        let status = await Self.wait(child)
+        let status = await Self.wait(child, terminateOnCancel: true)
+        try Task.checkCancellation()
         if let message = try? String(contentsOf: errorFile, encoding: .utf8) {
             throw AppError(message.trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -134,25 +143,25 @@ extension XcodeClient {
             }
         }
         do {
-            try Task.checkCancellation()
-            try await debugger(pid)
-        } catch {
+            do {
+                try Task.checkCancellation()
+                try await debugger(pid)
+            } catch {
+                recording.cancel()
+                await recording.value
+                // Don't strand a suspended launch if LLDB couldn't attach.
+                if Store.isRunning(pid, startedBy: launched) { kill(pid, SIGCONT) }
+                throw error
+            }
             recording.cancel()
             await recording.value
-            // Don't strand a suspended launch if LLDB couldn't attach.
-            if Store.isRunning(pid, startedBy: launched) { kill(pid, SIGCONT) }
-            throw error
-        }
-        recording.cancel()
-        await recording.value
-        do {
             while Store.isRunning(pid, startedBy: launched) {
                 try await Task.sleep(for: .milliseconds(200))
                 drain()
             }
         } catch is CancellationError {
-            if destination.isMac { throw MacAppLeftOpen() }
             if Store.isRunning(pid, startedBy: launched) {
+                if destination.isMac { throw MacAppLeftOpen() }
                 await Task { try? await terminate(product, on: destination) }.value
             }
             throw CancellationError()

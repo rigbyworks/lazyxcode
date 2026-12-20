@@ -312,36 +312,55 @@ extension CommandRunner {
 
     /// Waits for the process to exit without holding a thread, since a GUI editor such as `code -w` can stay open
     /// for hours. Returns its exit status, or 128 plus the signal that ended it.
-    static func wait(_ pid: pid_t) async -> Int32 {
+    static func wait(_ pid: pid_t, terminateOnCancel: Bool = false) async -> Int32 {
         final class Watch: @unchecked Sendable {
             // Touched only on `queue`.
+            var cancelled = false
             var source: (any DispatchSourceProcess)?
             var continuation: CheckedContinuation<Int32, Never>?
         }
         let queue = DispatchQueue(label: "lazyxcode.child-exit")
         let watch = Watch()
-        return await withCheckedContinuation { continuation in
-            queue.async {
-                watch.continuation = continuation
-                // Reaps the process once it has exited. The source covers an exit after this point, and the first
-                // call covers one before the source was watching.
-                func reap() {
-                    guard let continuation = watch.continuation else { return }
-                    var status: Int32 = 0
-                    var result = waitpid(pid, &status, WNOHANG)
-                    while result < 0 && errno == EINTR { result = waitpid(pid, &status, WNOHANG) }
-                    guard result != 0 else { return }
-                    watch.continuation = nil
-                    watch.source?.cancel()
-                    watch.source = nil
-                    let signal = status & 0x7F
-                    continuation.resume(returning: result < 0 ? -1 : signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
+        // LLDB shares our foreground group. Signal only the child, serialized with waitpid so a
+        // late cancellation cannot reach a reused PID.
+        @Sendable func terminate() {
+            guard watch.continuation != nil else { return }
+            kill(pid, SIGTERM)
+            queue.asyncAfter(deadline: .now() + 2) {
+                if watch.continuation != nil { kill(pid, SIGKILL) }
+            }
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    watch.continuation = continuation
+                    @Sendable func reap(_ options: Int32) {
+                        guard let continuation = watch.continuation else { return }
+                        var status: Int32 = 0
+                        var result = waitpid(pid, &status, options)
+                        while result < 0 && errno == EINTR { result = waitpid(pid, &status, options) }
+                        guard result != 0 else { return }
+                        watch.continuation = nil
+                        watch.source?.cancel()
+                        watch.source = nil
+                        let signal = status & 0x7F
+                        continuation.resume(
+                            returning: result < 0 ? -1 : signal == 0 ? (status >> 8) & 0xFF : 128 + signal)
+                    }
+                    let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+                    // Cover exits before registration, including cancellation before the wait started.
+                    source.setRegistrationHandler { reap(WNOHANG) }
+                    source.setEventHandler { reap(0) }
+                    watch.source = source
+                    source.activate()
+                    if watch.cancelled { terminate() }
                 }
-                let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
-                source.setEventHandler(handler: reap)
-                watch.source = source
-                source.activate()
-                reap()
+            }
+        } onCancel: {
+            guard terminateOnCancel else { return }
+            queue.async {
+                watch.cancelled = true
+                terminate()
             }
         }
     }

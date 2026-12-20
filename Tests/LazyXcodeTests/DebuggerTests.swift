@@ -144,6 +144,31 @@ private func runningApp(_ fixture: CommandFixture) async throws -> (URL, Process
     await model.shutdown()
 }
 
+@Test(.timeLimit(.minutes(2))) @MainActor func shutdownCancelsOpenDebuggerAndStopsSimulatorRun() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let (app, process) = try await runningApp(fixture)
+    defer { if process.isRunning { process.terminate() } }
+    let runner = DebugSimulator(fixture, app: app, pid: process.processIdentifier)
+    let sim = Destination(id: "SIM-1", name: "iPhone", platform: "iOS Simulator")
+    let model = try debuggerModel(fixture, destination: sim, runner: runner)
+    let (attached, signal) = AsyncStream<Bool>.makeStream()
+    defer { signal.finish() }
+    model.debuggerHandoff = TerminalHandoffAction { operation in
+        try await operation()
+        signal.yield(true)
+        try await Task.sleep(for: .seconds(60))
+    }
+    _ = debugMenu(model).handle(KeyPress(.return))
+    var handoffs = attached.makeAsyncIterator()
+    try #require(await handoffs.next() == true)
+    #expect(model.debugging)
+    await model.shutdown()
+    #expect(!model.debugging)
+    #expect(model.selectedRecord?.phase == .cancelled)
+    #expect(await fixture.xcode.calls.contains(["xcrun", "simctl", "terminate", "SIM-1", "com.example.app"]))
+}
+
 @Test @MainActor func debuggerCanAttachAfterStoppingMacConsoleRecording() async throws {
     let fixture = try CommandFixture()
     defer { fixture.remove() }

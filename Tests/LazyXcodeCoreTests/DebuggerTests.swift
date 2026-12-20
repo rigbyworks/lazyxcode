@@ -33,3 +33,16 @@ import Testing
     #expect(log.snapshot().text.contains("resumed"))
     await #expect(throws: AppError.self) { try await client.debugPID(product, on: mac) }
 }
+
+@Test func cancellingDebuggerWaitStopsAndReapsOnlyTheChild() async throws {
+    // Like LLDB, the stand-in shares the terminal's foreground process group.
+    let child = try CommandRunner.spawn(
+        ["/bin/sleep", "8"], name: "Debugger fixture", environment: CommandRunner.childEnvironment(), terminal: true)
+    let waiting = Task { await CommandRunner.wait(child, terminateOnCancel: true) }
+    waiting.cancel()
+    #expect(await waiting.value == 128 + SIGTERM)
+    var status: Int32 = 0
+    let result = waitpid(child, &status, WNOHANG)
+    let error = errno
+    #expect(result == -1 && error == ECHILD)
+}

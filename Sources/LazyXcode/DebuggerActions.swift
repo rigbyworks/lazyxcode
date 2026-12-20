@@ -27,6 +27,7 @@ extension WorkspaceModel {
     }
 
     func debug(_ run: BuildRecord) {
+        guard !isErasing(run.simulator) else { return }
         guard let product = run.product else {
             status = "No app for this run"
             return
@@ -56,6 +57,7 @@ extension WorkspaceModel {
             try await debuggerHandoff { try await self.client.runner.debug(pid: pid) }
             status = "LLDB exited"
         } catch {
+            try Task.checkCancellation()
             status = error.localizedDescription
             showDetail("LLDB\n\n" + status)
             throw error
