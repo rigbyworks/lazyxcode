@@ -52,6 +52,9 @@ extension WorkspaceModel {
                     self.testMenu(repetition: TestRepetition(repetition.mode, relaunch: !repetition.relaunch))
                 })
         }
+        items += sanitizerItems {
+            if selectionIsCurrent() { self.testMenu(repetition: repetition) }
+        }
         showMenu("Run tests", items)
     }
 

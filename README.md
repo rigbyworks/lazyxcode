@@ -70,6 +70,16 @@ The workspace has three panes: **Build** (scheme and destination), **Activity** 
 6. Press `a` to relaunch or reinstall the app without building it. See [Reset the app without rebuilding](#reset-the-app-without-rebuilding).
 7. Press `:` to search every available action.
 
+### Run with sanitizers
+
+Press `:` and type `sanitizer`, or press `t` to open the test picker. Press Enter to toggle **Address Sanitizer** (ASan), **Thread Sanitizer** (TSan), or **Undefined Behavior Sanitizer** (UBSan). ASan and TSan can't run together, so selecting one turns the other off. You can combine UBSan with either.
+
+Sanitizers require a separate build. The header shows which ones apply to your next build, run, or test. Choose **Pin sanitizers for session** to keep using them until you unpin them or quit. Activity keeps the labels for each build even after the toggles reset.
+
+Rerunning failed tests or an individual test from a result bundle uses the original run's sanitizer settings. Your current selection stays available for the next fresh run.
+
+Output highlights reports from the app console and tests and lists them under **Diagnostics**. When the report includes a source location, press `n` to highlight it and Enter to open it in your editor.
+
 ### Open diagnostics in your editor
 
 Every compiler diagnostic, test failure, and other `file:line` location in the Output pane can open in your editor. Press `n` or `N` to highlight the next or previous one, then Enter to open it. Esc clears the highlight.
