@@ -2,10 +2,13 @@ import Dispatch
 import Foundation
 import LazyXcodeCore
 
-/// `lazyxcode build | run | test`: the TUI's build, run, and test from a plain shell, for scripts and coding agents.
+/// `lazyxcode build | run | test | analyze`: the TUI's build, run, test, and analyze from a plain shell, for scripts
+/// and coding agents.
 /// The work happens in LazyXcodeCore's `ActivityResolver` and `ActivityRunner`, which the TUI shares.
 enum ActivityCommand {
-    static let operations: [String: LazyXcodeCore.Operation] = ["build": .build, "run": .run, "test": .test]
+    static let operations: [String: LazyXcodeCore.Operation] = [
+        "build": .build, "run": .run, "test": .test, "analyze": .analyze,
+    ]
 
     static func help(_ operation: LazyXcodeCore.Operation) -> String {
         let test = operation == .test
@@ -13,6 +16,9 @@ enum ActivityCommand {
             switch operation {
             case .run: "Build and run the app. App output streams until the app exits or you press Ctrl-C."
             case .test: "Build and run tests."
+            case .analyze:
+                "Run the scheme's analyze action. Lists the static analyzer's issues apart from compiler warnings,\n"
+                    + "each marked new, unchanged, or resolved since the scheme's previous analysis."
             default: "Build the scheme."
             }
         var lines = [
@@ -54,6 +60,13 @@ enum ActivityCommand {
             "Flags apply to this command only. They don't change the saved choices.",
             "Exit status: 0 success, 1 build, test, or run failure, 2 usage error, 130 interrupted or cancelled.",
         ]
+        if operation == .analyze {
+            lines += [
+                "An issue is unchanged when the previous analysis found the same message in the same file, even",
+                "on another line. JSON has the issues under analysis, with file, line, column, checker, message,",
+                "and change.",
+            ]
+        }
         if operation == .run {
             lines += [
                 "Stopping a running app with Ctrl-C or SIGTERM counts as success.",
@@ -181,7 +194,13 @@ enum ActivityCommand {
         func started(scheme: String, destination: Destination) {
             output.progress(.started(scheme: scheme, destination: destination))
             guard !json else { return }
-            let verb = operation == .test ? "Testing" : operation == .run ? "Running" : "Building"
+            let verb =
+                switch operation {
+                case .test: "Testing"
+                case .run: "Running"
+                case .analyze: "Analyzing"
+                default: "Building"
+                }
             output.standard("\(verb) \(scheme) on \(destination.label)...")
         }
         func console(_ data: Data) { output.console(data, json) }

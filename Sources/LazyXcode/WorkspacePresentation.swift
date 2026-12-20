@@ -84,7 +84,7 @@ extension WorkspaceModel {
         managers.values.contains(where: \.active) || manager?.active == true || !queuedRequests.isEmpty
     }
     func requestQuit() -> Bool {
-        guard hasActiveActivities || simulatorCreation != nil else {
+        guard hasActiveActivities || simulatorCreation != nil || captureTask != nil else {
             quitRequested = true
             return true
         }
@@ -129,13 +129,16 @@ extension WorkspaceModel {
         guard buildCache != nil, let total = cacheTotalBytes, total > cacheBytes else { return nil }
         return total - cacheBytes
     }
-    func warnLowSpace(_ free: Int64, then start: @escaping @MainActor () -> Void) {
+    func warnLowSpace(
+        _ free: Int64, onContinue: @escaping @MainActor () -> Void = {}, then start: @escaping @MainActor () -> Void
+    ) {
         var items: [MenuItem] = []
-        if let others = otherProjectsBytes {
+        if let others = otherProjectsBytes, cacheClearing == nil {
             items.append(
                 MenuItem("Clear other projects' DerivedData (\(Self.bytes(others))), then continue") {
                     self.lowSpaceAcknowledged = true
                     self.closeMenu()
+                    onContinue()
                     self.clearCache(.others, then: start)
                 })
         }
@@ -143,6 +146,7 @@ extension WorkspaceModel {
             MenuItem("Continue anyway") {
                 self.lowSpaceAcknowledged = true
                 self.closeMenu()
+                onContinue()
                 start()
             })
         items.append(MenuItem("Cancel") { self.closeMenu() })
@@ -211,6 +215,8 @@ extension WorkspaceModel {
             ]
         } else if showingDevices {
             hints = deviceShortcuts
+        } else if let recording, detailText == recording.message {
+            hints = recording.phase == .saving ? [] : ["[Esc] \(recording.action)"]
         } else if pane == 2 && highlightedLocation != nil {
             hints = ["[Enter] Open in editor", "[n/N] Next/previous", "[Esc] Clear"]
         } else if pane == 2 {
@@ -248,6 +254,7 @@ extension BuildRecord {
         if operation == .discoverTests && phase == .testing { return "LIST" }
         switch phase {
         case .queued: return "QUEUE"
+        case .resolving: return "PKGS"
         case .building: return "BUILD"
         case .testing: return "TEST"
         case .booting: return "BOOT"
@@ -261,10 +268,12 @@ extension BuildRecord {
         }
     }
     var operationLabel: String {
-        switch operation {
+        if let title = operation?.packageTitle { return title }
+        return switch operation {
         case .run: reuse == .relaunch ? "Relaunch" : reuse == .reinstall ? "Reinstall" : "Run"
         case .test: "Test"
         case .discoverTests: "Discover tests"
+        case .analyze: "Analyze"
         default: "Build"
         }
     }

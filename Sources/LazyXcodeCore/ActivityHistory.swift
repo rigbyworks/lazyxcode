@@ -10,9 +10,9 @@ public struct ActivityHistory: Sendable {
         self.client = client
     }
 
-    /// Builds, runs, and tests, newest first. The test discovery behind the TUI's test picker is left out.
+    /// Builds, runs, tests, and analyses, newest first. The test discovery behind the TUI's test picker is left out.
     public func activities() throws -> [BuildRecord] {
-        try store.records().filter { $0.operation != .discoverTests }
+        try store.records().filter { ($0.operation ?? .build).isBuildRequest }
     }
 
     /// The newest activity of `kind`, or the one whose ID is or starts with `id`.
@@ -57,15 +57,19 @@ public struct ActivityHistory: Sendable {
         // A later activity in the same DerivedData may have replaced the app since.
         if findProduct, record.operation ?? .build == .build, record.phase == .succeeded, record.product == nil,
             let records = try? store.records(),
-            !records.contains(where: { $0.derivedDataKey == record.derivedDataKey && $0.startedAt > record.startedAt }),
+            !records.contains(where: {
+                $0.operation?.packageTitle == nil && $0.derivedDataKey == record.derivedDataKey
+                    && $0.startedAt > record.startedAt
+            }),
             let product = try? await client.product(record),
             FileManager.default.fileExists(atPath: product.appPath)
         {
             record.product = product
         }
+        let analysis = await analysis(of: record, summary: summary)
         // A run whose lazyxcode process died didn't end because someone stopped the app.
         let stopped = summary.appStarted && record.error != ProjectStore.orphanedError
-        return ActivityReport(record: record, summary: summary, tests: tests, appLaunched: stopped)
+        return ActivityReport(record: record, summary: summary, tests: tests, analysis: analysis, appLaunched: stopped)
     }
 
     /// Replays the activity's log into the summary the TUI shows.

@@ -43,11 +43,15 @@ public struct XcodeClient: Sendable {
         }
     }
     public func schemes(_ container: Container) async throws -> [String] {
+        let lock = try container.lockPackages()
+        defer { try? lock?.close() }
         let data = try await metadata(container.arguments + ["-list", "-json"])
         let document = try JSONValue.decode(data)
         return document[container.kind.rawValue]["schemes"].array.map(\.string).sorted()
     }
     public func destinations(_ container: Container, scheme: String) async throws -> [Destination] {
+        let lock = try container.lockPackages()
+        defer { try? lock?.close() }
         let arguments = container.arguments + ["-scheme", scheme, "-showdestinations"]
         async let inventory = simulatorStates()
         var listing = try DestinationListing(String(decoding: await metadata(arguments), as: UTF8.self))
@@ -121,6 +125,8 @@ public struct XcodeClient: Sendable {
     /// Xcode ends its summary with SwiftPM's reason, such as "Couldn't check out revision '…':", but prints the git
     /// error that explains it earlier in the output.
     static func packageResolutionError(_ output: String) -> AppError {
+        if let auth = packageAuthenticationError(output) { return auth }
+        let output = redactPackageURLs(output)
         let lines = output.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
         var reasons: [String] = []
         if let start = lines.lastIndex(where: { $0.hasSuffix(packageResolutionFailure) }) {
@@ -130,7 +136,8 @@ public struct XcodeClient: Sendable {
         return AppError(
             """
             Xcode could not resolve this project's Swift packages, so it cannot list schemes or destinations. \
-            Open the project in Xcode and choose File > Packages > Reset Package Caches, then press R. If that fails, \
+            Press p, then Enter, choose Reset package cache, then press R. If that fails, try \
+            File > Packages > Reset Package Caches in Xcode. Also \
             check that this Mac can sign in to each package repository and that the pinned revisions still exist.
             """ + reasons.prefix(8).map { "\n" + $0 }.joined())
     }
@@ -199,6 +206,7 @@ public struct XcodeClient: Sendable {
                 "-scheme", record.scheme, "-destination", "id=\(record.simulator.id)",
                 "-derivedDataPath", record.derivedDataKey, "-showBuildTimingSummary",
             ]
+        arguments += record.sanitizers?.arguments ?? []
         if record.operation == .test || record.operation == .discoverTests {
             arguments += (record.testTargets ?? []).map { "-only-testing:\($0)" }
             if record.operation == .discoverTests, let path = record.enumerationPath {
@@ -212,19 +220,27 @@ public struct XcodeClient: Sendable {
                 arguments += ["-enableCodeCoverage", record.coverage == true ? "YES" : "NO"]
             }
             arguments += ["test"]
+        } else if record.operation == .analyze {
+            if let path = record.resultBundlePath { arguments += ["-resultBundlePath", path] }
+            arguments += ["analyze"]
         } else {
             arguments += ["build"]
         }
         return arguments
     }
     public func build(_ record: BuildRecord, log: ActivityLog) async throws {
+        let lock = try record.container.lockPackages()
+        defer { try? lock?.close() }
         try await runner.run("xcodebuild", arguments(for: record), output: { log.append($0) })
     }
     public func product(_ record: BuildRecord) async throws -> Product {
         let arguments = Self.buildSettingsArguments(
             record.container, scheme: record.scheme, destination: record.simulator.id,
             derivedData: record.derivedDataKey)
-        return try Self.runnableProduct(await runner.run("xcodebuild", arguments))
+        let lock = try record.container.lockPackages()
+        defer { try? lock?.close() }
+        let data = try await runner.run("xcodebuild", arguments + (record.sanitizers?.arguments ?? []))
+        return try Self.runnableProduct(data)
     }
     /// The one app product in `-showBuildSettings -json` output.
     static func runnableProduct(_ data: Data) throws -> Product {

@@ -66,15 +66,16 @@ public struct Destination: Codable, Hashable, Identifiable, Sendable {
 }
 
 public enum Phase: String, Codable, Sendable {
-    case queued, building, testing, booting, installing, launching, running, succeeded, cancelled
+    case resolving, queued, building, testing, booting, installing, launching, running, succeeded, cancelled
     /// A run whose app crashed: a crash report was found for it, or a signal stopped it.
     case crashed
+    case packageFailed = "package_failed"
     case buildFailed = "build_failed"
     case testFailed = "test_failed"
     case runFailed = "run_failed"
     public var active: Bool {
         switch self {
-        case .queued, .building, .testing, .booting, .installing, .launching, .running: true
+        case .resolving, .queued, .building, .testing, .booting, .installing, .launching, .running: true
         default: false
         }
     }
@@ -83,6 +84,51 @@ public enum Phase: String, Codable, Sendable {
 public enum Operation: String, Codable, Sendable {
     case build, run, test
     case discoverTests = "discover_tests"
+    /// Xcode's static analyzer, through the scheme's analyze action.
+    case analyze
+    case resolvePackages = "resolve_packages"
+    case resolveStrictly = "resolve_strictly"
+    case updatePackages = "update_packages"
+    case resetPackageCache = "reset_package_cache"
+
+    public var packageTitle: String? {
+        switch self {
+        case .resolvePackages: "Resolve packages"
+        case .resolveStrictly: "Resolve strictly"
+        case .updatePackages: "Update packages"
+        case .resetPackageCache: "Reset package cache"
+        default: nil
+        }
+    }
+
+    public var isBuildRequest: Bool { self == .build || self == .test || self == .run || self == .analyze }
+}
+
+public struct Sanitizers: Codable, Equatable, Sendable {
+    // Address and Thread require mutually exclusive runtimes.
+    public enum Mode: String, Codable, Sendable {
+        case address = "ASan"
+        case thread = "TSan"
+    }
+    public var mode: Mode?
+    public var undefinedBehavior: Bool
+
+    public init(mode: Mode? = nil, undefinedBehavior: Bool = false) {
+        self.mode = mode
+        self.undefinedBehavior = undefinedBehavior
+    }
+
+    public var label: String {
+        [mode?.rawValue, undefinedBehavior ? "UBSan" : nil].compactMap { $0 }.joined(separator: "+")
+    }
+
+    var arguments: [String] {
+        var flags: [String] = []
+        if mode == .address { flags += ["-enableAddressSanitizer", "YES"] }
+        if mode == .thread { flags += ["-enableThreadSanitizer", "YES"] }
+        if undefinedBehavior { flags += ["-enableUndefinedBehaviorSanitizer", "YES"] }
+        return flags
+    }
 }
 
 public struct BuildRecord: Codable, Identifiable, Sendable {
@@ -93,12 +139,14 @@ public struct BuildRecord: Codable, Identifiable, Sendable {
     public var simulator: Destination
     public var phase: Phase = .queued
     public var operation: Operation? = .build
+    public var packageSummary: String? = nil
     public var repetition: TestRepetition?
     public var testIterations: Int?
     public var testScope: String? = nil
     public var resultBundlePath: String? = nil
     public var enumerationPath: String? = nil
     public var coverage: Bool? = nil
+    public var sanitizers: Sanitizers?
     public var testTargets: [String]? = nil
     public var startedAt: Date = Date()
     public var finishedAt: Date? = nil

@@ -33,12 +33,22 @@ public struct BuildOutput: Sendable {
         ("Package", ["CopySwiftLibs", "ExtractAppIntentsMetadata", "GenerateDSYMFile", "Touch "]),
         ("Sign", ["CodeSign "]),
         ("Validate", ["Validate ", "RegisterExecutionPolicyException", "RegisterWithLaunchServices"]),
+        // Last, since saved logs name steps by their index.
+        ("Analyze", ["Analyze ", "AnalyzeShallow "]),
     ]
     private var pending: [UInt8] = []
     private var longLine = false
     /// Deduplicated compiler, linker, and test diagnostics in the order they first appeared.
     public private(set) var diagnostics: [Diagnostic] = []
+    /// The static analyzer's warnings, which clang prints with the checker that found them. `diagnostics` has them too.
+    /// Unlike `diagnostics`, every one up to `analyzerIssueLimit`, so an analysis can be compared with another.
+    public private(set) var analyzerIssues: [AnalyzerIssue] = []
+    /// Whether the log had more analyzer issues than `analyzerIssues` keeps.
+    public private(set) var analyzerIssuesLimited = false
+    static let analyzerIssueLimit = 10_000
+    private var analyzerWarnings = Set<String>()
     private var seenDiagnostics = Set<String>()
+    private var sanitizerReport: Diagnostic?
     private var locatedMessages = Set<String>()
     private var steps: [Int: Step] = [:]
     private var currentStep: Int?
@@ -185,6 +195,7 @@ public struct BuildOutput: Sendable {
             recordCrash(String(kept))
             return ""
         }
+        let sanitizer = observeSanitizer(line)
         if running {
             console.append(raw)
             consoleBytes += raw.utf8.count + 1
@@ -195,6 +206,7 @@ public struct BuildOutput: Sendable {
             }
             return ""
         }
+        if sanitizer { return "" }
         // Xcode lists the failed build commands after the outcome. Their names would restart build phases that
         // have finished, so they are kept apart from the build output.
         if failedCommands != nil {
@@ -319,7 +331,7 @@ public struct BuildOutput: Sendable {
         let message = diagnostic.severity + "\0" + diagnostic.message
         if diagnostic.file == nil {
             guard !locatedMessages.contains(message) else { return }
-        } else if locatedMessages.insert(message).inserted,
+        } else if !locatedMessages.contains(message),
             let index = diagnostics.firstIndex(where: {
                 $0.file == nil && $0.severity == diagnostic.severity
                     && $0.message == diagnostic.message
@@ -328,7 +340,22 @@ public struct BuildOutput: Sendable {
             seenDiagnostics.remove(diagnostics.remove(at: index).compilerStyle)
         }
         guard seenDiagnostics.insert(diagnostic.compilerStyle).inserted else { return }
+        // An analysis is compared with the issues it lists, so they aren't held to the shown diagnostics' limit.
+        if diagnostic.severity == "warning", let (message, checker) = AnalyzerIssue.checker(in: diagnostic.message),
+            !analyzerWarnings.contains(diagnostic.compilerStyle)
+        {
+            if analyzerIssues.count < Self.analyzerIssueLimit {
+                analyzerWarnings.insert(diagnostic.compilerStyle)
+                analyzerIssues.append(
+                    AnalyzerIssue(
+                        file: diagnostic.file, line: diagnostic.line, column: diagnostic.column, checker: checker,
+                        message: message))
+            } else {
+                analyzerIssuesLimited = true
+            }
+        }
         if diagnostics.count < 256 {
+            if diagnostic.file != nil { locatedMessages.insert(message) }
             diagnostics.append(diagnostic)
         } else {
             seenDiagnostics.remove(diagnostic.compilerStyle)
@@ -344,6 +371,60 @@ public struct BuildOutput: Sendable {
             Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
         }
     }
+    /// Sanitizers print a header, stack frames and a SUMMARY, sometimes in separate reads.
+    /// Show the header immediately, then upgrade it in place of the unlocated diagnostic.
+    private mutating func observeSanitizer(_ line: String) -> Bool {
+        guard sanitizerReport != nil || line.utf8.contains(UInt8(ascii: ":")) else { return false }
+        if let range = line.range(of: "runtime error:", options: .literal),
+            let location = Self.sanitizerLocation(String(line[..<range.lowerBound]))
+        {
+            let detail = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            let diagnostic = Diagnostic(
+                file: location.file, line: location.line, column: location.column, severity: "error",
+                message: "UndefinedBehaviorSanitizer: " + detail)
+            record(diagnostic)
+            sanitizerReport = diagnostic
+            return true
+        }
+        var summary = false
+        if line.contains("Sanitizer:"),
+            let header = Self.matches(
+                #"(?:^|\b(ERROR|WARNING|SUMMARY):\s+)((Address|Thread|UndefinedBehavior)Sanitizer:.+)"#, line)
+        {
+            summary = header[0] == "SUMMARY"
+            if !summary || sanitizerReport?.message.hasPrefix(header[2] + "Sanitizer:") != true {
+                sanitizerReport = Diagnostic(
+                    severity: header[2] == "Thread" ? "warning" : "error", message: header[1], source: "Runtime")
+            }
+        } else {
+            guard sanitizerReport != nil else { return false }
+            if line.hasPrefix("Test Case ") || line.hasPrefix("Test Suite ") || line.hasPrefix("** ") {
+                sanitizerReport = nil
+            }
+            guard line.hasPrefix("#"), sanitizerReport?.file == nil else { return false }
+        }
+        guard var report = sanitizerReport else { return false }
+        if report.file == nil, let location = Self.sanitizerLocation(line) {
+            report.file = location.file
+            report.line = location.line
+            report.column = location.column
+        }
+        record(report)
+        sanitizerReport = summary ? nil : report
+        return true
+    }
+
+    private static func sanitizerLocation(_ line: String) -> CodeLocation? {
+        // Preserve paths from old logs even if the checkout is no longer present.
+        if let location = CodeLocation.find(in: line, fileExists: { _ in true }) {
+            return location.file.contains("/compiler-rt/") ? nil : location
+        }
+        guard let match = matches(#"(?:^|\s)([^\s:]+\.\w+):(\d+)(?::(\d+))?"#, line),
+            let number = Int(match[1])
+        else { return nil }
+        return CodeLocation(file: match[0], line: number, column: Int(match[2]))
+    }
+
     private static func diagnostic(_ line: String) -> Diagnostic? {
         // The diagnostic keywords are ASCII. Skip Unicode substring searches and regex work
         // for ordinary build lines, including compiler flags such as -warnings-as-errors.
@@ -392,6 +473,11 @@ public struct BuildOutput: Sendable {
         return nil
     }
 
+    /// The diagnostics that aren't the static analyzer's, which an analysis lists apart.
+    public var compilerDiagnostics: [Diagnostic] {
+        analyzerWarnings.isEmpty ? diagnostics : diagnostics.filter { !analyzerWarnings.contains($0.compilerStyle) }
+    }
+
     /// One entry per build phase, in build order, including time spent so far in an unfinished phase.
     public func stepTimings(now: Date = Date()) -> [StepTiming] {
         steps.keys.sorted().map { index in
@@ -407,7 +493,10 @@ public struct BuildOutput: Sendable {
         if value < 60 { return String(format: "%.1fs", value) }
         return String(format: "%dm%02ds", Int(value) / 60, Int(value) % 60)
     }
-    public func text(now: Date = Date(), phase: Phase? = nil) -> String {
+    /// The concise summary.
+    ///
+    /// - Parameter analyzer: For an analysis, its issues, which are listed apart from the compiler's diagnostics.
+    public func text(now: Date = Date(), phase: Phase? = nil, analyzer: AnalyzerResults? = nil) -> String {
         var lines: [String] = []
         if !steps.isEmpty {
             lines.append(testing && !buildFailedBeforeTests ? "BUILD PREPARATION" : "BUILD STEPS")
@@ -445,9 +534,11 @@ public struct BuildOutput: Sendable {
                 if !suite.current.isEmpty && !complete { lines.append("      ↳ \(suite.current)") }
             }
         }
+        let diagnostics = analyzer == nil ? diagnostics : compilerDiagnostics
         if !diagnostics.isEmpty {
             lines += ["", "DIAGNOSTICS (\(diagnostics.count))"] + diagnostics.map { "  " + $0.summary }
         }
+        if let analyzer { lines += [""] + analyzer.lines(active: phase?.active == true) }
         if !deployment.isEmpty { lines += ["", "DEPLOYMENT"] + deployment.map { "  " + $0 } }
         if !outcome.isEmpty { lines += ["", outcome] }
         if summaryLimited { lines.append("[Summary limit reached; see the complete log for remaining details.]") }

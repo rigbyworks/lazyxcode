@@ -93,6 +93,7 @@ private let mac = Destination(id: "MAC", name: "My Mac", platform: "macOS")
         runner = AppActionsRunner(appPath: appPath, shutDown: shutDown)
         let client = XcodeClient(runner: runner)
         model = WorkspaceModel(containers: [container], client: client)
+        model.preferencesRoot = root.appendingPathComponent("state")
         model.manager = try BuildManager(store: store, client: client)
         model.scheme = "App"
         model.destinations = [destination]

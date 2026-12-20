@@ -52,6 +52,9 @@ extension WorkspaceModel {
                     self.testMenu(repetition: TestRepetition(repetition.mode, relaunch: !repetition.relaunch))
                 })
         }
+        items += sanitizerItems {
+            if selectionIsCurrent() { self.testMenu(repetition: repetition) }
+        }
         showMenu("Run tests", items)
     }
 
@@ -132,6 +135,17 @@ extension WorkspaceModel {
         }
         guard let path = record.resultBundlePath, FileManager.default.fileExists(atPath: path) else {
             status = "This activity has no retained result bundle"
+            return
+        }
+        guard record.operation != .analyze else {
+            showMenu(
+                "Analysis",
+                [
+                    MenuItem("Open result bundle in Xcode") {
+                        self.closeMenu()
+                        self.load("Opening result bundle...") { try await self.client.runner.run("open", [path]) }
+                    }
+                ])
             return
         }
         resultMenu(path: path, record: record)
