@@ -7,26 +7,37 @@ import Testing
 
 @testable import LazyXcode
 
-/// Builds that run until cancelled. While stops are held, a cancelled build keeps going until the test releases it,
-/// like xcodebuild cleaning up after SIGTERM. Ignores nothing for `git check-ignore`.
+/// Builds and apps that run until cancelled. While stops are held, a cancelled build or app keeps going until the test
+/// releases it, like xcodebuild cleaning up after SIGTERM. Ignores nothing for `git check-ignore`.
 private actor SlowXcode: CommandRunning {
     var builds: [[String]] = []
+    /// Builds finish at once instead, so a run reaches its app.
+    var quickBuilds = false
     var holdStops = false
     var gates: [CheckedContinuation<Void, Never>] = []
     var stopping: Int { gates.count }
     func holdStopping() { holdStops = true }
+    func finishBuildsAtOnce() { quickBuilds = true }
     func releaseStops() {
         holdStops = false
         for gate in gates { gate.resume() }
         gates = []
     }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
-        guard executable == "xcodebuild", arguments.last == "build" || arguments.last == "test" else {
-            if executable == "/bin/sh" { throw AppError("git exited 1") }
-            return Data()
+        switch executable {
+        case "/bin/sh": throw AppError("git exited 1")
+        case "xcode-select": return Data("/nonexistent/Xcode.app/Contents/Developer\n".utf8)
+        case "xcodebuild" where arguments.contains("-showBuildSettings"):
+            return Data(
+                #"[{"buildSettings":{"WRAPPER_EXTENSION":"app","PRODUCT_BUNDLE_IDENTIFIER":"com.example.app","FULL_PRODUCT_NAME":"App.app","TARGET_BUILD_DIR":"/build"}}]"#
+                    .utf8)
+        case "xcodebuild" where arguments.last == "build" || arguments.last == "test":
+            builds.append(arguments)
+            output?(Data("SwiftCompile normal arm64 /src/App.swift\n".utf8))
+            if quickBuilds { return Data() }
+        case "xcrun" where arguments.starts(with: ["simctl", "launch"]): break
+        default: return Data()
         }
-        builds.append(arguments)
-        output?(Data("SwiftCompile normal arm64 /src/App.swift\n".utf8))
         do { try await Task.sleep(for: .seconds(60)) } catch {
             if holdStops { await withCheckedContinuation { gates.append($0) } }
             throw CancellationError()
@@ -192,6 +203,43 @@ private actor SlowXcode: CommandRunning {
     try await Task.sleep(for: .milliseconds(100))
     #expect(model.records.count == 1)
     #expect(model.records.first?.phase == .cancelled)
+    await model.shutdown()
+}
+
+/// Starting a watched build cancels a run of the same scheme and destination and waits for its app to stop. Turning
+/// watch mode off meanwhile must keep the build from starting.
+@Test(arguments: [false, true]) @MainActor
+func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async throws {
+    let fixture = try WatchFixture()
+    defer { fixture.remove() }
+    let model = fixture.model
+    let xcode = fixture.xcode
+    await xcode.finishBuildsAtOnce()
+    model.queue(.run)
+    try await waitUntil { model.records.first?.phase == .running }
+    let run = try #require(model.records.first?.id)
+    model.setWatchMode(.build)
+    await xcode.holdStopping()
+    fixture.save("Sources/App.swift")
+    var stopping = 0
+    while stopping == 0 {
+        try await Task.sleep(for: .milliseconds(10))
+        stopping = await xcode.stopping
+    }
+    #expect(model.queuedRequests.count == 1)
+    if turnOff { model.setWatchMode(.off) }
+    await xcode.releaseStops()
+    try await waitUntil { model.queuedRequests.isEmpty && model.records.first { $0.id == run }?.phase.active == false }
+    if turnOff {
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.records.map(\.id) == [run])
+        #expect(model.status == "Watch off")
+    } else {
+        try await waitUntil { model.records.count == 2 }
+        #expect(model.records.first?.operation == .build)
+        #expect(model.status == "Sources/App.swift changed · started build")
+    }
+    #expect(model.records.first { $0.id == run }?.phase == .cancelled)
     await model.shutdown()
 }
 

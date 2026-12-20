@@ -117,7 +117,13 @@ extension WorkspaceModel {
                     self.status = "\(what) changed · started \(operation.rawValue)"
                 }
                 // Until the activity has started, a change couldn't cancel it, so changes wait for the next pass.
-                await request?.value
+                // Starting can wait for another activity on the same scheme and destination to stop, such as a run's
+                // app. Stopping watch mode meanwhile cancels the request, so nothing starts after all.
+                await withTaskCancellationHandler {
+                    await request?.value
+                } onCancel: {
+                    request?.cancel()
+                }
             }
         }
     }
