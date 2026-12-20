@@ -50,24 +50,25 @@ extension WorkspaceModel {
     private func startCapture(_ device: Destination?, video: Bool) {
         closeMenu()
         guard !shuttingDown, captureTask == nil else { return }
-        showingDevices = false
         guard let device else {
             status = "Choose a simulator or device first"
             return
         }
+        guard !isErasing(device) else { return }
+        showingDevices = false
         recording = video ? Recording(device: device.name) : nil
         let stop = recording?.stop.stream
         status = recording?.message ?? "Taking screenshot of \(device.name)..."
         showDetail(status)
-        captureTask = Task { [cleanStatusBar] in
+        let task = Task { [cleanStatusBar] in
             defer {
                 recording = nil
-                captureTask = nil
+                capturing = nil
             }
             let text: String
             do {
                 let capture = try await client.capture(
-                    device, clean: cleanStatusBar, directory: captureDirectory, stateRoot: captureStateRoot, until: stop
+                    device, clean: cleanStatusBar, directory: captureDirectory, stateRoot: preferencesRoot, until: stop
                 ) { @MainActor in
                     guard !Task.isCancelled, self.captureTask?.isCancelled == false,
                         let current = self.recording, current.phase == .preparing
@@ -95,6 +96,7 @@ extension WorkspaceModel {
                 showDetail(text)
             }
         }
+        capturing = (device, task)
     }
 
     func stopRecording() {

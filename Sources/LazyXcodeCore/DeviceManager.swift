@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct SimulatorDeviceType: Identifiable, Sendable, Equatable {
@@ -124,5 +125,37 @@ extension XcodeClient {
             throw AppError("Xcode did not return a simulator identifier. Refresh Devices before trying again.")
         }
         return id
+    }
+
+    /// A CLI screenshot and an erase can run in different processes. Captures can share
+    /// a simulator, but erasing needs exclusive access from before shutdown through erase.
+    func simulatorLock(_ id: String, erasing: Bool, stateRoot: URL) throws -> FileHandle {
+        let directory = stateRoot.appendingPathComponent("simulator-locks")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent(Store.shortHash(id.lowercased())).path
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw AppError("Could not open simulator lock: \(String(cString: strerror(errno)))") }
+        let lock = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, (erasing ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
+            let error = errno
+            guard error == EWOULDBLOCK else {
+                throw AppError("Could not lock the simulator: \(String(cString: strerror(error)))")
+            }
+            throw AppError(
+                erasing
+                    ? "A screen capture or erase is in progress on this simulator"
+                    : "Wait for the simulator to finish erasing")
+        }
+        return lock
+    }
+
+    /// Shuts the simulator down if it is running, then erases all its content and settings.
+    public func eraseSimulator(_ id: String, stateRoot: URL = Store.stateRoot) async throws {
+        let lock = try simulatorLock(id, erasing: true, stateRoot: stateRoot)
+        defer { try? lock.close() }
+        do { try await runner.run("xcrun", ["simctl", "shutdown", id]) } catch {
+            if !error.localizedDescription.contains("current state: Shutdown") { throw error }
+        }
+        try await runner.run("xcrun", ["simctl", "erase", id])
     }
 }

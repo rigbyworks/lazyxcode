@@ -19,6 +19,7 @@ private struct OpenWindow {
         let container = try fixture.container
         model = WorkspaceModel(
             containers: [container], preferences: try Preferences.load(root: fixture.state), client: client)
+        model.preferencesRoot = fixture.state
         let manager = try BuildManager(
             store: ProjectStore(container: container, stateRoot: fixture.state, cacheRoot: fixture.cache),
             client: client)
@@ -268,6 +269,31 @@ private func report(_ output: String) throws -> JSONValue { try JSONValue.decode
     #expect(progress.all.contains("Building App on iPhone 16 (18.4)"))
     let record = try #require(window.manager.records.first { $0.id == report["id"].string })
     #expect(record.requester == "mcp")
+    await window.close()
+}
+
+@Test @MainActor func commandLineActivitiesWaitForTheirSimulatorToFinishErasing() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM-1")
+    await fixture.xcode.holdErase(true)
+    let window = try await OpenWindow(fixture)
+    window.model.requestErase(
+        Destination(id: "SIM-1", name: "iPhone 16", os: "18.4", platform: "iOS Simulator", state: "Shutdown"))
+    window.model.menu?.index = 1
+    window.model.activateMenu()
+    #expect(window.model.erasing != nil)
+
+    let refused = await fixture.run(.build)
+    #expect(refused.status != 0)
+    #expect(refused.errors.contains("Wait for iPhone 16 to finish erasing"))
+    #expect(window.manager.records.isEmpty)
+
+    await fixture.xcode.holdErase(false)
+    await window.model.erasing?.task.value
+    let build = await fixture.run(.build)
+    #expect(build.status == 0)
+    #expect(window.manager.records.count == 1)
     await window.close()
 }
 

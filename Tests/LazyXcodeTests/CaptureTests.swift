@@ -10,11 +10,17 @@ private actor CaptureRunner: CommandRunning {
     var calls: [[String]] = []
     let fail: String?
 
-    init(fail: String? = nil) { self.fail = fail }
+    let duringShutdown: (@Sendable () async throws -> Void)?
+
+    init(fail: String? = nil, duringShutdown: (@Sendable () async throws -> Void)? = nil) {
+        self.fail = fail
+        self.duringShutdown = duringShutdown
+    }
 
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         calls.append([executable] + arguments)
         if let fail, arguments.contains(fail) { throw AppError("Unsupported \(fail)") }
+        if arguments.starts(with: ["simctl", "shutdown"]) { try await duringShutdown?() }
         if executable == "xcodebuild" {
             return Data(
                 """
@@ -70,7 +76,7 @@ private actor CaptureRunner: CommandRunning {
     #expect(model.pane == 2)
     #expect(model.destinationID == "SIM")
     var copied = ""
-    model.copyText = {
+    model.copyToClipboard = {
         copied = $0
         return true
     }
@@ -92,7 +98,7 @@ func captureRecordingSavesAndRestoresTheStatusBar(stop: String) async throws {
     let runner = CaptureRunner()
     let model = WorkspaceModel(containers: [try fixture.container], client: XcodeClient(runner: runner))
     model.captureDirectory = fixture.root
-    model.captureStateRoot = fixture.state
+    model.preferencesRoot = fixture.state
     model.scheme = "App"
     model.destinations = [Destination(id: "SIM", name: "iPhone", state: "Shutdown")]
     model.destinationID = "SIM"
@@ -115,6 +121,12 @@ func captureRecordingSavesAndRestoresTheStatusBar(stop: String) async throws {
         try output.write(to: directory.appendingPathComponent("recording.txt"), atomically: true, encoding: .utf8)
     }
     if stop == "record" {
+        // Even another process cannot shut down the simulator while the recording is active.
+        let other = CaptureRunner()
+        await #expect(throws: AppError.self) {
+            try await XcodeClient(runner: other).eraseSimulator("SIM", stateRoot: fixture.state)
+        }
+        #expect(await other.calls.isEmpty)
         // A concurrent clean screenshot must not clear the recording's overrides.
         await #expect(throws: AppError.self) {
             try await model.client.capture(
@@ -188,6 +200,7 @@ func captureRecordingSavesAndRestoresTheStatusBar(stop: String) async throws {
     let runner = CaptureRunner()
     let model = WorkspaceModel(containers: [try fixture.container], client: XcodeClient(runner: runner))
     model.captureDirectory = fixture.root
+    model.preferencesRoot = fixture.state
     let view = WorkspaceView(model: model, live: false)
     _ = view.handle(KeyPress(.character(":")))
     model.destinations = [Destination(id: "SIM", name: "iPhone")]
@@ -235,6 +248,12 @@ func captureRecordingSavesAndRestoresTheStatusBar(stop: String) async throws {
         model.showingDevices = devices
         _ = view.handle(KeyPress(devices ? .return : .character(":")))
         let items = try #require(model.menu?.items.map(\.title))
+        if devices {
+            #expect(items.contains("Erase content and settings..."))
+        } else {
+            #expect(items.contains("Search and compare build settings"))
+            #expect(items.contains("Relaunch, reinstall, or uninstall the app without building"))
+        }
         let prefix = devices ? "" : "Simulator: "
         for action in ["Open URL", "Send push", "Permissions", "Location", "Appearance"] {
             #expect(items.contains(prefix + action + "..."))
@@ -263,4 +282,77 @@ func captureRecordingSavesAndRestoresTheStatusBar(stop: String) async throws {
         environment: ["NO_COLOR": "1", "LANG": "en_US.UTF-8"], isStdoutTTY: false)
     #expect(output.contains("Unsupported appearance"))
     #expect(output.contains("REC  [i]"))
+}
+
+@Test(arguments: ["screenshot", "record"]) @MainActor
+func captureAndEraseExcludeEachOtherOnlyOnTheSameSimulator(action: String) async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    let runner = CaptureRunner()
+    let model = WorkspaceModel(containers: [try fixture.container], client: XcodeClient(runner: runner))
+    model.preferencesRoot = fixture.state
+    model.captureDirectory = fixture.root
+    let phone = Destination(id: "SIM", name: "Phone", state: "Booted")
+    let other = Destination(id: "OTHER", name: "Tablet", state: "Booted")
+    model.destinations = [phone, other]
+    model.destinationID = phone.id
+    let view = WorkspaceView(model: model, live: false)
+    choose(":" + action, in: view)
+    let capture = try #require(model.captureTask)
+    // Before even the first await, switching targets must not move the erase guard.
+    model.destinationID = other.id
+    model.requestErase(phone)
+    #expect(model.menu == nil)
+    #expect(model.status.contains("capture"))
+    #expect(model.eraseBlocker(other) == nil)
+    if action == "record" { model.stopRecording() }
+    await capture.value
+    #expect(model.eraseBlocker(phone) == nil)
+
+    model.requestErase(phone)
+    model.menu?.index = 1
+    model.activateMenu()
+    let erase = try #require(model.erasing?.task)
+    model.destinationID = phone.id
+    choose(":" + action, in: view)
+    #expect(model.captureTask == nil)
+    #expect(model.status == "Wait for Phone to finish erasing")
+    model.physicalDevices = [phone]
+    model.showingDevices = true
+    _ = view.handle(KeyPress(.return))
+    choose(action, in: view)
+    #expect(model.captureTask == nil)
+    #expect(model.showingDevices)
+    #expect(model.deviceStatus == "Wait for Phone to finish erasing")
+    model.showingDevices = false
+    await erase.value
+    await model.shutdown()
+    let calls = await runner.calls
+    #expect(calls.filter { $0.contains("erase") }.count == 1)
+    #expect(calls.filter { $0.contains("screenshot") }.count == (action == "screenshot" ? 1 : 0))
+}
+
+@Test func screenshotCLICannotCaptureWhileAnotherClientErases() async throws {
+    let fixture = try CommandFixture()
+    defer { fixture.remove() }
+    try fixture.savePreferences(destination: "SIM")
+    let screenshot = CaptureRunner()
+    let captured = Captured()
+    let eraser = CaptureRunner {
+        let result = await ScreenshotCommand.run(
+            [], directory: fixture.project, client: XcodeClient(runner: screenshot), stateRoot: fixture.state,
+            captureDirectory: fixture.root,
+            output: ActivityCommand.Output(
+                standard: { line in captured.standard.withLock { $0 += line } },
+                error: { line in captured.errors.withLock { $0 += line } }))
+        #expect(result == 1)
+        #expect(captured.standard.withLock { $0.isEmpty })
+        #expect(captured.errors.withLock { $0.contains("finish erasing") })
+    }
+    try await XcodeClient(runner: eraser).eraseSimulator("SIM", stateRoot: fixture.state)
+    #expect(await !screenshot.calls.contains { $0.contains("screenshot") })
+    let phone = Destination(id: "SIM", name: "Phone")
+    let result = try await XcodeClient(runner: screenshot).capture(
+        phone, clean: false, directory: fixture.root, stateRoot: fixture.state)
+    #expect(result.file.pathExtension == "png")
 }

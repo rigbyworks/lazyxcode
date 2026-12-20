@@ -21,6 +21,8 @@ extension XcodeClient {
         started: @escaping @Sendable () async -> Void = {}
     ) async throws -> ScreenCapture {
         guard !device.isMac else { throw AppError("Choose a booted simulator or connected device to capture.") }
+        let simulator = device.isSimulator ? try simulatorLock(device.id, erasing: false, stateRoot: stateRoot) : nil
+        defer { try? simulator?.close() }
         // The target picker can predate a run that booted this simulator.
         if device.isSimulator { try await requireBooted(device) }
         let video = stop != nil
