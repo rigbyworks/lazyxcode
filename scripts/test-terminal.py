@@ -310,8 +310,10 @@ with tempfile.TemporaryDirectory(prefix="lazyxcode-terminal-") as directory:
         output, errors = finish(standalone, "lazyxcode build --standalone")
         assert standalone.returncode == 2 and b"no scheme named" in errors, errors
         send(b"m", b"Cloud")
-        # Let the missing-credentials message render before quitting.
-        wait_for(b"LAZYXCODE_ASC_")
+        # Without a key, Cloud mode opens the setup form. Close it, since it would take the "q" that quits as text.
+        wait_for(b"Set up Xcode Cloud \xc2\xb7 1 of 3")
+        os.write(master, b"\x1b")
+        wait_until(lambda: "1 of 3" not in screen.text(), "the setup form to close")
         # SIGCONT must re-report OSC 7577 and force the current OSC 7501 status out again. Let the status settle
         # first, so a report after the signal can only come from the forced re-report.
         osc7501_pattern = re.compile(rb"\x1b\]7501;([^\x07\x1b]+)\x1b\\")
