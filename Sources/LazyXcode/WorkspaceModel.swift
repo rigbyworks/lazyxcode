@@ -216,6 +216,12 @@ final class WorkspaceModel {
     @ObservationIgnored var pending: Task<Void, Never>?
     @ObservationIgnored var cloudRefresh: Task<Void, Never>?
     @ObservationIgnored var cloudClient: CloudClient?
+    /// Where the setup form saves the App Store Connect key. Tests use one in memory.
+    @ObservationIgnored var cloudKeys: any CloudKeyStore = KeychainKeyStore()
+    /// Builds the client for a key. Tests point it at a stub session.
+    @ObservationIgnored var makeCloudClient: (CloudCredentials) -> CloudClient = { CloudClient(credentials: $0) }
+    /// Read for the `LAZYXCODE_ASC_*` variables, which override the saved key.
+    @ObservationIgnored var environment = ProcessInfo.processInfo.environment
     @ObservationIgnored var generation = UUID()
     @ObservationIgnored var cloudGeneration = UUID()
     @ObservationIgnored var historyLoad: Task<Void, Never>?

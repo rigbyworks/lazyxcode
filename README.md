@@ -394,7 +394,15 @@ From the project directory, `lazyxcode screenshot` or `lazyxcode screenshot --cl
 
 ### Xcode Cloud
 
-Cloud mode needs an App Store Connect team API key. Set these before launching:
+Cloud mode needs an App Store Connect team API key. Create one in App Store Connect under **Users and Access › Integrations › App Store Connect API**, and download its `AuthKey_<key id>.p8` file. A key with the Developer role can read Xcode Cloud builds.
+
+Press `m` to switch to Cloud. The first time, lazyxcode asks for the key file, the key ID, and the issuer ID. You can drag the file into the terminal. lazyxcode checks the key with App Store Connect, then saves the private key in your login keychain and the two IDs in `~/.local/state/lazyxcode/cloud-account.json`. After that it no longer reads the `.p8` file and offers to move it to the Trash. App Store Connect lets you download a key only once, so keep a copy in a password manager if you need it elsewhere.
+
+To use another key or remove the saved one, press `:` in Cloud mode and choose **Change App Store Connect key** or **Remove App Store Connect key**. Removing the key doesn't revoke it in App Store Connect. When you install a new lazyxcode build, macOS may ask once whether lazyxcode can use the keychain item.
+
+Then choose a product and workflow. Cloud mode only reads data. It can't start, cancel, or rerun builds. lazyxcode never writes the key or its tokens to a file.
+
+For CI or scripts, set the key with environment variables instead. When any of these is set, lazyxcode uses them and ignores the saved key:
 
 ```sh
 export LAZYXCODE_ASC_ISSUER_ID="<issuer id>"
@@ -402,7 +410,7 @@ export LAZYXCODE_ASC_KEY_ID="<key id>"
 export LAZYXCODE_ASC_PRIVATE_KEY_PATH="$HOME/.private_keys/AuthKey_<key id>.p8"
 ```
 
-Press `m` to switch to Cloud, then choose a product and workflow. Cloud mode only reads data. It can't start, cancel, or rerun builds. lazyxcode never writes the key or its tokens to disk, and warns if other users can read the key file.
+lazyxcode warns if other users can read that key file.
 
 ### Choosing an Xcode
 

@@ -17,9 +17,11 @@ extension WorkspaceModel {
         outputOffset = restored.offset
         follow = restored.follow
         buildRow = 0
-        if cloudMode { refreshCloud() }
+        if cloudMode { refreshCloud(offerSetup: true) }
     }
-    func refreshCloud(older: Bool = false) {
+    /// Loads the selected product's runs. With `offerSetup`, as when the person switches to Cloud or presses r, an
+    /// account that isn't set up opens the setup form; timed refreshes only report it.
+    func refreshCloud(older: Bool = false, offerSetup: Bool = false) {
         guard cloudMode, !cloudRefreshing else { return }
         let token = cloudGeneration
         let advance = older && selectedCloud?.id == cloudPage.items.last?.id
@@ -37,7 +39,9 @@ extension WorkspaceModel {
                 if let cloudClient {
                     cloud = cloudClient
                 } else {
-                    cloud = CloudClient(credentials: try CloudCredentials.load())
+                    cloud = makeCloudClient(
+                        try CloudCredentials.load(
+                            environment: environment, root: preferencesRoot, keys: cloudKeys))
                     cloudClient = cloud
                 }
                 if cloudProducts.isEmpty {
@@ -53,7 +57,10 @@ extension WorkspaceModel {
                 guard !cloudProduct.isEmpty else {
                     cloudStatus =
                         cloudProducts.isEmpty ? "No Xcode Cloud products visible to this key" : "Choose a product"
-                    if cloudMode && menu == nil { openCloudProducts(prompting: !cloudProducts.isEmpty) }
+                    // Opening a menu cancels the pending load, such as the setup form's key check.
+                    if cloudMode && menu == nil && textPrompt == nil && !loading {
+                        openCloudProducts(prompting: !cloudProducts.isEmpty)
+                    }
                     return
                 }
                 let workflows = try await cloud.workflows(cloudProduct)
@@ -80,6 +87,9 @@ extension WorkspaceModel {
                 if !Task.isCancelled && token == cloudGeneration {
                     cloudStatus = error.localizedDescription + (cloudPage.items.isEmpty ? "" : "\nShowing stale data")
                     status = cloudStatus
+                    if error is CloudNotConfigured, offerSetup, cloudMode, menu == nil, textPrompt == nil {
+                        setUpCloud()
+                    }
                 }
             }
         }

@@ -25,16 +25,31 @@ import Testing
     #expect(key.publicKey.isValidSignature(signature, for: Data((parts[0] + "." + parts[1]).utf8)))
 }
 
+final class MemoryKeyStore: CloudKeyStore, @unchecked Sendable {
+    var keys: [String: Data] = [:]
+    func read(keyID: String) throws -> Data? { keys[keyID] }
+    func write(_ key: Data, keyID: String) throws { keys[keyID] = key }
+    func delete(keyID: String) throws { keys[keyID] = nil }
+}
+
+private func temporaryRoot() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+}
+
 @Test func cloudCredentialsAreOptionalAndErrorsDoNotIncludeKeyContents() throws {
-    #expect(throws: AppError.self) { try CloudCredentials.load(environment: [:]) }
+    let root = temporaryRoot()
+    #expect(throws: CloudNotConfigured.self) {
+        try CloudCredentials.load(environment: [:], root: root, keys: MemoryKeyStore())
+    }
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: file) }
     try Data("PRIVATE-KEY-SENTINEL".utf8).write(to: file)
     do {
-        _ = try CloudCredentials.load(environment: [
-            "LAZYXCODE_ASC_ISSUER_ID": "issuer", "LAZYXCODE_ASC_KEY_ID": "key",
-            "LAZYXCODE_ASC_PRIVATE_KEY_PATH": file.path,
-        ])
+        _ = try CloudCredentials.load(
+            environment: [
+                "LAZYXCODE_ASC_ISSUER_ID": "issuer", "LAZYXCODE_ASC_KEY_ID": "key",
+                "LAZYXCODE_ASC_PRIVATE_KEY_PATH": file.path,
+            ], root: root, keys: MemoryKeyStore())
         Issue.record("Malformed key accepted")
     } catch { #expect(!error.localizedDescription.contains("PRIVATE-KEY-SENTINEL")) }
 }
@@ -78,4 +93,85 @@ import Testing
         ]))
     #expect(log.isLog)
     #expect(log.logFingerprint == "log:42")
+}
+
+@Test func cloudCredentialsComeFromTheSavedAccountUnlessTheEnvironmentOverrides() throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = MemoryKeyStore()
+    let key = P256.Signing.PrivateKey()
+    let issuer = "57246542-96fe-1a63-e053-0824d011072a"
+    try CloudAccount(issuerID: issuer, keyID: "ABC123DEF4").save(key: key, root: root, keys: keys)
+
+    let saved = try CloudCredentials.load(environment: [:], root: root, keys: keys)
+    #expect(saved.issuer == issuer)
+    #expect(saved.keyID == "ABC123DEF4")
+    #expect(saved.privateKey.rawRepresentation == key.rawRepresentation)
+    // Only the IDs go in the file.
+    let file = try String(contentsOf: root.appendingPathComponent("cloud-account.json"), encoding: .utf8)
+    #expect(!file.contains(key.rawRepresentation.base64EncodedString()))
+    #expect(!file.lowercased().contains("private"))
+    let mode =
+        try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("cloud-account.json").path)[
+            .posixPermissions] as? NSNumber
+    #expect(mode?.intValue == 0o600)
+
+    // A partly set environment still overrides, and says what's missing.
+    do {
+        _ = try CloudCredentials.load(environment: ["LAZYXCODE_ASC_KEY_ID": "OTHER"], root: root, keys: keys)
+        Issue.record("Partial environment ignored")
+    } catch { #expect(error.localizedDescription.contains("LAZYXCODE_ASC_PRIVATE_KEY_PATH")) }
+
+    keys.keys = [:]
+    #expect(throws: AppError.self) { try CloudCredentials.load(environment: [:], root: root, keys: keys) }
+}
+
+@Test func savingAnotherKeyReplacesTheOldOneAndRemovingDeletesBoth() throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = MemoryKeyStore()
+    let issuer = "57246542-96fe-1a63-e053-0824d011072a"
+    try CloudAccount(issuerID: issuer, keyID: "FIRST").save(key: P256.Signing.PrivateKey(), root: root, keys: keys)
+    try CloudAccount(issuerID: issuer, keyID: "SECOND").save(key: P256.Signing.PrivateKey(), root: root, keys: keys)
+    #expect(Set(keys.keys.keys) == ["SECOND"])
+    #expect(try CloudAccount.load(root: root)?.keyID == "SECOND")
+
+    try CloudAccount.remove(root: root, keys: keys)
+    #expect(keys.keys.isEmpty)
+    #expect(try CloudAccount.load(root: root) == nil)
+    try CloudAccount.remove(root: root, keys: keys)
+}
+
+@Test func cloudSetupReadsDroppedPathsAndKeyFileNames() throws {
+    #expect(CloudAccount.expandPath("  '/tmp/My Keys/AuthKey_X.p8' ", relativeTo: "/") == "/tmp/My Keys/AuthKey_X.p8")
+    #expect(CloudAccount.expandPath(#"/tmp/My\ Keys/AuthKey_X.p8"#, relativeTo: "/") == "/tmp/My Keys/AuthKey_X.p8")
+    #expect(CloudAccount.expandPath("keys/a.p8", relativeTo: "/work") == "/work/keys/a.p8")
+    #expect(
+        CloudAccount.expandPath("~/a.p8", relativeTo: "/")
+            == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("a.p8").path)
+
+    #expect(CloudAccount.keyID(fromFileName: "/x/AuthKey_2X9R4HXF34.p8") == "2X9R4HXF34")
+    #expect(CloudAccount.keyID(fromFileName: "/x/key.p8") == nil)
+    #expect(CloudAccount.validIssuerID("57246542-96fe-1a63-e053-0824d011072a"))
+    #expect(!CloudAccount.validIssuerID("issuer"))
+    #expect(!CloudAccount.validKeyID("../x"))
+    #expect(!CloudAccount.validKeyID(""))
+}
+
+@Test func cloudSetupKeyFileErrorsDoNotIncludeKeyContents() throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let bad = root.appendingPathComponent("AuthKey_BAD.p8")
+    try Data("PRIVATE-KEY-SENTINEL".utf8).write(to: bad)
+    do {
+        _ = try CloudAccount.readKeyFile(bad.path)
+        Issue.record("Malformed key accepted")
+    } catch { #expect(!error.localizedDescription.contains("PRIVATE-KEY-SENTINEL")) }
+    #expect(throws: AppError.self) { try CloudAccount.readKeyFile(root.path) }
+
+    let key = P256.Signing.PrivateKey()
+    let good = root.appendingPathComponent("AuthKey_GOOD.p8")
+    try Data(key.pemRepresentation.utf8).write(to: good)
+    #expect(try CloudAccount.readKeyFile(good.path).rawRepresentation == key.rawRepresentation)
 }

@@ -6,26 +6,57 @@ public struct CloudCredentials: Sendable {
     public var keyID: String
     public var privateKey: P256.Signing.PrivateKey
     public var warning: String?
-    public static func load(environment: [String: String] = ProcessInfo.processInfo.environment) throws
-        -> CloudCredentials
-    {
-        let names = ["LAZYXCODE_ASC_ISSUER_ID", "LAZYXCODE_ASC_KEY_ID", "LAZYXCODE_ASC_PRIVATE_KEY_PATH"]
-        let values = names.map { environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+    public init(issuer: String, keyID: String, privateKey: P256.Signing.PrivateKey, warning: String? = nil) {
+        self.issuer = issuer
+        self.keyID = keyID
+        self.privateKey = privateKey
+        self.warning = warning
+    }
+    public static let environmentNames = [
+        "LAZYXCODE_ASC_ISSUER_ID", "LAZYXCODE_ASC_KEY_ID", "LAZYXCODE_ASC_PRIVATE_KEY_PATH",
+    ]
+    /// Whether any `LAZYXCODE_ASC_*` variable is set, so the environment overrides the saved account.
+    public static func environmentOverrides(_ environment: [String: String]) -> Bool {
+        environmentNames.contains { !(environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty }
+    }
+    /// The key named by the `LAZYXCODE_ASC_*` variables when any is set, for CI and scripts, or else the account the
+    /// setup form saved. Throws `CloudNotConfigured` when there's neither.
+    public static func load(
+        environment: [String: String] = ProcessInfo.processInfo.environment, root: URL = Store.stateRoot,
+        keys: any CloudKeyStore = KeychainKeyStore()
+    ) throws -> CloudCredentials {
+        if environmentOverrides(environment) { return try load(environment: environment) }
+        guard let account = try CloudAccount.load(root: root) else { throw CloudNotConfigured() }
+        guard let raw = try keys.read(keyID: account.keyID) else {
+            throw AppError("The saved App Store Connect key is missing from the keychain. Set up Xcode Cloud again.")
+        }
+        guard let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) else {
+            throw AppError("The saved App Store Connect key is damaged. Set up Xcode Cloud again.")
+        }
+        return CloudCredentials(issuer: account.issuerID, keyID: account.keyID, privateKey: key)
+    }
+    private static func load(environment: [String: String]) throws -> CloudCredentials {
+        let values = environmentNames.map { environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
         guard values.allSatisfy({ !$0.isEmpty }) else {
-            throw AppError("Set \(names.joined(separator: ", ")) to browse Xcode Cloud. Local builds need no API key.")
+            throw AppError(
+                "Set all of \(environmentNames.joined(separator: ", ")), or unset them to use the saved key.")
         }
         guard let data = FileManager.default.contents(atPath: values[2]), let pem = String(data: data, encoding: .utf8)
         else {
             throw AppError("App Store Connect private key is unreadable")
         }
-        guard let key = try? P256.Signing.PrivateKey(pemRepresentation: pem) else {
-            throw AppError("App Store Connect private key must be a PEM encoded P-256 key")
-        }
+        let key = try privateKey(pem: pem)
         let attributes = try FileManager.default.attributesOfItem(atPath: values[2])
         let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
         return CloudCredentials(
             issuer: values[0], keyID: values[1], privateKey: key,
             warning: mode & 0o077 != 0 ? "Private key is readable by other users. Set its permissions to 600." : nil)
+    }
+    static func privateKey(pem: String) throws -> P256.Signing.PrivateKey {
+        guard let key = try? P256.Signing.PrivateKey(pemRepresentation: pem) else {
+            throw AppError("App Store Connect private key must be a PEM encoded P-256 key")
+        }
+        return key
     }
     public func token(now: Date = Date()) throws -> String {
         func encoded(_ value: JSONValue) throws -> String { try JSONEncoder().encode(value).base64URL }
