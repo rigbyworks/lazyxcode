@@ -14,7 +14,7 @@ final class Captured: Sendable {
 extension CommandFixture {
     func history(
         _ name: HistoryCommand.Name, _ arguments: [String] = [], captured: Captured = Captured(),
-        startTimeout: Duration = .milliseconds(300)
+        startTimeout: Duration = .milliseconds(300), replacementTimeout: Duration = .seconds(3)
     ) async -> (status: Int32, output: String, errors: String) {
         let status = await HistoryCommand.run(
             name, arguments, directory: project, client: XcodeClient(runner: xcode), stateRoot: state,
@@ -23,7 +23,7 @@ extension CommandFixture {
                 standard: { line in captured.standard.withLock { $0 += line + "\n" } },
                 error: { line in captured.errors.withLock { $0 += line + "\n" } },
                 console: { data, _ in captured.standard.withLock { $0 += String(decoding: data, as: UTF8.self) } }),
-            pollInterval: .milliseconds(10), startTimeout: startTimeout)
+            pollInterval: .milliseconds(10), startTimeout: startTimeout, replacementTimeout: replacementTimeout)
         return (status, captured.standard.withLock { $0 }, captured.errors.withLock { $0 })
     }
 
@@ -355,6 +355,7 @@ private struct ProjectStoreHistory: Decodable {
     await fixture.xcode.keepAppRunning()
     let captured = Captured()
     let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    try await pollUntil { !captured.errors.withLock { $0 }.isEmpty }
     try await Task.sleep(for: .milliseconds(300))
     #expect(captured.errors.withLock { $0 } == "Waiting for a run to start...\n")
     #expect(captured.standard.withLock { $0 }.isEmpty)
@@ -402,7 +403,12 @@ private struct ProjectStoreHistory: Decodable {
     let deadline = Date().addingTimeInterval(30)
     while await !fixture.xcode.launched && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     let captured = Captured()
-    let follow = Task { await fixture.history(.logs, ["--follow"], captured: captured, startTimeout: .seconds(30)) }
+    // The second run may start late on a busy machine, so follow waits longer for it than by default. It waits as long
+    // again after the second run ends, so this can't be much longer.
+    let follow = Task {
+        await fixture.history(
+            .logs, ["--follow"], captured: captured, startTimeout: .seconds(30), replacementTimeout: .seconds(10))
+    }
     try await wait(for: "hello from the app\n", in: captured)
     // Starting a run on the same scheme and destination cancels the one in progress.
     first.cancel()

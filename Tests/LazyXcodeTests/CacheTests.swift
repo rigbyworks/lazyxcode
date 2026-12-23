@@ -49,12 +49,8 @@ private struct CacheFixture {
     }
 }
 
-@MainActor private func waitUntil(_ condition: () -> Bool) async throws {
-    // UI tests share the main actor with slow renders.
-    let deadline = Date().addingTimeInterval(30)
-    while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(condition())
-}
+/// Counts polls rather than wall time, like `pollUntil`, since UI tests share the main actor with slow renders.
+@MainActor private func waitUntil(_ condition: () -> Bool) async throws { try await pollUntil(condition) }
 
 @MainActor private func choose(_ model: WorkspaceModel, _ prefix: String) throws {
     let item = try #require(model.menu?.items.first { $0.title.hasPrefix(prefix) })

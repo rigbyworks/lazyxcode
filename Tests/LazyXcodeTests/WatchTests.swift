@@ -98,7 +98,8 @@ private actor SlowXcode: CommandRunning {
 /// Waits by counting polls rather than wall time, like `pollUntil`, since the model works on the main actor too.
 @MainActor private func waitUntil(_ condition: () -> Bool) async throws { try await pollUntil(condition) }
 
-/// Like `waitUntil`, for a condition that asks an actor.
+/// Like `waitUntil`, for a condition that asks an actor, such as the builds `xcodebuild` has started. A record says
+/// `building` slightly before its build starts.
 @MainActor private func waitUntilAsync(_ condition: () async -> Bool) async throws {
     var remaining = 3000
     while await !condition() && remaining > 0 {
@@ -208,7 +209,7 @@ private actor SlowXcode: CommandRunning {
     #expect(model.records.first?.phase == .building)
     #expect(model.watchRecordID == model.records.first?.id)
     #expect(model.status == "3 files changed · started build")
-    #expect(await xcode.builds.count == 2)
+    try await waitUntilAsync { await xcode.builds.count == 2 }
     await model.shutdown()
 }
 
@@ -226,6 +227,7 @@ private actor SlowXcode: CommandRunning {
     fixture.save("Sources/App.swift")
     try await waitUntil { model.records.first?.phase == .building }
     #expect(model.records.first?.configuration == "Release")
+    try await waitUntilAsync { await fixture.xcode.builds.count == 1 }
     let build = try #require(await fixture.xcode.builds.last)
     #expect(Array(build.drop { $0 != "-configuration" }.prefix(2)) == ["-configuration", "Release"])
     await model.shutdown()
@@ -364,6 +366,7 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     try await waitUntil { model.records.count == 2 && model.records.first?.phase == .building }
     #expect(model.records.map(\.sanitizers) == [flags, flags])
     #expect(model.sanitizers == flags)
+    try await waitUntilAsync { await fixture.xcode.builds.count == 2 }
     let builds = await fixture.xcode.builds
     #expect(builds.count == 2)
     #expect(
@@ -388,6 +391,7 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     try await waitUntil { model.records.count == 2 && model.records.first?.phase == .building }
     #expect(model.records.first?.sanitizers == nil)
     #expect(model.sanitizers == Sanitizers())
+    try await waitUntilAsync { await fixture.xcode.builds.count == 2 }
     let builds = await fixture.xcode.builds
     #expect(builds.first?.contains("-enableThreadSanitizer") == true)
     #expect(builds.last?.contains("-enableThreadSanitizer") == false)
@@ -426,6 +430,7 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     let repetition = TestRepetition(.fixed(3), relaunch: true)
     model.queue(.test, targets: ["AppTests/LoginTests"], scope: "AppTests/LoginTests", repetition: repetition)
     try await waitUntil { model.records.first?.phase == .testing || model.records.first?.phase == .building }
+    try await waitUntilAsync { await fixture.xcode.builds.count == 1 }
     model.cancelSelected()
     try await waitUntil { model.manager?.active == false }
     model.setWatchMode(.test)
@@ -441,6 +446,7 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     #expect(watched.testTargets == ["AppTests/LoginTests"])
     #expect(watched.testScope == "AppTests/LoginTests")
     #expect(watched.repetition == repetition)
+    try await waitUntilAsync { await fixture.xcode.builds.count == 2 }
     let test = try #require(await fixture.xcode.builds.last)
     #expect(test.contains("-only-testing:AppTests/LoginTests"))
     #expect(test.contains("-test-iterations"))
@@ -476,6 +482,6 @@ func turningWatchOffWhileARunStopsCancelsThePendingStart(turnOff: Bool) async th
     #expect(model.status == "Sources/App.swift changed · started build")
     try await Task.sleep(for: .milliseconds(200))
     #expect(model.records.count == 2)
-    #expect(await fixture.xcode.builds.count == 1)
+    try await waitUntilAsync { await fixture.xcode.builds.count == 1 }
     await model.shutdown()
 }

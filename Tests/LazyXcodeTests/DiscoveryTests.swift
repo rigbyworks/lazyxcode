@@ -37,11 +37,16 @@ private actor DiscoveryRunner: CommandRunning {
     }
 }
 
+/// When these tests happen. The model's clock stands still here, so destinations stay fresh however long a busy machine
+/// takes to run a test, and expire only when the test says so.
+private let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
 /// Saves the model's preferences, such as the scheme chosen for /DiscoveryTestApp, to a temporary folder, not the
-/// user's.
+/// user's, and stops its destination clock at `now`.
 @MainActor private func isolated(_ model: WorkspaceModel) -> WorkspaceModel {
     model.preferencesRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
         "lazyxcode-discovery-tests/\(UUID().uuidString)")
+    model.destinationClock = { now }
     return model
 }
 
@@ -95,7 +100,7 @@ func cachedDiscoveryAppearsImmediatelyThenRefreshesAndPickerReusesResults(daysOl
     #expect(await runner.destinationCalls == 2)
     #expect(await runner.schemeCalls == 2)
 
-    model.lastDestinationRefresh = Date().addingTimeInterval(-16)
+    model.lastDestinationRefresh = now.addingTimeInterval(-16)
     model.refreshDestinations()
     await model.destinationRefresh?.value
     #expect(await runner.destinationCalls == 3)
@@ -324,9 +329,6 @@ func switchingBackToSchemeReusesItsRecentDestinationsUntilExpiredOrReloaded(expi
         WorkspaceModel(
             containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
             client: XcodeClient(runner: runner)))
-    // A fixed time, so the destinations stay fresh however long a busy machine takes to run the test.
-    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
-    model.destinationClock = { now }
     model.chooseScheme("App")
     await model.destinationRefresh?.value
     model.chooseScheme("New")

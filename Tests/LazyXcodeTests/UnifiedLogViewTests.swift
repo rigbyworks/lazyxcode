@@ -27,9 +27,13 @@ import Testing
     #expect(CLI.help.contains("--unified"))
 }
 
+/// Counts polls rather than wall time, like `pollUntil`, for a condition that may ask an actor.
 @MainActor private func wait(until condition: @MainActor () async -> Bool) async throws {
-    let deadline = Date().addingTimeInterval(30)
-    while await !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    var remaining = 3000
+    while await !condition() && remaining > 0 {
+        remaining -= 1
+        try await Task.sleep(for: .milliseconds(10))
+    }
     try #require(await condition())
 }
 

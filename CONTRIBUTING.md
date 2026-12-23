@@ -37,6 +37,8 @@ make test     # unit and UI tests
 make check    # formatting, tests, build, and CLI checks
 ```
 
+`make` runs only a few tests at a time, because most UI tests share the main actor. If you call `swift test` directly, set `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4` to do the same.
+
 These need no simulator, credentials, or network access after packages resolve. Run `make check` before you open a PR. CI runs it along with `make terminal-smoke`.
 
 Slower checks, when your change touches them:
