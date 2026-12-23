@@ -273,7 +273,7 @@ struct WorkspaceView: View {
         case .character("e"): if !model.cloudMode { model.openLaunchEditor() }
         case .character("p"): if !model.cloudMode { model.showPackages() }
         case .character("b"): model.queue(.build)
-        case .character("r"): if model.cloudMode { model.refreshCloud() } else { model.queue(.run) }
+        case .character("r"): if model.cloudMode { model.refreshCloud(offerSetup: true) } else { model.queue(.run) }
         case .character("t"): model.testMenu()
         case .character("w"): model.watchMenu()
         case .character("z"): if !model.cloudMode { model.queue(.analyze) }
@@ -873,6 +873,7 @@ extension WorkspaceModel {
                 MenuItem("Download artifact") { self.openArtifacts() },
                 MenuItem("Inspect test results") { self.openArtifacts(resultsOnly: true) },
             ]
+            items += cloudAccountItems()
         } else {
             items += [
                 MenuItem("Packages") { self.showPackages() },

@@ -3,6 +3,7 @@ import LazyXcodeCore
 
 /// A one-line text form, such as the URL to open on a simulator.
 struct TextPrompt {
+    let id = UUID()
     let title: String
     let detail: String
     let label: String
@@ -45,15 +46,19 @@ extension WorkspaceModel {
     }
 
     func promptText(
-        _ title: String, detail: String, label: String, submit: @escaping @MainActor (String) -> String?
+        _ title: String, detail: String, label: String, text: String = "", error: String? = nil,
+        submit: @escaping @MainActor (String) -> String?
     ) {
         closeMenu()
-        textPrompt = TextPrompt(title: title, detail: detail, label: label, submit: submit)
+        textPrompt = TextPrompt(title: title, detail: detail, label: label, text: text, error: error, submit: submit)
     }
 
     func submitTextPrompt() {
         guard let prompt = textPrompt else { return }
-        if let error = prompt.submit(prompt.text) { textPrompt?.error = error } else { textPrompt = nil }
+        let error = prompt.submit(prompt.text)
+        // A form's submit can open its next step, which stays open.
+        guard textPrompt?.id == prompt.id else { return }
+        if let error { textPrompt?.error = error } else { textPrompt = nil }
     }
 
     private func reportSimulatorResult(_ message: String) {
