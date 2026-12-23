@@ -16,6 +16,13 @@ pathlib.Path("Sources/LazyXcode/BuildVersion.swift").write_text(
     'enum BuildVersion {\n    static let value = "' + version + '"\n}\n'
 )
 PY
+# Homebrew builds with CC=clang and its compiler shims first on PATH. SwiftPM's swiftbuild build system, the default
+# in Xcode 27.3, runs the C compiler with a reset environment, where the shim refuses to run, so C targets fail to
+# compile without a diagnostic. Use the selected Xcode's clang directly.
+PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '/Homebrew/shims/' | paste -sd ':' -)"
+CC="$(xcrun --find clang)"
+CXX="$(xcrun --find clang++)"
+export PATH CC CXX
 swift build --disable-sandbox -c release --product lazyxcode
 binary_dir="$(swift build --disable-sandbox -c release --show-bin-path)"
 install -m 755 "$binary_dir/lazyxcode" lazyxcode
