@@ -172,7 +172,7 @@ enum HistoryCommand {
         _ name: Name, _ arguments: [String], directory: URL, client: XcodeClient = XcodeClient(),
         stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
         output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200),
-        startTimeout: Duration = .seconds(15)
+        startTimeout: Duration = .seconds(15), replacementTimeout: Duration = .seconds(3)
     ) async -> Int32 {
         let options: Options
         do { options = try parse(name, arguments) } catch {
@@ -185,18 +185,21 @@ enum HistoryCommand {
         }
         return await run(
             name, options, directory: directory, client: client, stateRoot: stateRoot, cacheRoot: cacheRoot,
-            output: output, pollInterval: pollInterval, startTimeout: startTimeout)
+            output: output, pollInterval: pollInterval, startTimeout: startTimeout,
+            replacementTimeout: replacementTimeout)
     }
 
     /// Runs parsed options, as the command line and the MCP server do, and returns the exit status.
     ///
-    /// - Parameter startTimeout: How long `logs --follow` waits for a run that has just been started, such as by
-    ///   `lazyxcode run &`, to appear in the history.
+    /// - Parameters:
+    ///   - startTimeout: How long `logs --follow` waits for a run that has just been started, such as by
+    ///     `lazyxcode run &`, to appear in the history.
+    ///   - replacementTimeout: How long it waits, once the run it follows ends, for one that replaces it.
     static func run(
         _ name: Name, _ options: Options, directory: URL, client: XcodeClient = XcodeClient(),
         stateRoot: URL = Store.stateRoot, cacheRoot: URL = Store.cacheRoot,
         output: ActivityCommand.Output = ActivityCommand.Output(), pollInterval: Duration = .milliseconds(200),
-        startTimeout: Duration = .seconds(15)
+        startTimeout: Duration = .seconds(15), replacementTimeout: Duration = .seconds(3)
     ) async -> Int32 {
         func fail(_ error: any Error, status: Int32) -> Int32 {
             if options.json {
@@ -232,7 +235,7 @@ enum HistoryCommand {
                 return options.follow
                     ? try await follow(
                         history, options: options, output: output, pollInterval: pollInterval,
-                        startTimeout: startTimeout)
+                        startTimeout: startTimeout, replacementTimeout: replacementTimeout)
                     : try logs(history, options: options, output: output)
             }
         } catch let error as ActivityUsageError {
@@ -251,12 +254,12 @@ enum HistoryCommand {
     ///
     /// A run started just before this command, such as by `lazyxcode run &`, may not be in the history yet, and
     /// starting it may end the run that had the same app. So until `startTimeout` after the command started, a run
-    /// that starts takes over from the one being followed, and when the followed run ends, this waits a few seconds
-    /// for one to replace it. It never picks a run that had already finished when the command started, except, with
-    /// `--unified`, a Mac app that lazyxcode opened on its own and that is still open.
+    /// that starts takes over from the one being followed, and when the followed run ends, this waits
+    /// `replacementTimeout` for one to replace it. It never picks a run that had already finished when the command
+    /// started, except, with `--unified`, a Mac app that lazyxcode opened on its own and that is still open.
     private static func follow(
         _ history: ActivityHistory, options: Options, output: ActivityCommand.Output, pollInterval: Duration,
-        startTimeout: Duration
+        startTimeout: Duration, replacementTimeout: Duration
     ) async throws -> Int32 {
         let project = history.store.container.name
         let clock = ContinuousClock()
@@ -341,7 +344,7 @@ enum HistoryCommand {
             guard result.record.error != ProjectStore.orphanedError, clock.now < deadline else {
                 return finish(result, unified: options.unified, output: output)
             }
-            waitUntil = min(deadline, clock.now + .seconds(3))
+            waitUntil = min(deadline, clock.now + replacementTimeout)
         }
     }
 

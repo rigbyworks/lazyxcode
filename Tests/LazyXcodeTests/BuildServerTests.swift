@@ -287,18 +287,14 @@ private func initialize(_ server: BuildServer, _ wire: Wire) async throws {
     // The project's directory as discovery spells it, which may be through /private.
     let file = URL(fileURLWithPath: try fixture.container.path).deletingLastPathComponent()
         .appendingPathComponent("buildServer.json")
-    var deadline = ContinuousClock.now + .seconds(30)
-    while model.detailText == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try await pollUntil { model.detailText != nil }
     #expect(model.detailText?.hasPrefix("Wrote \(file.path).") == true)
     #expect(model.status == "Wrote buildServer.json")
     #expect(FileManager.default.fileExists(atPath: file.path))
 
     try Data(#"{"name":"other"}"#.utf8).write(to: file)
     model.setUpEditor(stateRoot: fixture.state, cacheRoot: fixture.cache, executable: "/usr/local/bin/lazyxcode")
-    deadline = ContinuousClock.now + .seconds(30)
-    while !model.status.contains("--force") && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(10))
-    }
+    try await pollUntil { model.status.contains("--force") }
     #expect(model.status == "\(file.path) starts other. Replace it with lazyxcode lsp setup --force.")
     await model.shutdown()
 }
