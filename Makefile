@@ -5,6 +5,11 @@ VERSION ?= dev
 BINDIR ?= $(HOME)/.local/bin
 export VERSION
 
+# Most UI tests need the main actor. Started all at once, they queue for it so long that waits and timeouts measured in
+# real time expire. Running a few at a time takes as long overall. SwiftPM's equivalent flag is also experimental and
+# hidden; toolchains without it reject the flag but ignore this variable.
+export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH ?= 4
+
 build:
 	bash scripts/build.sh
 

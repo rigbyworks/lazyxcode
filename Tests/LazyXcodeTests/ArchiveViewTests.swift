@@ -96,9 +96,8 @@ private actor Xcodebuild: CommandRunning {
     func press(_ key: KeyEvent) { _ = view.handle(KeyPress(key)) }
     func type(_ text: String) { for character in text { press(.character(character)) } }
     func finished(_ operation: LazyXcodeCore.Operation) async throws -> BuildRecord {
-        // Other tests share the main actor, so give the activity as long as theirs.
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline {
+        // Counts polls rather than wall time, like `pollUntil`, since the activity shares the main actor with other tests.
+        for _ in 0..<3000 {
             if let record = model.records.first(where: { $0.operation == operation }), !record.phase.active {
                 return record
             }
