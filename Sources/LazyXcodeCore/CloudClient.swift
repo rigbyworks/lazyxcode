@@ -255,6 +255,11 @@ public actor CloudClient {
             let details = try await withThrowingTaskGroup(of: Detail.self) { group in
                 for action in batch {
                     group.addTask {
+                        // Before an action starts, its artifacts endpoint can paginate through unrelated builds.
+                        // Keep the action in the summary and fetch its resources on a later refresh.
+                        if ["PENDING", "NOT_STARTED"].contains(action.attributes["executionProgress"].string) {
+                            return (action, [], [], [])
+                        }
                         let issues = try await self.all(
                             Self.route("ciBuildActions", id: action.id, relationship: "issues") + "?limit=200")
                         let tests =

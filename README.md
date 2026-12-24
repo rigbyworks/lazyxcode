@@ -402,6 +402,8 @@ To use another key or remove the saved one, press `:` in Cloud mode and choose *
 
 Then choose a product and workflow. Cloud mode only reads data. It can't start, cancel, or rerun builds. lazyxcode never writes the key or its tokens to a file.
 
+The selected build’s summary appears while details load. Pending actions show as `WAIT` until they start. If loading fails or you cancel it, press `r` to retry.
+
 For CI or scripts, set the key with environment variables instead. When any of these is set, lazyxcode uses them and ignores the saved key:
 
 ```sh

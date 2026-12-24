@@ -137,6 +137,11 @@ final class WorkspaceModel {
     var cloudWorkflow = ""
     var cloudPage = CloudPage(items: [], included: [], next: "")
     var selectedCloudID: String?
+    enum CloudDetailLoad {
+        case loading(String)
+        case failed(String, String)
+    }
+    var cloudDetailLoad: CloudDetailLoad?
     var cloudDetails: [String: CloudDetails] = [:]
     var cloudLogs: [String: String] = [:]
     var cloudStatus = "Press r to connect"
@@ -384,6 +389,7 @@ final class WorkspaceModel {
         selectedCloudID = nil
         cloudProducts = []
         cloudWorkflows = []
+        cloudDetailLoad = nil
         cloudDetails = [:]
         cloudLogs = [:]
         cloudProduct = preferences.cloudProducts[value.path] ?? ""
@@ -1001,9 +1007,8 @@ final class WorkspaceModel {
         if unifiedLogShown && !cloudMode { return unifiedText }
         if cloudMode {
             guard let run = selectedCloud else { return cloudStatus }
-            return cloudRaw
-                ? cloudLogs[run.id] ?? "Press v to load log artifacts."
-                : cloudStatus + "\n\n" + (cloudDetails[run.id]?.text ?? "Loading build details...")
+            if cloudRaw, cloudDetails[run.id] != nil { return cloudLogs[run.id] ?? "Press v to load log artifacts." }
+            return cloudStatus + "\n\n" + cloudSummary(for: run)
         }
         guard let record = selectedRecord else {
             return
@@ -1199,6 +1204,7 @@ final class WorkspaceModel {
     }
     func cancelPending() {
         pending?.cancel()
+        if case .loading = cloudDetailLoad { cloudDetailLoad = nil }
         pending = nil
         pendingID = UUID()
         loading = false

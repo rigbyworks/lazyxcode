@@ -109,14 +109,35 @@ extension WorkspaceModel {
         guard let cloud = cloudClient, let run = cloudPage.items.first(where: { $0.id == id }) else { return }
         let page = cloudPage
         load("Loading Cloud build details...") {
-            let details = try await cloud.details(run, page: page)
+            let details: CloudDetails
+            do {
+                details = try await cloud.details(run, page: page)
+            } catch {
+                try Task.checkCancellation()
+                self.cloudDetailLoad = .failed(id, error.localizedDescription)
+                throw error
+            }
             try Task.checkCancellation()
+            self.cloudDetailLoad = nil
             let previous = self.cloudDetails[id]?.artifacts.filter(\.isLog).map(\.logFingerprint)
             let updated = details.artifacts.filter(\.isLog).map(\.logFingerprint)
             if previous != updated { self.cloudLogs[id] = nil }
             self.cloudDetails[id] = details
             self.status = "Cloud build #\(Int(run.attributes["number"].number))"
             if self.cloudRaw && self.cloudMode && self.selectedCloud?.id == id { self.loadCloudLogs() }
+        }
+        cloudDetailLoad = .loading(id)
+    }
+    func cloudSummary(for run: CloudResource) -> String {
+        let details = cloudDetails[run.id]
+        let summary = details?.text ?? CloudDetails.summary(run: run, page: cloudPage)
+        switch cloudDetailLoad {
+        case .failed(run.id, let message):
+            return summary + "\n\nCould not load build details: \(message)\n[r] Retry"
+        case .loading(run.id) where details == nil:
+            return summary + "\n\nLoading build details..."
+        default:
+            return details == nil ? summary + "\n\n[r] Load build details" : summary
         }
     }
     func openCloudSetting() {
@@ -163,6 +184,7 @@ extension WorkspaceModel {
         cloudGeneration = UUID()
         cloudPage = CloudPage(items: [], included: [], next: "")
         selectedCloudID = nil
+        cloudDetailLoad = nil
         cloudDetails = [:]
         cloudLogs = [:]
         detailText = nil
@@ -171,7 +193,11 @@ extension WorkspaceModel {
     }
     func openArtifacts(resultsOnly: Bool = false) {
         guard let run = selectedCloud, let details = cloudDetails[run.id] else {
-            status = "Wait for build details to load"
+            if case .loading = cloudDetailLoad {
+                status = "Wait for build details to load"
+            } else {
+                status = "Press r to load build details"
+            }
             return
         }
         let artifacts = details.artifacts.filter {

@@ -64,10 +64,7 @@ extension CloudClient {
 }
 
 extension CloudDetails {
-    static func format(
-        run: CloudResource, page: CloudPage,
-        actions: [(CloudResource, [CloudResource], [CloudResource], [CloudResource])]
-    ) -> CloudDetails {
+    public static func summary(run: CloudResource, page: CloudPage) -> String {
         var lines = ["XCODE CLOUD BUILD #\(Int(run.attributes["number"].number))"]
         lines.append("Workflow       " + (page.related(run, "workflow")?.name ?? "-"))
         for (label, relationship, commitKey) in [
@@ -93,7 +90,13 @@ extension CloudDetails {
             ? run.attributes["createdDate"].string : run.attributes["startedDate"].string
         if !started.isEmpty { lines.append("Started        " + started) }
         lines.append("Status         \(run.statusLabel) · \(BuildOutput.duration(run.duration()))")
-        lines += ["", "ACTIONS (\(actions.count))"]
+        return lines.joined(separator: "\n")
+    }
+    static func format(
+        run: CloudResource, page: CloudPage,
+        actions: [(CloudResource, [CloudResource], [CloudResource], [CloudResource])]
+    ) -> CloudDetails {
+        var lines = [summary(run: run, page: page), "", "ACTIONS (\(actions.count))"]
         var diagnostics: [String] = []
         var seen = Set<String>()
         var results: [CloudResource] = []
