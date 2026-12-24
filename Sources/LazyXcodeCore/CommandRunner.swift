@@ -59,8 +59,10 @@ private final class ProcessHandle: Sendable {
         var cancelled = false
     }
     let state = Mutex(State())
+    static let running = Mutex<[ObjectIdentifier: ProcessHandle]>([:])
 
     func launch(_ process: Process) throws {
+        Self.running.withLock { $0[ObjectIdentifier(self)] = self }
         try state.withLock { state in
             guard !state.cancelled else { throw CancellationError() }
             try process.run()
@@ -72,6 +74,7 @@ private final class ProcessHandle: Sendable {
     }
 
     func finish() {
+        Self.running.withLock { $0[ObjectIdentifier(self)] = nil }
         state.withLock { state in
             state.process = nil
             state.processGroup = nil
@@ -85,18 +88,23 @@ private final class ProcessHandle: Sendable {
     }
 
     func cancel() {
-        let shouldEscalate = state.withLock { state in
-            guard !state.cancelled else { return false }
+        let descendants: [RunningProcesses.Identity]? = state.withLock { state in
+            guard !state.cancelled else { return nil }
             state.cancelled = true
-            guard state.process != nil else { return false }
+            guard let process = state.process else { return nil }
+            // Find them first. Once their parent exits, nothing links them to it, and those in other process groups
+            // would keep running, holding SwiftPM's locks and our pipes.
+            let descendants = RunningProcesses.descendants(of: process.processIdentifier)
             signal(state, SIGTERM)
-            return true
+            for child in descendants where child.isRunning { _ = Darwin.kill(child.pid, SIGTERM) }
+            return descendants
         }
-        guard shouldEscalate else { return }
+        guard let descendants else { return }
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
             state.withLock { state in
                 signal(state, SIGKILL)
             }
+            for child in descendants where child.isRunning { _ = Darwin.kill(child.pid, SIGKILL) }
         }
     }
 
@@ -112,6 +120,16 @@ private final class ProcessHandle: Sendable {
 
 public struct CommandRunner: CommandRunning {
     public init() {}
+
+    /// Stops every xcodebuild, with the processes it started, without waiting for the tasks that run them. For when
+    /// lazyxcode is ending and may not get to cancel those. Other commands, such as erasing a simulator, may have to
+    /// finish.
+    public static func stopXcodebuild() {
+        for handle in ProcessHandle.running.withLock({ Array($0.values) }) {
+            let executable = handle.state.withLock { $0.process?.executableURL?.lastPathComponent }
+            if executable == "xcodebuild" { handle.cancel() }
+        }
+    }
 
     public static func childEnvironment(from base: [String: String] = ProcessInfo.processInfo.environment)
         -> [String: String]

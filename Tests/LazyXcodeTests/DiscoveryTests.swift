@@ -507,3 +507,30 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
     #expect(model.menu == nil)
     await model.shutdown()
 }
+
+@Test @MainActor func slowDiscoverySaysWhatItMayBeWaitingFor() async {
+    let runner = DiscoveryRunner(holdSchemes: true)
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
+    model.gitSignInIsWaiting = { false }
+    model.reload()
+    while await runner.schemeCalls == 0 { await Task.yield() }
+    model.explainSlowDiscovery(now: now)
+    model.explainSlowDiscovery(now: now.addingTimeInterval(14))
+    #expect(model.discoveryDelay == nil)
+    model.explainSlowDiscovery(now: now.addingTimeInterval(16))
+    #expect(model.status.hasPrefix("Loading schemes... 15s · Xcode is waiting on packages"))
+    model.gitSignInIsWaiting = { true }
+    model.explainSlowDiscovery(now: now.addingTimeInterval(21))
+    #expect(model.status.hasPrefix("Loading schemes... 20s · Git may need a keychain prompt"))
+
+    await runner.releaseSchemes()
+    await model.discovery?.value
+    await model.destinationRefresh?.value
+    model.explainSlowDiscovery(now: now.addingTimeInterval(30))
+    #expect(model.discoveryDelay == nil)
+    #expect(model.status == "Ready")
+    await model.shutdown()
+}
