@@ -9,7 +9,9 @@ extension WorkspaceModel {
         let current = OutputPosition(
             offset: outputOffset, follow: follow, detail: detailText, actions: detailActions, paused: pausedOutput)
         if cloudMode { savedCloudOutput = current } else { savedLocalOutput = current }
+        cancelCloudDetails()
         cloudMode.toggle()
+        cloudNotice = nil
         let restored = cloudMode ? savedCloudOutput : savedLocalOutput
         detailText = restored.detail
         detailActions = restored.actions
@@ -22,6 +24,7 @@ extension WorkspaceModel {
     /// Loads the selected product's runs. With `offerSetup`, as when the person switches to Cloud or presses r, an
     /// account that isn't set up opens the setup form; timed refreshes only report it.
     func refreshCloud(older: Bool = false, offerSetup: Bool = false) {
+        if offerSetup { cloudNotice = nil }
         guard cloudMode, !cloudRefreshing else { return }
         let token = cloudGeneration
         let advance = older && selectedCloud?.id == cloudPage.items.last?.id
@@ -73,6 +76,16 @@ extension WorkspaceModel {
                 try Task.checkCancellation()
                 guard token == cloudGeneration else { return }
                 cloudPage.merge(page, older: older)
+                if !older {
+                    // Runs loaded as older pages aren't on the first page, so an active one would never finish.
+                    let fresh = Set(page.items.map(\.id))
+                    for run in cloudPage.items.filter({ $0.active && !fresh.contains($0.id) }).prefix(5) {
+                        let update = try? await cloud.run(run.id)
+                        try Task.checkCancellation()
+                        guard token == cloudGeneration else { return }
+                        if let update { cloudPage.update(update) }
+                    }
+                }
                 if !cloudPage.items.contains(where: { $0.id == selectedCloudID }) {
                     selectedCloudID = cloudPage.items.first?.id
                 }
@@ -82,11 +95,12 @@ extension WorkspaceModel {
                 preferences.cloudProducts[container.path] = cloudProduct
                 preferences.cloudWorkflows[container.path] = cloudWorkflow
                 savePreferences()
-                if cloudMode, let id = selectedCloud?.id, !loading { loadCloudDetails(id) }
+                if let notice = cloudNotice, Date().timeIntervalSince(notice.at) >= 10 { cloudNotice = nil }
+                if cloudMode, let id = selectedCloud?.id { loadCloudDetails(id, force: offerSetup) }
             } catch {
                 if !Task.isCancelled && token == cloudGeneration {
                     cloudStatus = error.localizedDescription + (cloudPage.items.isEmpty ? "" : "\nShowing stale data")
-                    status = cloudStatus
+                    cloudNotice = nil
                     if error is CloudNotConfigured, offerSetup, cloudMode, menu == nil, textPrompt == nil {
                         setUpCloud()
                     }
@@ -97,6 +111,7 @@ extension WorkspaceModel {
     func selectCloud(_ id: String) {
         cancelPending()
         outputHighlight = nil
+        cloudNotice = nil
         selectedCloudID = id
         detailText = nil
         detailActions = []
@@ -105,39 +120,62 @@ extension WorkspaceModel {
         follow = true
         loadCloudDetails(id)
     }
-    func loadCloudDetails(_ id: String) {
+    /// Whether the Output pane shows a build's summary, which keeps updating while it's scrolled.
+    var showingCloudSummary: Bool {
+        cloudMode && detailText == nil
+            && !(cloudRaw && selectedCloud.map { cloudDetails[$0.id]?.complete == true } == true)
+    }
+    /// Loads a run's details unless they're loading or, without `force`, can't have changed.
+    func loadCloudDetails(_ id: String, force: Bool = false) {
         guard let cloud = cloudClient, let run = cloudPage.items.first(where: { $0.id == id }) else { return }
-        let page = cloudPage
-        load("Loading Cloud build details...") {
-            let details: CloudDetails
-            do {
-                details = try await cloud.details(run, page: page)
-            } catch {
-                try Task.checkCancellation()
-                self.cloudDetailLoad = .failed(id, error.localizedDescription)
-                throw error
-            }
-            try Task.checkCancellation()
-            self.cloudDetailLoad = nil
-            let previous = self.cloudDetails[id]?.artifacts.filter(\.isLog).map(\.logFingerprint)
-            let updated = details.artifacts.filter(\.isLog).map(\.logFingerprint)
-            if previous != updated { self.cloudLogs[id] = nil }
-            self.cloudDetails[id] = details
-            self.status = "Cloud build #\(Int(run.attributes["number"].number))"
-            if self.cloudRaw && self.cloudMode && self.selectedCloud?.id == id { self.loadCloudLogs() }
+        if case .loading(id) = cloudDetailLoad { return }
+        cancelCloudDetails()
+        if !force, cloudDetails[id]?.settled(for: run) == true {
+            cloudDetailLoad = nil
+            loadCloudLogs(automatic: true)
+            return
         }
         cloudDetailLoad = .loading(id)
+        cloudDetailTask = Task {
+            do {
+                let details = try await cloud.details(run) { await self.showPartialCloudDetails($0) }
+                try Task.checkCancellation()
+                cloudDetailLoad = nil
+                cloudDetailTask = nil
+                let previous = cloudDetails[id]?.artifacts.filter(\.isLog).map(\.logFingerprint)
+                if previous != details.artifacts.filter(\.isLog).map(\.logFingerprint) { cloudLogs[id] = nil }
+                cloudDetails[id] = details
+                loadCloudLogs(automatic: true)
+            } catch {
+                guard !Task.isCancelled else { return }
+                cloudDetailLoad = .failed(id, error.localizedDescription)
+                cloudDetailTask = nil
+            }
+        }
+    }
+    /// Fills in the summary as details arrive. A reload keeps showing the complete details it will replace.
+    private func showPartialCloudDetails(_ details: CloudDetails) {
+        guard !Task.isCancelled, cloudDetails[details.run.id]?.complete != true else { return }
+        cloudDetails[details.run.id] = details
+    }
+    func cancelCloudDetails() {
+        cloudDetailTask?.cancel()
+        cloudDetailTask = nil
+        if case .loading = cloudDetailLoad { cloudDetailLoad = nil }
     }
     func cloudSummary(for run: CloudResource) -> String {
         let details = cloudDetails[run.id]
-        let summary = details?.text ?? CloudDetails.summary(run: run, page: cloudPage)
+        let summary =
+            details?.text(run: run, page: cloudPage, now: clock)
+            ?? CloudDetails.summary(run: run, page: cloudPage, now: clock)
+        let complete = details?.complete == true
         switch cloudDetailLoad {
         case .failed(run.id, let message):
             return summary + "\n\nCould not load build details: \(message)\n[r] Retry"
-        case .loading(run.id) where details == nil:
+        case .loading(run.id) where !complete:
             return summary + "\n\nLoading build details..."
         default:
-            return details == nil ? summary + "\n\n[r] Load build details" : summary
+            return complete ? summary : summary + "\n\n[r] Load build details"
         }
     }
     func openCloudSetting() {
@@ -178,6 +216,7 @@ extension WorkspaceModel {
     }
     func resetCloudSelection() {
         cancelPending()
+        cancelCloudDetails()
         cloudRefresh?.cancel()
         cloudRefresh = nil
         cloudRefreshing = false
@@ -200,12 +239,22 @@ extension WorkspaceModel {
             }
             return
         }
-        let artifacts = details.artifacts.filter {
-            !resultsOnly || $0.attributes["fileType"].string.localizedCaseInsensitiveContains("result")
-                || $0.name.localizedCaseInsensitiveContains("xcresult")
-        }
+        let artifacts = resultsOnly ? details.testResultBundles : details.artifacts
         guard !artifacts.isEmpty else {
-            status = resultsOnly ? "No test-result artifacts in this run" : "No artifacts in this run"
+            let tests = details.actions.filter(\.isTest)
+            if !details.complete {
+                status = "Wait for build details to load"
+            } else if let problem = (resultsOnly ? tests : details.actions).flatMap(\.problems).first {
+                status = problem
+            } else if !resultsOnly {
+                status = "No artifacts in this run"
+            } else if tests.isEmpty {
+                status = "This run has no test action"
+            } else if tests.contains(where: \.action.active) {
+                status = "Test results aren't ready yet"
+            } else {
+                status = "No test-result artifacts in this run"
+            }
             return
         }
         showMenu(
@@ -220,7 +269,7 @@ extension WorkspaceModel {
         guard let cloud = cloudClient, let store = manager?.store else { return }
         load("Downloading \(artifact.name)... Esc or x cancels") {
             let destination = try store.artifactURL(run: run.id, artifact: artifact.id, name: artifact.name)
-            let file = try await cloud.download(artifact, for: run, page: self.cloudPage, to: destination)
+            let file = try await cloud.download(artifact, to: destination)
             try Task.checkCancellation()
             self.closeMenu()
             self.status = "Downloaded \(file.path)"
@@ -251,9 +300,12 @@ extension WorkspaceModel {
         cloudRaw.toggle()
         loadCloudLogs()
     }
-    func loadCloudLogs() {
+    /// Loads the selected run's logs for the raw view. An `automatic` load, after a refresh, waits for its turn
+    /// instead of cancelling a download or closing off an open menu.
+    func loadCloudLogs(automatic: Bool = false) {
+        guard !automatic || cloudMode && !loading && menu == nil && textPrompt == nil else { return }
         guard cloudRaw, let run = selectedCloud, cloudLogs[run.id] == nil,
-            let details = cloudDetails[run.id], let cloud = cloudClient, let store = manager?.store
+            let details = cloudDetails[run.id], details.complete, let cloud = cloudClient, let store = manager?.store
         else { return }
         let artifacts = details.artifacts.filter(\.isLog)
         load("Downloading build logs...") {
@@ -267,7 +319,7 @@ extension WorkspaceModel {
                     break
                 }
                 let path = try store.artifactURL(run: run.id, artifact: artifact.id, name: artifact.name)
-                let file = try await cloud.download(artifact, for: run, page: self.cloudPage, to: path)
+                let file = try await cloud.download(artifact, to: path)
                 try Task.checkCancellation()
                 var source = file
                 if file.pathExtension.lowercased() == "zip" {
@@ -283,6 +335,12 @@ extension WorkspaceModel {
                 text += excerpt.text
             }
             if truncated { text += "\n\nEarlier log content omitted. Open the downloaded artifact for complete logs." }
+            // A refresh can find new logs while these download.
+            let current = self.cloudDetails[run.id]?.artifacts.filter(\.isLog).map(\.logFingerprint)
+            guard current == artifacts.map(\.logFingerprint) else {
+                self.loadCloudLogs()
+                return
+            }
             self.cloudLogs[run.id] = text.isEmpty ? "No log artifacts available" : text
         }
     }

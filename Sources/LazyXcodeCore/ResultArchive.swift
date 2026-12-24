@@ -39,7 +39,10 @@ public enum ResultArchive {
             let size = UInt64(entry.uncompressedSize)
             guard size <= (4 << 30) - total else { throw AppError("Archive exceeds 4 GiB expanded size") }
             total += size
-            if let index = parts.firstIndex(where: { $0.hasSuffix(".xcresult") && !$0.hasPrefix(".") }) {
+            // Finder and ditto put extended attributes in a parallel tree with the same names.
+            if parts.first != "__MACOSX",
+                let index = parts.firstIndex(where: { $0.hasSuffix(".xcresult") && !$0.hasPrefix(".") })
+            {
                 bundles.insert(parts[...index].joined(separator: "/"))
             }
         }

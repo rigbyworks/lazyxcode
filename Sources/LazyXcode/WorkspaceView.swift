@@ -432,7 +432,8 @@ private struct StatusView: View {
     var body: some View {
         let status = OutputFormatter.sanitize(
             model.showingDevices && !model.loading
-                ? model.deviceStatus : model.cloudMode && !model.loading ? model.cloudStatus : model.status
+                ? model.deviceStatus
+                : model.cloudMode && !model.loading ? model.cloudNotice?.text ?? model.cloudStatus : model.status
         )
         .replacingOccurrences(of: "\n", with: " · ")
         HStack(spacing: 1) {
@@ -667,7 +668,8 @@ private struct OutputPane: View {
             : empty
                 ? "Ready"
                 : model.pageEnd != nil && !model.cloudMode
-                    ? "[ / ] pages · G live" : !model.follow ? "Paused · G follow" : active ? "Live" : "End"
+                    ? "[ / ] pages · G live"
+                    : !model.follow && !model.showingCloudSummary ? "Paused · G follow" : active ? "Live" : "End"
         Pane(
             title: "[3] Output · " + label, caption: state + " · " + position,
             focused: model.pane == 2, width: width, height: height
