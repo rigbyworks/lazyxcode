@@ -438,6 +438,7 @@ final class WorkspaceModel {
         recentDestinations = [:]
         // The project may have changed, so settings are asked for again.
         forgetBuildSettings()
+        restartDiscoveryClock()
         discovery?.cancel()
         discoveryID = UUID()
         let requestID = discoveryID
@@ -499,6 +500,7 @@ final class WorkspaceModel {
             refreshDestinations()
             return
         }
+        restartDiscoveryClock()
         destinationRefresh?.cancel()
         destinationRefreshID = UUID()
         destinationRefresh = nil
@@ -833,13 +835,14 @@ final class WorkspaceModel {
             loadHistorySummary(record)
         }
     }
+    /// Forgets how long the last queries took, so new ones aren't reported as slow from the start.
+    private func restartDiscoveryClock() {
+        discoveryWaitingSince = nil
+        if discoveryDelay != nil { discoveryDelay = nil }
+    }
     /// After 15 seconds, says how long Xcode has been listing schemes and destinations and what it may be waiting for.
     func explainSlowDiscovery(now: Date) {
-        guard discovery != nil || destinationRefresh != nil else {
-            discoveryWaitingSince = nil
-            if discoveryDelay != nil { discoveryDelay = nil }
-            return
-        }
+        guard discovery != nil || destinationRefresh != nil else { return restartDiscoveryClock() }
         let since = discoveryWaitingSince ?? now
         discoveryWaitingSince = since
         // Looking through the running processes every 5 seconds is enough.
