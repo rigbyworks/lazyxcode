@@ -13,7 +13,12 @@ private final class SetupProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let status = Self.status.withLock { $0 }
-        let body = #"{"data":[{"type":"ciProducts","id":"one","attributes":{"name":"App"}}],"links":{}}"#
+        let body: String
+        switch request.url?.lastPathComponent {
+        case "buildRuns": body = #"{"data":[{"id":"run","attributes":{"number":704}}]}"#
+        case "actions", "workflows": body = #"{"data":[]}"#
+        default: body = #"{"data":[{"type":"ciProducts","id":"one","attributes":{"name":"App"}}],"links":{}}"#
+        }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"])!
@@ -61,6 +66,40 @@ private final class Keys: CloudKeyStore, @unchecked Sendable {
 }
 
 @Suite(.serialized) @MainActor struct CloudSetupTests {
+    @Test func cloudSummaryShowsTheRunWhileLoadingAndRecoversFromFailureAndCancellation() async throws {
+        let fixture = try SetupFixture()
+        defer { fixture.remove() }
+        let model = fixture.model
+        model.cloudMode = true
+        model.cloudClient = model.makeCloudClient(
+            CloudCredentials(issuer: "issuer", keyID: "key", privateKey: fixture.key))
+        model.cloudPage.items = [CloudResource(.object(["id": "run", "attributes": .object(["number": 704])]))]
+
+        SetupProtocol.status.withLock { $0 = 403 }
+        defer { SetupProtocol.status.withLock { $0 = 200 } }
+        model.selectCloud("run")
+        #expect(model.displayedText.contains("XCODE CLOUD BUILD #704"))
+        #expect(model.displayedText.contains("Loading build details"))
+        await fixture.finish()
+        fixture.type("a")
+        #expect(model.displayedText.contains("HTTP 403"))
+        #expect(!model.displayedText.contains("Loading build details"))
+
+        SetupProtocol.status.withLock { $0 = 200 }
+        model.selectCloud("run")
+        let cancelled = model.pending
+        _ = fixture.view.handle(KeyPress(.escape))
+        await cancelled?.value
+        #expect(!model.displayedText.contains("Loading build details"))
+        #expect(model.displayedText.contains("[r]"))
+
+        fixture.type("r")
+        await model.cloudRefresh?.value
+        await fixture.finish()
+        #expect(model.displayedText.contains("ACTIONS (0)"))
+        #expect(!model.displayedText.contains("HTTP 403"))
+    }
+
     @Test func setupChecksTheKeyThenSavesItAndOffersToTrashTheFile() async throws {
         SetupProtocol.status.withLock { $0 = 200 }
         let fixture = try SetupFixture()

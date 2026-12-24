@@ -10,17 +10,20 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         var requests: [URLRequest] = []
         var forbidden = false
         var oversized = false
+        var responses: [String: String]?
     }
     static let state = Mutex(State())
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let forbidden = Self.state.withLock { state in
+        let (forbidden, responses) = Self.state.withLock { state in
             state.requests.append(request)
-            return state.forbidden
+            return (state.forbidden, state.responses)
         }
         let body: String
-        if request.url?.query == "page=2" {
+        if let responses {
+            body = responses[request.url!.path] ?? #"{"data":[]}"#
+        } else if request.url?.query == "page=2" {
             body = #"{"data":[{"type":"ciProducts","id":"two","attributes":{"name":"Second"}}],"links":{}}"#
         } else {
             body =
@@ -64,6 +67,29 @@ struct CloudTransportTests {
             Issue.record("Expected forbidden response")
         } catch { #expect(error.localizedDescription.contains("403")) }
         #expect(CloudProtocol.state.withLock { $0.requests.count } == 1)
+    }
+    @Test func pendingActionsStayInTheSummaryWithoutFetchingUnrelatedArtifacts() async throws {
+        let run = CloudResource(.object(["id": "run", "attributes": .object(["number": 704])]))
+        let page = CloudPage(items: [run], included: [], next: "")
+        CloudProtocol.state.withLock {
+            $0 = CloudProtocol.State(responses: [
+                "/v1/ciBuildRuns/run/actions": """
+                {"data":[
+                    {"id":"archive","attributes":{"name":"Archive","executionProgress":"RUNNING"}},
+                    {"id":"test","attributes":{"name":"Tests","actionType":"TEST","executionProgress":"PENDING"}}
+                ]}
+                """,
+                "/v1/ciBuildActions/archive/artifacts":
+                    #"{"data":[{"id":"current","attributes":{"fileName":"Build 704.zip"}}]}"#,
+                "/v1/ciBuildActions/test/artifacts":
+                    #"{"data":[{"id":"unrelated","attributes":{"fileName":"Build 408.zip"}}]}"#,
+            ])
+        }
+        let details = try await client().details(run, page: page)
+        #expect(details.text.contains("Tests  WAIT"))
+        #expect(details.artifacts.map(\.id) == ["current"])
+        let paths = CloudProtocol.state.withLock { $0.requests.compactMap { $0.url?.path } }
+        #expect(!paths.contains { $0.hasPrefix("/v1/ciBuildActions/test/") })
     }
     @Test func oversizedAPIResponsesAreRejectedWithoutRetry() async throws {
         CloudProtocol.state.withLock { $0 = CloudProtocol.State(oversized: true) }
