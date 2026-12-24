@@ -173,6 +173,8 @@ enum EntryPoint {
             terminalSession.reportResume()
             terminalSession.startObservingContinueSignal { [weak model] in model?.syncTerminalStatus(force: true) }
             terminalSession.beginPresenting()
+            let signals = stopXcodebuildOnTermination()
+            defer { for source in signals { source.cancel() } }
             do { try await SwiftTUILauncher.run(TerminalApplication(model: model)) } catch {
                 terminalSession.stopObservingContinueSignal()
                 terminalSession.endPresenting()
@@ -190,5 +192,25 @@ enum EntryPoint {
             FileHandle.standardError.write(Data("lazyxcode: \(error.localizedDescription)\n".utf8))
             exit(1)
         }
+    }
+}
+
+/// Stops xcodebuild at once when lazyxcode is told to end, since a busy Mac can take long to shut down the interface.
+///
+/// SwiftTUI handles SIGTERM. SIGHUP, from closing the terminal, would end lazyxcode immediately and leave xcodebuild
+/// running without it, so shut down as for SIGTERM, and exit anyway if that takes too long without a terminal.
+private func stopXcodebuildOnTermination() -> [any DispatchSourceSignal] {
+    // Unlike SIG_IGN, a handler isn't inherited by the commands we start.
+    signal(SIGHUP) { _ in }
+    return [SIGHUP, SIGTERM].map { number in
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
+        source.setEventHandler {
+            CommandRunner.stopXcodebuild()
+            guard number == SIGHUP else { return }
+            kill(getpid(), SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { _exit(128 + SIGHUP) }
+        }
+        source.resume()
+        return source
     }
 }

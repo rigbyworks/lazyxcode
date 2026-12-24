@@ -90,6 +90,9 @@ extension WorkspaceModel {
     func requestQuit() -> Bool {
         guard hasActiveActivities || simulatorCreation != nil || captureTask != nil else {
             quitRequested = true
+            // Don't leave Xcode's queries to the shutdown, which waits for the interface to end.
+            discovery?.cancel()
+            destinationRefresh?.cancel()
             return true
         }
         showMenu(

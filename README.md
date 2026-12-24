@@ -59,7 +59,7 @@ lazyxcode finds the `.xcworkspace` or `.xcodeproj` in the current directory. If 
 - **Build configurations** such as Release for build, run, and test, chosen per scheme without editing it.
 - **Concurrent builds** for different scheme and destination pairs. Like Xcode, a project's builds share one DerivedData, so switching simulators or configurations is an incremental build. A second copy is made only while two builds run at once.
 - **Xcode Cloud** (optional, read-only): browse runs, logs, test results, and artifacts.
-- **Fast startup** shows saved schemes and destinations for up to 60 days while Xcode refreshes both in the background. On a first visit, lazyxcode reads shared schemes or uses a project's single app target to start loading destinations early.
+- **Fast startup** shows saved schemes and destinations for up to 60 days while Xcode refreshes both in the background. Git worktrees of a repository share them, so a new worktree starts with the choices found in the others. On a first visit, lazyxcode reads shared schemes or uses a project's single app target to start loading destinations early.
 
 ## Usage
 
@@ -470,6 +470,7 @@ In terminals that support the [Program Status Protocol](https://www.superlogical
 
 - **The package won't compile.** Check `swift --version`. Building lazyxcode requires Swift 6.4.
 - **Discovery or builds fail.** Check `xcode-select -p` and `xcodebuild -version`. Select a full Xcode install rather than the Command Line Tools, make sure the scheme is shared, and install a compatible simulator runtime. Then press `R`.
+- **Schemes or destinations keep loading.** After 15 seconds, the status line says how long Xcode has taken and what it may be waiting for. If git is waiting to sign in, macOS may be showing a keychain prompt on that Mac's own screen, which you can't see over SSH. Other package fetches wait behind it. To avoid the prompt for GitHub, have git use only `gh`: add an empty `helper =` line before `helper = !gh auth git-credential` under `[credential "https://github.com"]` in your git config.
 - **Xcode could not resolve the project's Swift packages.** Press `p`, then Enter, choose **Reset package cache**, and press `R` after it finishes to reload schemes and destinations. If discovery still fails, use File > Packages > Reset Package Caches in Xcode to clear its separate cache. For private packages, check that this Mac can sign in to the repository.
 - **A scheme or device is missing.** If the first lookup fails or returns no destinations, lazyxcode keeps your saved choices and retries after two seconds. Opening **Target** during that wait retries immediately. Press `R` to refresh both schemes and destinations.
 - **Results or coverage are missing.** Press `i` for the full log path, or `v` to read the raw output.

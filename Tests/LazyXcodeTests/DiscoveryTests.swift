@@ -12,15 +12,15 @@ private actor DiscoveryRunner: CommandRunning {
     let fail: Bool
     let holdSchemes: Bool
     private var released = false
-    private var schemeRelease: CheckedContinuation<Void, Never>?
+    private var schemeReleases: [CheckedContinuation<Void, Never>] = []
     init(fail: Bool = false, holdSchemes: Bool = false) {
         self.fail = fail
         self.holdSchemes = holdSchemes
     }
     func releaseSchemes() {
         released = true
-        schemeRelease?.resume()
-        schemeRelease = nil
+        for release in schemeReleases { release.resume() }
+        schemeReleases = []
     }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
         if fail { throw AppError("Discovery unavailable") }
@@ -28,7 +28,7 @@ private actor DiscoveryRunner: CommandRunning {
         if arguments.contains("-list") {
             schemeCalls += 1
             if holdSchemes && !released {
-                await withCheckedContinuation { schemeRelease = $0 }
+                await withCheckedContinuation { schemeReleases.append($0) }
             }
             return Data(#"{"project":{"schemes":["App","New"]}}"#.utf8)
         }
@@ -505,5 +505,45 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
     await model.pending?.value
     #expect(model.status.contains("changed"))
     #expect(model.menu == nil)
+    await model.shutdown()
+}
+
+@Test @MainActor func slowDiscoverySaysWhatItMayBeWaitingFor() async {
+    let runner = DiscoveryRunner(holdSchemes: true)
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
+    model.gitSignInIsWaiting = { false }
+    model.reload()
+    while await runner.schemeCalls == 0 { await Task.yield() }
+    model.explainSlowDiscovery(now: now)
+    model.explainSlowDiscovery(now: now.addingTimeInterval(14))
+    #expect(model.discoveryDelay == nil)
+    model.explainSlowDiscovery(now: now.addingTimeInterval(16))
+    #expect(model.status.hasPrefix("Loading schemes... 15s · Xcode is waiting on packages"))
+    model.gitSignInIsWaiting = { true }
+    model.explainSlowDiscovery(now: now.addingTimeInterval(21))
+    #expect(model.status.hasPrefix("Loading schemes... 20s · Git may need a keychain prompt"))
+
+    // New queries start their own count.
+    let restarts: [@MainActor () -> Void] = [{ model.reload() }, { model.chooseScheme("New") }]
+    for (index, restart) in restarts.enumerated() {
+        let start = now.addingTimeInterval(Double(100 * (index + 1)))
+        model.explainSlowDiscovery(now: start)
+        #expect(model.discoveryDelay != nil)
+        restart()
+        #expect(model.discoveryDelay == nil)
+        model.explainSlowDiscovery(now: start)
+        model.explainSlowDiscovery(now: start.addingTimeInterval(14))
+        #expect(model.discoveryDelay == nil)
+    }
+
+    await runner.releaseSchemes()
+    await model.discovery?.value
+    await model.destinationRefresh?.value
+    model.explainSlowDiscovery(now: now.addingTimeInterval(30))
+    #expect(model.discoveryDelay == nil)
+    #expect(model.status == "Ready")
     await model.shutdown()
 }

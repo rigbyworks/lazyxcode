@@ -38,3 +38,40 @@ import Testing
     cache.saveSchemes(["Recovered"])
     #expect(cache.schemes() == ["Recovered"])
 }
+
+@Test func worktreesOfARepositoryShareDiscoveredChoices() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func write(_ text: String, _ path: String) throws {
+        let file = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+    }
+    func cache(_ project: String) throws -> DiscoveryCache {
+        let path = root.appendingPathComponent(project)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        let container = Container(kind: .project, name: path.lastPathComponent, path: path.path)
+        return DiscoveryCache(
+            store: ProjectStore(
+                container: container, stateRoot: root.appendingPathComponent("state"),
+                cacheRoot: root.appendingPathComponent("cache")))
+    }
+    try write("ref: refs/heads/main", "main/.git/HEAD")
+    try write("../..\n", "main/.git/worktrees/feature/commondir")
+    try write("gitdir: \(root.path)/main/.git/worktrees/feature\n", "feature/.git")
+    try write("ref: refs/heads/main", "other/.git/HEAD")
+
+    let destinations = [Destination(id: "phone", name: "iPhone", platform: "iOS Simulator")]
+    try cache("main/App.xcodeproj").saveSchemes(["App"])
+    try cache("main/App.xcodeproj").saveDestinations(destinations, scheme: "App")
+    let worktree = try cache("feature/App.xcodeproj")
+    #expect(worktree.schemes() == ["App"])
+    #expect(worktree.destinations(scheme: "App") == destinations)
+    #expect(try cache("other/App.xcodeproj").schemes() == nil)
+    #expect(try cache("feature/Sub/App.xcodeproj").schemes() == nil)
+
+    // A checkout's own results come before another's.
+    worktree.saveSchemes(["App", "New"])
+    try cache("main/App.xcodeproj").saveSchemes(["App"])
+    #expect(worktree.schemes() == ["App", "New"])
+}
