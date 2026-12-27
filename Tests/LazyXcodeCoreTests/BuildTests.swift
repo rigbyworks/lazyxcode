@@ -70,6 +70,8 @@ actor BlockingRunner: CommandRunning {
 
 @Test(arguments: [
     "echo ready; sleep 60",
+    // Like SwiftPM's git, the child leads its own process group, and here it holds the pipe too.
+    "/usr/bin/perl -e '$| = 1; setpgrp(0, 0); print qq(ready\\n); sleep 60' & wait",
     "trap 'exit 0' TERM; /bin/sh -c 'trap \"\" TERM; echo ready; exec sleep 10' & wait",
 ])
 func runnerCancellationTerminatesProcessAndDrainsPipe(script: String) async throws {

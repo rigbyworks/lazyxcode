@@ -232,6 +232,8 @@ final class WorkspaceModel {
     @ObservationIgnored var historyLoad: Task<Void, Never>?
     @ObservationIgnored var queuedRequests: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var shuttingDown = false
+    /// Set when a signal asks lazyxcode to end, before the interface has.
+    var ending = false
     @ObservationIgnored var pendingID = UUID()
     @ObservationIgnored var outputVersion = -1
     @ObservationIgnored var outputRecordID: String?
@@ -252,6 +254,11 @@ final class WorkspaceModel {
     /// Set while the first destination query for a newly chosen scheme runs with nothing to show yet.
     @ObservationIgnored var awaitingFirstDestinations = false
     @ObservationIgnored var retryInitialDestinations = false
+    /// Since when Xcode has been listing schemes or destinations.
+    @ObservationIgnored var discoveryWaitingSince: Date?
+    /// Why Xcode is taking long to list schemes or destinations, for the status line.
+    var discoveryDelay: String?
+    @ObservationIgnored var gitSignInIsWaiting: @Sendable () -> Bool = { RunningProcesses.gitSignInIsWaiting() }
     /// Shown once in place of the first "Ready", which would otherwise replace it at once.
     @ObservationIgnored var startupNotice: String?
 
@@ -291,7 +298,8 @@ final class WorkspaceModel {
     var coverage: Bool { preferences.coverageDisabled[container.path] != true }
     var title: String { cloudMode ? "Xcode Cloud · read-only" : "Local" }
     var discoveryCache: DiscoveryCache? { manager.map { DiscoveryCache(store: $0.store) } }
-    var discoveryStatus: String? {
+    var discoveryStatus: String? { discoveryWork.map { $0 + (discoveryDelay ?? "") } }
+    private var discoveryWork: String? {
         if discovery != nil && destinationRefresh != nil {
             return schemes.isEmpty || destinations.isEmpty
                 ? "Loading schemes and destinations..." : "Refreshing schemes and destinations..."
@@ -432,6 +440,7 @@ final class WorkspaceModel {
         recentDestinations = [:]
         // The project may have changed, so settings are asked for again.
         forgetBuildSettings()
+        restartDiscoveryClock()
         discovery?.cancel()
         discoveryID = UUID()
         let requestID = discoveryID
@@ -493,6 +502,7 @@ final class WorkspaceModel {
             refreshDestinations()
             return
         }
+        restartDiscoveryClock()
         destinationRefresh?.cancel()
         destinationRefreshID = UUID()
         destinationRefresh = nil
@@ -771,7 +781,7 @@ final class WorkspaceModel {
         return request
     }
     func tick() {
-        guard !shuttingDown else { return }
+        guard !shuttingDown, !ending else { return }
         defer { syncTerminalStatus() }
         let now = Date()
         if Int(now.timeIntervalSince1970) != Int(clock.timeIntervalSince1970) { clock = now }
@@ -779,6 +789,7 @@ final class WorkspaceModel {
         if wasActive && !active { refreshCacheSize() }
         wasActive = active
         updateUnifiedLogs(now: now)
+        explainSlowDiscovery(now: now)
         // A scheme or destination chosen since, or a reload, needs settings the view hasn't asked for.
         if settingsBrowser != nil { ensureBuildSettings() }
         if !cloudMode {
@@ -825,6 +836,27 @@ final class WorkspaceModel {
             outputVersion = Int.max
             loadHistorySummary(record)
         }
+    }
+    /// Forgets how long the last queries took, so new ones aren't reported as slow from the start.
+    private func restartDiscoveryClock() {
+        discoveryWaitingSince = nil
+        if discoveryDelay != nil { discoveryDelay = nil }
+    }
+    /// After 15 seconds, says how long Xcode has been listing schemes and destinations and what it may be waiting for.
+    func explainSlowDiscovery(now: Date) {
+        guard discovery != nil || destinationRefresh != nil else { return restartDiscoveryClock() }
+        let since = discoveryWaitingSince ?? now
+        discoveryWaitingSince = since
+        // Looking through the running processes every 5 seconds is enough.
+        let seconds = Int(now.timeIntervalSince(since)) / 5 * 5
+        let elapsed = " \(seconds)s · "
+        guard seconds >= 15, discoveryDelay?.hasPrefix(elapsed) != true else { return }
+        discoveryDelay =
+            elapsed
+            + (gitSignInIsWaiting()
+                ? "Git may need a keychain prompt answered on this Mac"
+                : "Xcode is waiting on packages or another build")
+        updateDestinationStatus(recovering: false)
     }
     func resetOutput() {
         pausedOutput = nil
@@ -1301,6 +1333,13 @@ final class WorkspaceModel {
                 + (selectedRecord?.archivePath.map { "\nArchive: \($0)" } ?? "")
                 + (selectedRecord?.export.map { "\nExported: \($0.file ?? "Not yet")" } ?? "")
         )
+    }
+    /// Stops everything that keeps the interface drawing. SwiftTUI handles a signal only once no frame is due, which on
+    /// a busy Mac may never happen while a spinner runs.
+    func stopUpdating() {
+        ending = true
+        discovery?.cancel()
+        destinationRefresh?.cancel()
     }
     func shutdown() async {
         shuttingDown = true
