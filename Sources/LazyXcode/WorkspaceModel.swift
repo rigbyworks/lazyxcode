@@ -232,6 +232,8 @@ final class WorkspaceModel {
     @ObservationIgnored var historyLoad: Task<Void, Never>?
     @ObservationIgnored var queuedRequests: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var shuttingDown = false
+    /// Set when a signal asks lazyxcode to end, before the interface has.
+    var ending = false
     @ObservationIgnored var pendingID = UUID()
     @ObservationIgnored var outputVersion = -1
     @ObservationIgnored var outputRecordID: String?
@@ -779,7 +781,7 @@ final class WorkspaceModel {
         return request
     }
     func tick() {
-        guard !shuttingDown else { return }
+        guard !shuttingDown, !ending else { return }
         defer { syncTerminalStatus() }
         let now = Date()
         if Int(now.timeIntervalSince1970) != Int(clock.timeIntervalSince1970) { clock = now }
@@ -1331,6 +1333,13 @@ final class WorkspaceModel {
                 + (selectedRecord?.archivePath.map { "\nArchive: \($0)" } ?? "")
                 + (selectedRecord?.export.map { "\nExported: \($0.file ?? "Not yet")" } ?? "")
         )
+    }
+    /// Stops everything that keeps the interface drawing. SwiftTUI handles a signal only once no frame is due, which on
+    /// a busy Mac may never happen while a spinner runs.
+    func stopUpdating() {
+        ending = true
+        discovery?.cancel()
+        destinationRefresh?.cancel()
     }
     func shutdown() async {
         shuttingDown = true

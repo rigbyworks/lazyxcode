@@ -7,6 +7,24 @@ struct WorkspaceView: View {
     var live = true
 
     var body: some View {
+        Group {
+            // Nothing here may change, or SwiftTUI keeps drawing instead of ending.
+            if model.ending { Text("Stopping...").foregroundStyle(.muted) } else { workspace }
+        }
+        .onTerminationRequest { request in
+            // The foreground child receives Ctrl-C too. Let it handle the interrupt.
+            request == .signal("SIGINT") && model.debugging ? .cancel : .allow
+        }
+        .task {
+            guard live else { return }
+            while !Task.isCancelled {
+                model.tick()
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+            }
+        }
+    }
+
+    private var workspace: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let height = geometry.size.height
@@ -72,17 +90,6 @@ struct WorkspaceView: View {
                 model.outputWidth = layout.outputWidth
                 model.outputHeight = layout.outputHeight
                 return handle(key)
-            }
-        }
-        .onTerminationRequest { request in
-            // The foreground child receives Ctrl-C too. Let it handle the interrupt.
-            request == .signal("SIGINT") && model.debugging ? .cancel : .allow
-        }
-        .task {
-            guard live else { return }
-            while !Task.isCancelled {
-                model.tick()
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
             }
         }
     }

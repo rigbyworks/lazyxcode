@@ -547,3 +547,27 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
     #expect(model.status == "Ready")
     await model.shutdown()
 }
+
+@Test @MainActor func aTerminationSignalStopsQueriesRetriesAndRedrawing() async {
+    let runner = DiscoveryRunner(fail: true)
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: runner)))
+    model.chooseScheme("App")
+    let refresh = model.destinationRefresh
+    model.stopUpdating()
+    await refresh?.value
+    // A query stopped by the signal must not be retried, and the clock must not redraw the window.
+    model.retryInitialDestinations = true
+    model.lastDestinationRefresh = .distantPast
+    let clock = model.clock
+    model.clock = clock.addingTimeInterval(-60)
+    model.tick()
+    #expect(model.destinationRefresh == nil)
+    #expect(model.clock == clock.addingTimeInterval(-60))
+    let screen = RenderOnce.render(WorkspaceView(model: model, live: false).frame(width: 110, height: 28), width: 110)
+    #expect(screen.contains("Stopping..."))
+    #expect(!screen.contains("[1] Build"))
+    await model.shutdown()
+}
