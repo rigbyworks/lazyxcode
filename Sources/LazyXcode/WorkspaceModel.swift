@@ -76,6 +76,13 @@ final class WorkspaceModel {
     /// What the last command in Cloud mode reported. The status line shows it in place of `cloudStatus` until the
     /// selection changes or a later refresh.
     var cloudNotice: (text: String, at: Date)?
+    /// Sets `status` from a background lookup of schemes, destinations, or configurations. One that finishes after
+    /// switching to Cloud isn't that mode's news, so it leaves `cloudNotice` alone.
+    private func setLookupStatus(_ text: String) {
+        let notice = cloudNotice
+        status = text
+        cloudNotice = notice
+    }
     var pane = 0
     var cleanStatusBar = false
     var recording: Recording?
@@ -466,7 +473,7 @@ final class WorkspaceModel {
             destinationRefresh = nil
             refreshDestinations(force: true)
         }
-        status = schemes.isEmpty ? "Loading schemes..." : "Refreshing schemes and destinations..."
+        setLookupStatus(schemes.isEmpty ? "Loading schemes..." : "Refreshing schemes and destinations...")
         discovery = Task {
             defer {
                 if requestID == discoveryID {
@@ -489,11 +496,13 @@ final class WorkspaceModel {
                 let selected = found.contains(remembered) ? remembered : found.first ?? ""
                 if selected != scheme || selected.isEmpty { chooseScheme(selected) }
                 if found.isEmpty {
-                    status = "No schemes. Share a scheme in Xcode and press R."
+                    setLookupStatus("No schemes. Share a scheme in Xcode and press R.")
                 } else if destinationRefresh == nil {
                     updateDestinationStatus(recovering: false)
                 }
-            } catch { if !Task.isCancelled && token == generation { status = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled && token == generation { setLookupStatus(error.localizedDescription) }
+            }
         }
     }
     func chooseScheme(_ value: String) {
@@ -523,7 +532,7 @@ final class WorkspaceModel {
         }
         lastDestinationRefresh = recent?.refreshedAt ?? .distantPast
         if !value.isEmpty {
-            status = destinations.isEmpty ? "Loading destinations..." : "Refreshing destinations..."
+            setLookupStatus(destinations.isEmpty ? "Loading destinations..." : "Refreshing destinations...")
             refreshDestinations()
             updateDestinationStatus()
         }
@@ -570,7 +579,7 @@ final class WorkspaceModel {
             } catch {
                 if !Task.isCancelled && token == generation && requestID == destinationRefreshID {
                     retryInitialDestinations = firstLookup
-                    status = "Destination refresh failed: \(error.localizedDescription)"
+                    setLookupStatus("Destination refresh failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -588,11 +597,11 @@ final class WorkspaceModel {
         if status == "Ready" || status.hasPrefix("Loading") || status.hasPrefix("Refreshing")
             || status.hasPrefix("No compatible") || recovering && status.hasPrefix("Destination refresh failed")
         {
-            status =
+            setLookupStatus(
                 discoveryStatus
-                ?? (destinations.isEmpty
-                    ? "No compatible destinations. Install a simulator runtime or connect a device."
-                    : startupNotice.take() ?? "Ready")
+                    ?? (destinations.isEmpty
+                        ? "No compatible destinations. Install a simulator runtime or connect a device."
+                        : startupNotice.take() ?? "Ready"))
         }
     }
     /// Reads the project's configurations again, then forgets a chosen one that the project no longer has.
@@ -611,7 +620,8 @@ final class WorkspaceModel {
             if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
                 preferences.configurations[configurationKey] = nil
                 savePreferences()
-                status = "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default."
+                setLookupStatus(
+                    "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default.")
             }
             if var menu, menu.title == "Configuration" {
                 let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
