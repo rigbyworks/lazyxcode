@@ -514,8 +514,10 @@ final class WorkspaceModel {
         destinations = value.isEmpty ? [] : recent?.destinations ?? discoveryCache?.destinations(scheme: value) ?? []
         destinationID = preferences.simulators[container.path + "\0" + scheme] ?? ""
         // Only a live list can rule out a remembered device missing from the disk cache.
-        if let first = destinations.first, destinationID.isEmpty || (recent != nil && destination == nil) {
-            destinationID = first.id
+        if let fallback = Self.defaultDestination(in: destinations),
+            destinationID.isEmpty || (recent != nil && destination == nil)
+        {
+            destinationID = fallback.id
         }
         awaitingFirstDestinations = !value.isEmpty && destination == nil
         updateDestinationMenu()
@@ -564,8 +566,10 @@ final class WorkspaceModel {
                 recentDestinations[scheme] = found.isEmpty ? nil : (found, destinationClock())
                 cache?.saveDestinations(found, scheme: scheme)
                 destinations = found
-                if let first = found.first, !found.contains(where: { $0.id == destinationID }) {
-                    destinationID = first.id
+                if let fallback = Self.defaultDestination(in: found),
+                    !found.contains(where: { $0.id == destinationID })
+                {
+                    destinationID = fallback.id
                 }
                 updateDestinationMenu()
                 updateDestinationStatus()
@@ -577,6 +581,11 @@ final class WorkspaceModel {
             }
         }
         updateDestinationStatus(recovering: false)
+    }
+    /// The target to use when none is chosen or the chosen one is gone. Never a physical device, so an app is only
+    /// built for or installed on one that the user picked.
+    private static func defaultDestination(in destinations: [Destination]) -> Destination? {
+        destinations.first { $0.physical != true }
     }
     private func updateDestinationMenu() {
         guard var menu, menu.title == "Destination" else { return }
