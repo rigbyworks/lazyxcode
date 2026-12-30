@@ -306,6 +306,20 @@ func discoveryShowsBrailleSpinnerUntilSuccessOrFailure(fail: Bool) async {
     await model.shutdown()
 }
 
+@Test(arguments: [false, true]) @MainActor
+func lookupsThatFinishInCloudModeLeaveItsStatusLineAlone(fail: Bool) async {
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: DiscoveryRunner(fail: fail))))
+    model.chooseScheme("New")
+    model.cloudMode = true
+    await model.destinationRefresh?.value
+    #expect(model.status == (fail ? "Destination refresh failed: Discovery unavailable" : "Ready"))
+    #expect(model.cloudNotice == nil)
+    await model.shutdown()
+}
+
 @Test @MainActor func reselectingCurrentSchemeReusesFreshDestinations() async {
     let runner = DiscoveryRunner()
     let model = isolated(

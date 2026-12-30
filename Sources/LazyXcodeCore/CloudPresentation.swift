@@ -16,14 +16,17 @@ extension CloudResource {
         attributes["fileType"].string.localizedCaseInsensitiveContains("log")
             || ["log", "txt"].contains(URL(fileURLWithPath: name).pathExtension.lowercased())
     }
+    public var isResultBundle: Bool {
+        attributes["fileType"].string == "RESULT_BUNDLE" || name.localizedCaseInsensitiveContains("xcresult")
+    }
     public var logFingerprint: String { id + ":" + String(Int64(attributes["fileSize"].number)) }
+    func date(_ key: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: attributes[key].string)
+            ?? ISO8601DateFormatter().date(from: attributes[key].string)
+    }
     public func duration(now: Date = Date()) -> TimeInterval {
-        func date(_ key: String) -> Date? {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return formatter.date(from: attributes[key].string)
-                ?? ISO8601DateFormatter().date(from: attributes[key].string)
-        }
         guard let start = date("startedDate") ?? date("createdDate") else { return 0 }
         return max(0, (date("finishedDate") ?? (active ? now : start)).timeIntervalSince(start))
     }
@@ -42,6 +45,16 @@ extension CloudPage {
             items = page.items + items.filter { !fresh.contains($0.id) }
             if !hasOlderPages { next = page.next }
         }
+        include(page)
+    }
+    /// Replaces runs already in the list, leaving its order and paging alone.
+    public mutating func update(_ page: CloudPage) {
+        for run in page.items {
+            if let index = items.firstIndex(where: { $0.id == run.id }) { items[index] = run }
+        }
+        include(page)
+    }
+    private mutating func include(_ page: CloudPage) {
         let newReferences = Set(page.included.map { $0.value["type"].string + ":" + $0.id })
         included = page.included + included.filter { !newReferences.contains($0.value["type"].string + ":" + $0.id) }
     }
@@ -49,22 +62,8 @@ extension CloudPage {
 
 public struct ExpiredArtifactURL: Error, Sendable {}
 
-extension CloudClient {
-    public func download(_ artifact: CloudResource, for run: CloudResource, page: CloudPage, to destination: URL)
-        async throws -> URL
-    {
-        do { return try await download(artifact, to: destination) } catch is ExpiredArtifactURL {
-            let fresh = try await details(run, page: page)
-            guard let replacement = fresh.artifacts.first(where: { $0.id == artifact.id }) else {
-                throw AppError("Artifact is no longer available in this Cloud run")
-            }
-            return try await download(replacement, to: destination)
-        }
-    }
-}
-
 extension CloudDetails {
-    public static func summary(run: CloudResource, page: CloudPage) -> String {
+    public static func summary(run: CloudResource, page: CloudPage, now: Date = Date()) -> String {
         var lines = ["XCODE CLOUD BUILD #\(Int(run.attributes["number"].number))"]
         lines.append("Workflow       " + (page.related(run, "workflow")?.name ?? "-"))
         for (label, relationship, commitKey) in [
@@ -89,23 +88,30 @@ extension CloudDetails {
             run.attributes["startedDate"].string.isEmpty
             ? run.attributes["createdDate"].string : run.attributes["startedDate"].string
         if !started.isEmpty { lines.append("Started        " + started) }
-        lines.append("Status         \(run.statusLabel) · \(BuildOutput.duration(run.duration()))")
+        lines.append("Status         \(run.statusLabel) · \(BuildOutput.duration(run.duration(now: now)))")
         return lines.joined(separator: "\n")
     }
-    static func format(
-        run: CloudResource, page: CloudPage,
-        actions: [(CloudResource, [CloudResource], [CloudResource], [CloudResource])]
-    ) -> CloudDetails {
-        var lines = [summary(run: run, page: page), "", "ACTIONS (\(actions.count))"]
+    /// Whether nothing here can still change, so refreshes needn't load it again. Results can arrive shortly after a
+    /// build finishes, so it stays open for a few minutes.
+    public func settled(for run: CloudResource) -> Bool {
+        guard complete, run == self.run, !run.active,
+            !actions.contains(where: { $0.action.active || !$0.problems.isEmpty })
+        else { return false }
+        guard let finished = run.date("finishedDate") else { return true }
+        return loadedAt.timeIntervalSince(finished) >= 300
+    }
+    /// The build summary. The run comes from the latest refresh, which can be newer than these details.
+    public func text(run: CloudResource, page: CloudPage, now: Date = Date()) -> String {
+        var lines = [Self.summary(run: run, page: page, now: now), "", "ACTIONS (\(actions.count))"]
         var diagnostics: [String] = []
         var seen = Set<String>()
-        var results: [CloudResource] = []
-        var artifacts: [CloudResource] = []
-        for (action, issues, tests, files) in actions {
+        for details in actions {
+            let action = details.action
             let marker = ["OK": "✓", "FAIL": "✗", "RUN": "●"][action.statusLabel] ?? "○"
             lines.append(
-                "  \(marker) \(action.name)  \(action.statusLabel)  \(BuildOutput.duration(action.duration()))")
-            for issue in issues {
+                "  \(marker) \(action.name)  \(action.statusLabel)  \(BuildOutput.duration(action.duration(now: now)))")
+            lines += details.problems.map { "    \($0)" }
+            for issue in details.issues {
                 let attr = issue.attributes
                 let source = attr["fileSource"]
                 let path = source["path"].string
@@ -115,27 +121,14 @@ extension CloudDetails {
                 let text = "  \(attr["issueType"].string.lowercased()): \(location) — \(attr["message"].string)"
                 if seen.insert(text).inserted { diagnostics.append(text) }
             }
-            results += tests
-            artifacts += files
         }
-        if !diagnostics.isEmpty { lines += ["", "DIAGNOSTICS (\(diagnostics.count))"] + diagnostics }
-        if actions.contains(where: { $0.0.attributes["actionType"].string == "TEST" }) {
-            let passed = results.filter { ["PASSED", "SUCCESS", "SUCCEEDED"].contains($0.attributes["status"].string) }
-                .count
-            let skipped = results.filter { $0.attributes["status"].string == "SKIPPED" }.count
-            let failures = results.filter {
-                !["PASSED", "SUCCESS", "SUCCEEDED", "SKIPPED"].contains($0.attributes["status"].string)
-            }
-            lines += [
-                "", "TESTS",
-                results.isEmpty
-                    ? "  Waiting for test results..."
-                    : "  \(passed) passed, \(failures.count) failed, \(skipped) skipped",
-            ]
-            lines += failures.map {
-                "  ✗ \($0.attributes["className"].string).\($0.name)  \(BuildOutput.duration($0.attributes["duration"].number))"
-            }
+        if !diagnostics.isEmpty {
+            let more = actions.contains(where: \.moreIssues) ? "+" : ""
+            lines += ["", "DIAGNOSTICS (\(diagnostics.count)\(more))"] + diagnostics
         }
+        lines += testLines
+        guard complete else { return lines.joined(separator: "\n") }
+        let artifacts = artifacts
         lines += ["", "ARTIFACTS (\(artifacts.count))"]
         lines += artifacts.map {
             "  \($0.name)  \(ByteCountFormatter.string(fromByteCount: Int64($0.attributes["fileSize"].number), countStyle: .file))"
@@ -144,6 +137,36 @@ extension CloudDetails {
             lines.append(run.active ? "  Artifacts appear when actions finish" : "  No artifacts available")
         }
         lines += ["", "[a] Download artifact  [v] Raw logs  [Enter] Test results"]
-        return CloudDetails(text: lines.joined(separator: "\n"), artifacts: artifacts)
+        return lines.joined(separator: "\n")
+    }
+    private var testLines: [String] {
+        let actions = actions.filter { $0.isTest && $0.loaded }
+        guard !actions.isEmpty else { return [] }
+        let results = actions.flatMap(\.tests)
+        guard !results.isEmpty else {
+            if actions.contains(where: { !$0.problems.isEmpty }) { return [] }
+            let waiting = actions.contains { $0.action.active }
+            return ["", "TESTS", waiting ? "  Waiting for test results..." : "  No test results"]
+        }
+        func count(_ statuses: Set<String>) -> Int {
+            results.count { statuses.contains($0.attributes["status"].string) }
+        }
+        let passing: Set = ["PASSED", "SUCCESS", "SUCCEEDED"]
+        let failures = results.filter {
+            !passing.union(["SKIPPED", "EXPECTED_FAILURE"]).contains($0.attributes["status"].string)
+        }
+        let expected = count(["EXPECTED_FAILURE"])
+        var lines = [
+            "", "TESTS",
+            "  \(count(passing)) passed, \(failures.count) failed, \(count(["SKIPPED"])) skipped"
+                + (expected > 0 ? ", \(expected) failed as expected" : "")
+                + (actions.contains(where: \.moreTests) ? " (first \(results.count) tests)" : ""),
+        ]
+        lines += failures.map { test in
+            // Each destination ran the test at the same time as the others.
+            let duration = test.attributes["destinationTestResults"].array.map { $0["duration"].number }.max() ?? 0
+            return "  ✗ \(test.attributes["className"].string).\(test.name)  \(BuildOutput.duration(duration))"
+        }
+        return lines
     }
 }

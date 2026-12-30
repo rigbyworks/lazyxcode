@@ -576,7 +576,9 @@ func settingActionsOpenTheirPickerFromEveryPane(pane: Int) async {
     model.cloudPage.items = [CloudResource(.object(["id": .string("run")]))]
     let artifact = CloudResource(
         .object(["id": .string("file"), "attributes": .object(["fileName": .string("App.zip")])]))
-    model.cloudDetails["run"] = CloudDetails(text: "", artifacts: [artifact])
+    model.cloudDetails["run"] = CloudDetails(
+        run: model.cloudPage.items[0],
+        actions: [CloudActionDetails(action: CloudResource(.object([:])), artifacts: [artifact], loaded: true)])
     type("e")
     #expect(model.launchForm == nil)
     type("a")

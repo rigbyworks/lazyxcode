@@ -70,7 +70,19 @@ final class WorkspaceModel {
     var sanitizers = Sanitizers() { didSet { sanitizerRevision += 1 } }
     var pinSanitizers = false { didSet { sanitizerRevision += 1 } }
     @ObservationIgnored private var sanitizerRevision = 0
-    var status = "Loading schemes and destinations..."
+    var status = "Loading schemes and destinations..." {
+        didSet { if cloudMode { cloudNotice = (status, Date()) } }
+    }
+    /// What the last command in Cloud mode reported. The status line shows it in place of `cloudStatus` until the
+    /// selection changes or a later refresh.
+    var cloudNotice: (text: String, at: Date)?
+    /// Sets `status` from a background lookup of schemes, destinations, or configurations. One that finishes after
+    /// switching to Cloud isn't that mode's news, so it leaves `cloudNotice` alone.
+    private func setLookupStatus(_ text: String) {
+        let notice = cloudNotice
+        status = text
+        cloudNotice = notice
+    }
     var pane = 0
     var cleanStatusBar = false
     var recording: Recording?
@@ -220,6 +232,8 @@ final class WorkspaceModel {
     @ObservationIgnored var destinationRefreshID = UUID()
     @ObservationIgnored var pending: Task<Void, Never>?
     @ObservationIgnored var cloudRefresh: Task<Void, Never>?
+    /// Loads the selected run's details. Separate from `pending`, so a refresh doesn't block or cancel anything else.
+    @ObservationIgnored var cloudDetailTask: Task<Void, Never>?
     @ObservationIgnored var cloudClient: CloudClient?
     /// Where the setup form saves the App Store Connect key. Tests use one in memory.
     @ObservationIgnored var cloudKeys: any CloudKeyStore = KeychainKeyStore()
@@ -397,6 +411,7 @@ final class WorkspaceModel {
         selectedCloudID = nil
         cloudProducts = []
         cloudWorkflows = []
+        cancelCloudDetails()
         cloudDetailLoad = nil
         cloudDetails = [:]
         cloudLogs = [:]
@@ -467,7 +482,7 @@ final class WorkspaceModel {
             destinationRefresh = nil
             refreshDestinations(force: true)
         }
-        status = schemes.isEmpty ? "Loading schemes..." : "Refreshing schemes and destinations..."
+        setLookupStatus(schemes.isEmpty ? "Loading schemes..." : "Refreshing schemes and destinations...")
         discovery = Task {
             defer {
                 if requestID == discoveryID {
@@ -490,11 +505,13 @@ final class WorkspaceModel {
                 let selected = found.contains(remembered) ? remembered : found.first ?? ""
                 if selected != scheme || selected.isEmpty { chooseScheme(selected) }
                 if found.isEmpty {
-                    status = "No schemes. Share a scheme in Xcode and press R."
+                    setLookupStatus("No schemes. Share a scheme in Xcode and press R.")
                 } else if destinationRefresh == nil {
                     updateDestinationStatus(recovering: false)
                 }
-            } catch { if !Task.isCancelled && token == generation { status = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled && token == generation { setLookupStatus(error.localizedDescription) }
+            }
         }
     }
     func chooseScheme(_ value: String) {
@@ -527,7 +544,7 @@ final class WorkspaceModel {
         }
         lastDestinationRefresh = recent?.refreshedAt ?? .distantPast
         if !value.isEmpty {
-            status = destinations.isEmpty ? "Loading destinations..." : "Refreshing destinations..."
+            setLookupStatus(destinations.isEmpty ? "Loading destinations..." : "Refreshing destinations...")
             refreshDestinations()
             updateDestinationStatus()
         }
@@ -576,7 +593,7 @@ final class WorkspaceModel {
             } catch {
                 if !Task.isCancelled && token == generation && requestID == destinationRefreshID {
                     retryInitialDestinations = firstLookup
-                    status = "Destination refresh failed: \(error.localizedDescription)"
+                    setLookupStatus("Destination refresh failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -599,11 +616,11 @@ final class WorkspaceModel {
         if status == "Ready" || status.hasPrefix("Loading") || status.hasPrefix("Refreshing")
             || status.hasPrefix("No compatible") || recovering && status.hasPrefix("Destination refresh failed")
         {
-            status =
+            setLookupStatus(
                 discoveryStatus
-                ?? (destinations.isEmpty
-                    ? "No compatible destinations. Install a simulator runtime or connect a device."
-                    : startupNotice.take() ?? "Ready")
+                    ?? (destinations.isEmpty
+                        ? "No compatible destinations. Install a simulator runtime or connect a device."
+                        : startupNotice.take() ?? "Ready"))
         }
     }
     /// Reads the project's configurations again, then forgets a chosen one that the project no longer has.
@@ -622,7 +639,8 @@ final class WorkspaceModel {
             if let chosen = configuration, !found.isEmpty, !found.contains(chosen) {
                 preferences.configurations[configurationKey] = nil
                 savePreferences()
-                status = "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default."
+                setLookupStatus(
+                    "\(container.name) no longer has a \(chosen) configuration. Using the scheme's default.")
             }
             if var menu, menu.title == "Configuration" {
                 let selected = menu.filtered.indices.contains(menu.index) ? menu.filtered[menu.index].id : nil
@@ -1043,12 +1061,14 @@ final class WorkspaceModel {
         return lines
     }
     var displayedText: String {
-        if let pausedOutput, !follow { return pausedOutput }
+        if let pausedOutput, !follow, !showingCloudSummary { return pausedOutput }
         if let detailText { return detailText }
         if unifiedLogShown && !cloudMode { return unifiedText }
         if cloudMode {
             guard let run = selectedCloud else { return cloudStatus }
-            if cloudRaw, cloudDetails[run.id] != nil { return cloudLogs[run.id] ?? "Press v to load log artifacts." }
+            if cloudRaw, cloudDetails[run.id]?.complete == true {
+                return cloudLogs[run.id] ?? (loading ? status : "Build logs aren't loaded.\n[r] Retry")
+            }
             return cloudStatus + "\n\n" + cloudSummary(for: run)
         }
         guard let record = selectedRecord else {
@@ -1134,7 +1154,10 @@ final class WorkspaceModel {
             stopRecording()
             return
         }
-        guard detailText != nil else { return }
+        guard detailText != nil else {
+            if cloudMode { cancelCloudDetails() }
+            return
+        }
         pausedOutput = nil
         detailText = nil
         detailActions = []
@@ -1241,13 +1264,23 @@ final class WorkspaceModel {
         status = "Coverage \(coverage ? "on" : "off")"
     }
     func cancelSelected() {
-        if loading { cancelPending() } else if !cloudMode, let record = selectedRecord { manager?.cancel(record.id) }
+        if loading {
+            cancelPending()
+        } else if cloudMode {
+            cancelCloudDetails()
+        } else if let record = selectedRecord {
+            manager?.cancel(record.id)
+        }
     }
     func cancelPending() {
         pending?.cancel()
-        if case .loading = cloudDetailLoad { cloudDetailLoad = nil }
         pending = nil
         pendingID = UUID()
+        finishLoading()
+    }
+    private func finishLoading() {
+        // Nothing replaced the title, so it would keep saying that the work is still going.
+        if let loadingMessage, cloudNotice?.text == loadingMessage { cloudNotice = nil }
         loading = false
         loadingMessage = nil
     }
@@ -1261,8 +1294,7 @@ final class WorkspaceModel {
         pending = Task {
             defer {
                 if token == pendingID {
-                    loading = false
-                    loadingMessage = nil
+                    finishLoading()
                     pending = nil
                     syncTerminalStatus()
                 }
@@ -1355,8 +1387,9 @@ final class WorkspaceModel {
         if recording != nil { stopRecording() } else { captureTask?.cancel() }
         let background =
             [
-                historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cacheSizeTask, deviceRefresh,
-                simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad, watchTask, watchRestart,
+                historyLoad, pending, discovery, destinationRefresh, cloudRefresh, cloudDetailTask, cacheSizeTask,
+                deviceRefresh, simulatorCreation, sourceFileSearch, analysisLoad, configurationsLoad, watchTask,
+                watchRestart,
             ].compactMap { $0 }
             + Array(queuedRequests.values) + Array(buildSettingsLoads.values)
         for task in background { task.cancel() }

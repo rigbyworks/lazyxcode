@@ -110,9 +110,51 @@ public struct CloudPage: Sendable {
     }
 }
 
+/// One of a run's actions, with what App Store Connect has for it so far.
+public struct CloudActionDetails: Sendable {
+    public var action: CloudResource
+    public var issues: [CloudResource] = []
+    public var tests: [CloudResource] = []
+    public var artifacts: [CloudResource] = []
+    /// Whether App Store Connect had more issues or tests than lazyxcode reads.
+    public var moreIssues = false
+    public var moreTests = false
+    /// What couldn't be loaded. The rest of the action still shows.
+    public var problems: [String] = []
+    /// False until its issues, tests, and artifacts have been requested.
+    public var loaded = false
+    public init(action: CloudResource, artifacts: [CloudResource] = [], loaded: Bool = false) {
+        self.action = action
+        self.artifacts = artifacts
+        self.loaded = loaded
+    }
+    public var isTest: Bool { action.attributes["actionType"].string == "TEST" }
+    /// Whether the action hasn't started, or ended without starting. It has no resources of its own, and App Store
+    /// Connect can answer a request for its artifacts with page after page from unrelated builds.
+    var neverStarted: Bool {
+        let attributes = action.attributes
+        if ["PENDING", "NOT_STARTED"].contains(attributes["executionProgress"].string) { return true }
+        return ["CANCELED", "SKIPPED"].contains(attributes["completionStatus"].string)
+            && attributes["startedDate"].string.isEmpty
+    }
+}
+
 public struct CloudDetails: Sendable {
-    public var text: String
-    public var artifacts: [CloudResource]
+    /// The run as it was when these were requested.
+    public var run: CloudResource
+    public var actions: [CloudActionDetails]
+    public var loadedAt: Date
+    public init(run: CloudResource, actions: [CloudActionDetails], loadedAt: Date = Date()) {
+        self.run = run
+        self.actions = actions
+        self.loadedAt = loadedAt
+    }
+    public var complete: Bool { actions.allSatisfy(\.loaded) }
+    public var artifacts: [CloudResource] { actions.flatMap(\.artifacts) }
+    /// The result bundles of the run's test actions. Builds and archives have result bundles too, without tests.
+    public var testResultBundles: [CloudResource] {
+        actions.filter(\.isTest).flatMap(\.artifacts).filter(\.isResultBundle)
+    }
 }
 
 private final class CloudRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
@@ -140,9 +182,14 @@ public actor CloudClient {
         self.credentials = credentials
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
+        let apiConfiguration = URLSessionConfiguration.ephemeral
+        apiConfiguration.timeoutIntervalForRequest = 30
+        // A response that trickles in never reaches the request timeout.
+        apiConfiguration.timeoutIntervalForResource = 120
         self.apiSession =
             apiSession
-            ?? URLSession(configuration: configuration, delegate: CloudRedirectPolicy(api: true), delegateQueue: nil)
+            ?? URLSession(
+                configuration: apiConfiguration, delegate: CloudRedirectPolicy(api: true), delegateQueue: nil)
         self.downloadSession =
             downloadSession
             ?? URLSession(configuration: configuration, delegate: CloudRedirectPolicy(api: false), delegateQueue: nil)
@@ -151,13 +198,13 @@ public actor CloudClient {
         url.scheme == "https" && url.host == "api.appstoreconnect.apple.com" && (url.port == nil || url.port == 443)
             && url.user == nil && url.password == nil && url.path.hasPrefix("/v1/")
     }
-    public static func route(_ type: String, id: String, relationship: String) throws -> String {
+    public static func route(_ type: String, id: String, relationship: String? = nil) throws -> String {
         guard !id.isEmpty,
             id.unicodeScalars.allSatisfy({
                 CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_")).contains($0)
             })
         else { throw AppError("Invalid Cloud resource ID") }
-        return "/v1/\(type)/\(id)/\(relationship)"
+        return "/v1/\(type)/\(id)" + (relationship.map { "/" + $0 } ?? "")
     }
     public func page(_ path: String) async throws -> CloudPage {
         guard
@@ -200,14 +247,19 @@ public actor CloudClient {
             guard let http = response as? HTTPURLResponse else { throw AppError("Invalid App Store Connect response") }
             if (http.statusCode == 429 || http.statusCode >= 500) && attempt < 3 {
                 let retry = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? Double(1 << attempt)
-                try await Task.sleep(for: .seconds(min(60, max(1, retry))))
-                continue
+                // Report a long wait instead of looking stuck. The next refresh tries again.
+                if retry <= 10 {
+                    try await Task.sleep(for: .seconds(max(1, retry)))
+                    continue
+                }
             }
             guard (200..<300).contains(http.statusCode) else {
                 let message =
                     http.statusCode == 401
                     ? "Check the issuer, key ID, and private key."
-                    : http.statusCode == 403 ? "The API key cannot read this Xcode Cloud resource." : "Retry later."
+                    : http.statusCode == 403
+                        ? "The API key cannot read this Xcode Cloud resource."
+                        : http.statusCode == 429 ? "Too many requests. Retry later." : "Retry later."
                 throw AppError("App Store Connect HTTP \(http.statusCode). \(message)")
             }
             let document = try JSONValue.decode(data)
@@ -219,6 +271,19 @@ public actor CloudClient {
                 next: document["links"]["next"].string)
         }
         throw AppError("App Store Connect retry limit reached")
+    }
+    /// The first `pages` pages of an action's resources, and whether it has more.
+    private func first(_ pages: Int, of action: String, _ relationship: String)
+        async throws -> (items: [CloudResource], more: Bool)
+    {
+        var items: [CloudResource] = []
+        var next = try Self.route("ciBuildActions", id: action, relationship: relationship) + "?limit=200"
+        for _ in 0..<pages where !next.isEmpty {
+            let page = try await page(next)
+            items += page.items
+            next = page.next
+        }
+        return (items, !next.isEmpty)
     }
     public func all(_ path: String) async throws -> [CloudResource] {
         var next = path
@@ -243,47 +308,75 @@ public actor CloudClient {
             workflow.isEmpty ? "ciProducts" : "ciWorkflows", id: workflow.isEmpty ? product : workflow,
             relationship: "buildRuns")
         return try await page(
-            cursor.isEmpty
-                ? route + "?sort=-number&limit=25&include=workflow,sourceBranchOrTag,destinationBranch" : cursor)
+            cursor.isEmpty ? route + "?sort=-number&limit=25&include=" + Self.runIncludes : cursor)
     }
-    public func details(_ run: CloudResource, page: CloudPage) async throws -> CloudDetails {
+    /// One run, for refreshing a run that's no longer on the first page.
+    public func run(_ id: String) async throws -> CloudPage {
+        try await page(Self.route("ciBuildRuns", id: id) + "?include=" + Self.runIncludes)
+    }
+    private static let runIncludes = "workflow,sourceBranchOrTag,destinationBranch"
+    /// Loads a run's actions, then each action's issues, tests, and artifacts. `update` receives the actions as soon as
+    /// they're known and again as each one fills in. Something that can't be loaded is noted on its action. Throws only
+    /// if the actions can't be listed.
+    public func details(_ run: CloudResource, update: @Sendable (CloudDetails) async -> Void = { _ in })
+        async throws -> CloudDetails
+    {
         let actions = try await all(Self.route("ciBuildRuns", id: run.id, relationship: "actions") + "?limit=200")
-        typealias Detail = (CloudResource, [CloudResource], [CloudResource], [CloudResource])
-        var collected: [Detail] = []
-        for start in stride(from: 0, to: actions.count, by: 4) {
-            let batch = Array(actions[start..<min(start + 4, actions.count)])
-            let details = try await withThrowingTaskGroup(of: Detail.self) { group in
-                for action in batch {
-                    group.addTask {
-                        // Before an action starts, its artifacts endpoint can paginate through unrelated builds.
-                        // Keep the action in the summary and fetch its resources on a later refresh.
-                        if ["PENDING", "NOT_STARTED"].contains(action.attributes["executionProgress"].string) {
-                            return (action, [], [], [])
-                        }
-                        let issues = try await self.all(
-                            Self.route("ciBuildActions", id: action.id, relationship: "issues") + "?limit=200")
-                        let tests =
-                            action.attributes["actionType"].string == "TEST"
-                            ? try await self.all(
-                                Self.route("ciBuildActions", id: action.id, relationship: "testResults") + "?limit=200")
-                            : []
-                        let artifacts = try await self.all(
-                            Self.route("ciBuildActions", id: action.id, relationship: "artifacts") + "?limit=200")
-                        return (action, issues, tests, artifacts)
-                    }
-                }
-                var result: [Detail] = []
-                for try await detail in group { result.append(detail) }
-                return result.sorted { lhs, rhs in
-                    (batch.firstIndex(where: { $0.id == lhs.0.id }) ?? 0)
-                        < (batch.firstIndex(where: { $0.id == rhs.0.id }) ?? 0)
-                }
+        var details = CloudDetails(run: run, actions: actions.map { CloudActionDetails(action: $0) })
+        await update(details)
+        try await withThrowingTaskGroup(of: (Int, CloudActionDetails).self) { group in
+            var waiting = details.actions.enumerated().makeIterator()
+            func startNext() {
+                guard let (index, action) = waiting.next() else { return }
+                group.addTask { (index, try await self.load(action)) }
             }
-            collected += details
+            for _ in 0..<4 { startNext() }
+            while let (index, action) = try await group.next() {
+                details.actions[index] = action
+                await update(details)
+                startNext()
+            }
         }
-        return CloudDetails.format(run: run, page: page, actions: collected)
+        details.loadedAt = Date()
+        return details
     }
+    private func load(_ pending: CloudActionDetails) async throws -> CloudActionDetails {
+        var details = pending
+        details.loaded = true
+        if details.neverStarted { return details }
+        let id = details.action.id
+        do {
+            let (artifacts, more) = try await first(1, of: id, "artifacts")
+            // An action has a handful of artifacts, so a longer list is the unrelated one App Store Connect can send.
+            guard !more else { throw AppError("App Store Connect listed artifacts from other builds") }
+            details.artifacts = artifacts
+        } catch { details.problems.append(try Self.problem("artifacts", error)) }
+        do {
+            (details.issues, details.moreIssues) = try await first(5, of: id, "issues")
+        } catch { details.problems.append(try Self.problem("issues", error)) }
+        if details.isTest {
+            do {
+                (details.tests, details.moreTests) = try await first(50, of: id, "testResults")
+            } catch { details.problems.append(try Self.problem("test results", error)) }
+        }
+        return details
+    }
+    private static func problem(_ name: String, _ error: any Error) throws -> String {
+        try Task.checkCancellation()
+        return "Could not load \(name): \(error.localizedDescription)"
+    }
+    /// Downloads an artifact, renewing its link if it has expired.
     public func download(_ artifact: CloudResource, to destination: URL) async throws -> URL {
+        do { return try await fetch(artifact, to: destination) } catch is ExpiredArtifactURL {
+            guard let fresh = try await page(Self.route("ciArtifacts", id: artifact.id)).items.first else {
+                throw AppError("Artifact is no longer available")
+            }
+            do { return try await fetch(fresh, to: destination) } catch is ExpiredArtifactURL {
+                throw AppError("App Store Connect refused the artifact download")
+            }
+        }
+    }
+    private func fetch(_ artifact: CloudResource, to destination: URL) async throws -> URL {
         guard let url = URL(string: artifact.attributes["downloadUrl"].string), url.scheme == "https",
             url.host != nil, url.user == nil, url.password == nil
         else { throw AppError("Artifact has no valid HTTPS download URL") }

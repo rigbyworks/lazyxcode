@@ -400,7 +400,7 @@ Press `m` to switch to Cloud. The first time, lazyxcode asks for the key file, t
 
 To use another key or remove the saved one, press `:` in Cloud mode and choose **Change App Store Connect key** or **Remove App Store Connect key**. Removing the key doesn't revoke it in App Store Connect. When you install a new lazyxcode build, macOS may ask once whether lazyxcode can use the keychain item.
 
-Then choose a product and workflow. Cloud mode only reads data. It can't start, cancel, or rerun builds. lazyxcode never writes the key or its tokens to a file.
+Then choose a product and workflow. The list and the selected build's summary refresh every 15 seconds while a build is active, and every minute otherwise. If App Store Connect can't provide part of a build, such as its artifacts, the summary says so and shows the rest. Cloud mode only reads data. It can't start, cancel, or rerun builds. lazyxcode never writes the key or its tokens to a file.
 
 The selected build’s summary appears while details load. Pending actions show as `WAIT` until they start. If loading fails or you cancel it, press `r` to retry.
 
