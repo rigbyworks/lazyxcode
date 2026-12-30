@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct XcodeClient: Sendable {
     public let runner: any CommandRunning
@@ -52,10 +53,54 @@ public struct XcodeClient: Sendable {
     public func destinations(_ container: Container, scheme: String) async throws -> [Destination] {
         let lock = try container.lockPackages()
         defer { try? lock?.close() }
+        async let reachable = reachableDevices()
+        let (found, listing) = try await listedDestinations(container, scheme: scheme)
+        guard !listing.devicePlatforms.isEmpty, await listing.omits(reachable) else { return found }
+        let late = try await devicesAfterWaiting(container, scheme: scheme)
+        return DestinationListing.sorted(found + late.filter { device in !found.contains { $0.id == device.id } })
+    }
+
+    /// The physical devices this Mac can reach, or none when `devicectl` can't say.
+    private func reachableDevices() async -> [Destination] {
+        ((try? await physicalDevices()) ?? []).filter { $0.state != "Unavailable" }
+    }
+
+    /// The physical devices Xcode offers for the scheme once it has had time to find them.
+    ///
+    /// `-showdestinations` prints its list without waiting for Xcode to find physical devices, and ignores
+    /// `-destination-timeout`. Resolving packages happens to give it that time, so projects without packages miss
+    /// connected devices. Xcode does wait when it looks for a destination, then lists what it found as part of the
+    /// error, so this asks for one that doesn't exist. Xcode still decides which devices the scheme supports.
+    private func devicesAfterWaiting(_ container: Container, scheme: String) async throws -> [Destination] {
+        let output = Mutex(Data())
+        // Xcode writes a result bundle for the error, which it would otherwise leave in the temporary folder.
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".xcresult")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        do {
+            // Reading the output as it arrives keeps all of it. An error holds only the start and end.
+            try await runner.run(
+                "xcodebuild",
+                container.arguments + [
+                    "-scheme", scheme, "-showBuildSettings", "-destination", "id=\(UUID().uuidString)",
+                    "-destination-timeout", "2", "-resultBundlePath", bundle.path, "-skipPackageUpdates",
+                    "-disableAutomaticPackageResolution",
+                ], output: { chunk in output.withLock { $0.append(chunk) } })
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Expected, since the destination doesn't exist.
+        }
+        let text = String(decoding: output.withLock { $0 }, as: UTF8.self)
+        return (try? DestinationListing(text))?.destinations.filter { $0.physical == true } ?? []
+    }
+
+    private func listedDestinations(_ container: Container, scheme: String) async throws
+        -> ([Destination], DestinationListing)
+    {
         let arguments = container.arguments + ["-scheme", scheme, "-showdestinations"]
         async let inventory = simulatorStates()
         var listing = try DestinationListing(String(decoding: await metadata(arguments), as: UTF8.self))
-        guard listing.supportsSimulators else { return listing.destinations }
+        guard listing.supportsSimulators else { return (listing.destinations, listing) }
         var states = try await inventory
         var refreshedInventory = false
         for attempt in 1...3 {
@@ -69,12 +114,12 @@ public struct XcodeClient: Sendable {
                 refreshedInventory = true
                 result = listing.available(in: states)
             }
-            if result.contains(where: \.isSimulator) { return result }
+            if result.contains(where: \.isSimulator) { return (result, listing) }
             if listing.hasSimulators {
                 // Don't silently switch the selected simulator to a physical phone.
                 throw AppError("Simulator inventory is still loading. Press R to try again.")
             }
-            if states.isEmpty { return result }
+            if states.isEmpty { return (result, listing) }
             // Xcode returned only a simulator placeholder despite installed devices.
             guard attempt < 3 else { break }
             listing = try DestinationListing(String(decoding: await metadata(arguments), as: UTF8.self))
@@ -148,7 +193,20 @@ public struct XcodeClient: Sendable {
     private struct DestinationListing {
         let destinations: [Destination]
         var supportsSimulators = false
+        /// The platforms of physical devices that the scheme supports, whether or not Xcode listed any device.
+        private(set) var devicePlatforms = Set<String>()
+        /// Every destination Xcode listed, including incompatible ones.
+        private var listedIDs = Set<String>()
         var hasSimulators: Bool { destinations.contains(where: \.isSimulator) }
+
+        /// Whether Xcode left out a device of a supported platform, rather than listing it as incompatible.
+        func omits(_ devices: [Destination]) -> Bool {
+            devices.contains { devicePlatforms.contains($0.platform) && !listedIDs.contains($0.id) }
+        }
+
+        static func sorted(_ destinations: [Destination]) -> [Destination] {
+            destinations.sorted { ($0.platform, $0.name, $0.os) < ($1.platform, $1.name, $1.os) }
+        }
 
         func available(in states: [String: String]) -> [Destination] {
             destinations.compactMap { destination in
@@ -178,14 +236,16 @@ public struct XcodeClient: Sendable {
                     sawSection = true
                     eligible = false
                 }
-                guard eligible, line.hasPrefix("{"), line.hasSuffix("}") else { continue }
+                guard sawSection, line.hasPrefix("{"), line.hasSuffix("}") else { continue }
                 var fields: [String: String] = [:]
                 for part in line.dropFirst().dropLast().split(separator: ",") {
                     let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                     if pair.count == 2 { fields[pair[0]] = pair[1] }
                 }
-                guard let platform = fields["platform"] else { continue }
+                if let id = fields["id"] { listedIDs.insert(id) }
+                guard eligible, let platform = fields["platform"] else { continue }
                 let simulator = platform.contains("Simulator")
+                if ["iOS", "tvOS", "watchOS", "visionOS"].contains(platform) { devicePlatforms.insert(platform) }
                 if simulator { supportsSimulators = true }
                 guard let id = fields["id"], !id.contains(":placeholder") else { continue }
                 guard simulator || ["macOS", "iOS", "tvOS", "watchOS", "visionOS"].contains(platform) else { continue }
@@ -197,7 +257,7 @@ public struct XcodeClient: Sendable {
                         physical: !simulator && platform != "macOS"))
             }
             guard sawSection else { throw AppError("Xcode returned an invalid destination list") }
-            destinations = result.sorted { ($0.platform, $0.name, $0.os) < ($1.platform, $1.name, $1.os) }
+            destinations = Self.sorted(result)
         }
     }
     public func arguments(for record: BuildRecord) -> [String] {

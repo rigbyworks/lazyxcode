@@ -45,6 +45,7 @@ private actor FlakyDestinationRunner: CommandRunning {
         self.emptyInventories = emptyInventories
     }
     func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        if arguments.first == "devicectl" { throw AppError("No devices") }
         if executable == "xcrun" {
             inventoryCalls += 1
             if inventoryCalls <= emptyInventories { return Data(#"{"devices":{}}"#.utf8) }

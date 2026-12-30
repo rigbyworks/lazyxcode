@@ -571,3 +571,45 @@ func staleDiscoveryDoesNotOverrideRememberedChoices(selectPhone: Bool) async thr
     #expect(!screen.contains("[1] Build"))
     await model.shutdown()
 }
+
+/// Lists a connected phone, which sorts before simulators, with or without a simulator.
+private struct PhoneRunner: CommandRunning {
+    let simulator: Bool
+    func run(_ executable: String, _ arguments: [String], output: (@Sendable (Data) -> Void)?) async throws -> Data {
+        if arguments.first == "devicectl" { throw AppError("No devices") }
+        if executable == "xcrun" {
+            let device = #"{"udid":"SIM","isAvailable":true,"state":"Shutdown"}"#
+            return Data(#"{"devices":{"iOS":[\#(simulator ? device : "")]}}"#.utf8)
+        }
+        if arguments.contains("-list") { return Data(#"{"project":{"schemes":["App"]}}"#.utf8) }
+        return Data(
+            """
+            Available destinations for the scheme:
+              { platform:iOS, arch:arm64, id:PHONE, name:Phone }
+              { platform:iOS Simulator, id:\(simulator ? "SIM" : "placeholder:placeholder"), OS:27.3, name:iPhone }
+            """.utf8)
+    }
+}
+
+@Test(
+    arguments: [
+        (true, nil, "SIM"), (true, "GONE", "SIM"), (true, "PHONE", "PHONE"), (false, nil, nil), (false, "GONE", nil),
+        (false, "PHONE", "PHONE"),
+    ] as [(Bool, String?, String?)]) @MainActor
+func physicalDeviceIsTheTargetOnlyWhenChosen(simulator: Bool, saved: String?, expected: String?) async throws {
+    let model = isolated(
+        WorkspaceModel(
+            containers: [Container(kind: .project, name: "App", path: "/DiscoveryTestApp")],
+            client: XcodeClient(runner: PhoneRunner(simulator: simulator))))
+    model.preferences.simulators[model.container.path + "\0App"] = saved
+    model.reload()
+    await model.discovery?.value
+    await model.destinationRefresh?.value
+    #expect(model.destinations.contains { $0.id == "PHONE" })
+    #expect(model.destination?.id == expected)
+    // Choosing the scheme again starts from the destinations just found.
+    model.scheme = ""
+    model.chooseScheme("App")
+    #expect(model.destination?.id == expected)
+    await model.shutdown()
+}
