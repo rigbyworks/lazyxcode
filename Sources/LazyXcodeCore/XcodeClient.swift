@@ -73,13 +73,17 @@ public struct XcodeClient: Sendable {
     /// error, so this asks for one that doesn't exist. Xcode still decides which devices the scheme supports.
     private func devicesAfterWaiting(_ container: Container, scheme: String) async throws -> [Destination] {
         let output = Mutex(Data())
+        // Xcode writes a result bundle for the error, which it would otherwise leave in the temporary folder.
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".xcresult")
+        defer { try? FileManager.default.removeItem(at: bundle) }
         do {
             // Reading the output as it arrives keeps all of it. An error holds only the start and end.
             try await runner.run(
                 "xcodebuild",
                 container.arguments + [
                     "-scheme", scheme, "-showBuildSettings", "-destination", "id=\(UUID().uuidString)",
-                    "-destination-timeout", "2", "-skipPackageUpdates", "-disableAutomaticPackageResolution",
+                    "-destination-timeout", "2", "-resultBundlePath", bundle.path, "-skipPackageUpdates",
+                    "-disableAutomaticPackageResolution",
                 ], output: { chunk in output.withLock { $0.append(chunk) } })
         } catch is CancellationError {
             throw CancellationError()

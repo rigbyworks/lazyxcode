@@ -33,6 +33,9 @@ private actor LateDeviceRunner: CommandRunning {
         }
         if arguments.contains("-showdestinations") { return Data(listed.utf8) }
         waits.append(arguments)
+        if let index = arguments.firstIndex(of: "-resultBundlePath") {
+            try FileManager.default.createDirectory(atPath: arguments[index + 1], withIntermediateDirectories: false)
+        }
         if cancelsWait { throw CancellationError() }
         output?(Data(afterWaiting.utf8))
         throw AppError("xcodebuild exited 64:\n…")
@@ -64,6 +67,8 @@ private actor LateDeviceRunner: CommandRunning {
     #expect(try await runner.destinations() == ["PHONE", "SIM"])
     let wait = try #require(await runner.waits.first)
     #expect(wait.contains("-destination-timeout") && !wait.contains("build"))
+    let bundle = try #require(wait.firstIndex(of: "-resultBundlePath"))
+    #expect(!FileManager.default.fileExists(atPath: wait[bundle + 1]))
     #expect(await runner.waits.count == 1)
 }
 
