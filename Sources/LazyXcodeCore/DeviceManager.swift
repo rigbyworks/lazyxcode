@@ -92,7 +92,10 @@ extension XcodeClient {
         return document["result"]["devices"].array.compactMap { device in
             let properties = device["properties"]
             let hardware = properties["hardware"] == .null ? device["hardwareProperties"] : properties["hardware"]
-            guard hardware["reality"].string != "simulated" else { return nil }
+            // Xcode 27.3 replaces `reality` and `platform` with `fidelity` and `osPlatform`, and will remove the old ones.
+            let fidelity = hardware["fidelity"].string
+            guard (fidelity.isEmpty ? hardware["reality"].string : fidelity) != "simulated" else { return nil }
+            let platform = hardware["osPlatform"].string
             let legacy = device["deviceProperties"]
             let name = properties["state"]["name"].string
             let version = properties["software"]["osVersionNumber"]["stringValue"].string
@@ -103,7 +106,7 @@ extension XcodeClient {
             return Destination(
                 id: id, name: name.isEmpty ? legacy["name"].string : name,
                 os: version.isEmpty ? legacy["osVersionNumber"].string : version,
-                platform: hardware["platform"].string,
+                platform: platform.isEmpty ? hardware["platform"].string : platform,
                 state: state.isEmpty ? "Unknown" : state.capitalized, physical: true)
         }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }

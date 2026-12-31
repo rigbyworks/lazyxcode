@@ -59,6 +59,21 @@ private let simulatorList = Data(
     #expect(devices.first { $0.id == "new-usb-id" }?.state == "Disconnected")
 }
 
+/// Xcode 27.3 deprecates `reality` and `platform` in favor of `fidelity` and `osPlatform`.
+@Test func deviceInventoryDoesNotNeedDeprecatedFields() throws {
+    let data = Data(
+        #"""
+        {"result":{"devices":[
+          {"identifier":"new-id","properties":{"hardware":{"udid":"phone","fidelity":"physical","osPlatform":"iOS"},
+           "state":{"name":"Phone"},"connection":{"state":"disconnected"}}},
+          {"identifier":"sim-id","properties":{"hardware":{"udid":"sim","fidelity":"simulated","osPlatform":"iOS"}}}
+        ]}}
+        """#.utf8)
+    let devices = try XcodeClient.parsePhysicalDevices(data)
+    #expect(devices.map(\.id) == ["phone"])
+    #expect(devices.first?.platform == "iOS")
+}
+
 private actor SimulatorCreationRunner: CommandRunning {
     var calls: [[String]] = []
     let result: String
